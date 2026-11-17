@@ -80,7 +80,6 @@ type Page =
   | "privacy"
   | "getting-started"
   | "customize";
-type CaptureStage = "closed" | "popup" | "consent" | "active" | "processing";
 type Toast = { message: string; action?: string; onAction?: () => void };
 
 const STORAGE_KEY = "jotdown-prototype-v2";
@@ -276,7 +275,6 @@ function App() {
   const [page, setPage] = useState<Page>("review");
   const [lectureId, setLectureId] = useState("lecture-client-server");
   const [slideId, setSlideId] = useState("l1-s1");
-  const [captureStage, setCaptureStage] = useState<CaptureStage>("closed");
   const [toast, setToast] = useState<Toast | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [customizeDirty, setCustomizeDirty] = useState(false);
@@ -462,9 +460,6 @@ function App() {
             <Badge tone="teal">
               <HardDrive size={13} /> Saved locally
             </Badge>
-            <Button icon={MonitorPlay} onClick={() => setCaptureStage("popup")}>
-              Capture Demo
-            </Button>
             <span className="avatar" title="Student profile">
               JD
             </span>
@@ -489,7 +484,11 @@ function App() {
             <LibraryPage
               lectures={lectures}
               onOpenLecture={openLecture}
-              onCapture={() => setCaptureStage("popup")}
+              onCapture={() =>
+                setToast({
+                  message: "Click the JotDown extension icon in your browser toolbar to capture a lecture.",
+                })
+              }
               onChange={setLectures}
               toast={setToast}
             />
@@ -529,7 +528,11 @@ function App() {
           )}
           {page === "getting-started" && (
             <GettingStarted
-              onStart={() => setCaptureStage("popup")}
+              onStart={() =>
+                setToast({
+                  message: "Click the JotDown extension icon in your browser toolbar to capture your first lecture.",
+                })
+              }
               onComplete={() => {
                 setOnboardingComplete(true);
                 setToast({ message: "Getting started checklist completed." });
@@ -551,25 +554,6 @@ function App() {
         </div>
       </main>
 
-      {captureStage !== "closed" && (
-        <CaptureFlow
-          stage={captureStage}
-          setStage={setCaptureStage}
-          onComplete={() => {
-            setOnboardingComplete(true);
-            openLecture("lecture-client-server", "l1-s1");
-            setCaptureStage("closed");
-            setToast({ message: "Lecture saved locally and ready to review." });
-          }}
-          onBookmark={() =>
-            addBookmark(
-              lecture,
-              lecture.slides[Math.min(3, lecture.slides.length - 1)],
-              "Questions",
-            )
-          }
-        />
-      )}
       {toast && (
         <div className="toast" role="status">
           <CheckCircle2 size={18} />
@@ -827,7 +811,7 @@ function ReviewPage({
                   toast({ message: "Local AI re-polish simulated. No model was run." })
                 }
               >
-                Re-polish with Local AI
+                Polish with Local AI
               </Button>
               <Button
                 variant="ghost"
@@ -1725,451 +1709,8 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
   );
 }
 
-function CaptureFlow({
-  stage,
-  setStage,
-  onComplete,
-  onBookmark,
-}: {
-  stage: CaptureStage;
-  setStage: (stage: CaptureStage) => void;
-  onComplete: () => void;
-  onBookmark: () => void;
-}) {
-  const [consent, setConsent] = useState(false);
-  const [popupState, setPopupState] = useState<"ready" | "captions" | "processing">("ready");
-  const [paused, setPaused] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  const [bookmarkCount, setBookmarkCount] = useState(0);
-  const [processStep, setProcessStep] = useState(0);
-  const [processError, setProcessError] = useState(false);
 
-  useEffect(() => {
-    if (stage !== "active" || paused) return;
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [stage, paused]);
-
-  useEffect(() => {
-    if (stage !== "processing" || processError) return;
-    const timer = window.setInterval(() => setProcessStep((step) => Math.min(5, step + 1)), 850);
-    return () => window.clearInterval(timer);
-  }, [stage, processError]);
-
-  if (stage === "popup") {
-    return (
-      <Modal onClose={() => setStage("closed")} width="430px">
-        <div className="extension-popup">
-          <div className="extension-head">
-            <Logo />
-            <Badge tone="blue">Simulated integration</Badge>
-          </div>
-          <div className="lecture-now">
-            <span className="meet-icon">
-              <MonitorPlay size={20} />
-            </span>
-            <div>
-              <small>Current meeting</small>
-              <strong>IT 314 — Web Systems</strong>
-              <p>Client–Server Architecture</p>
-            </div>
-          </div>
-          <div className="state-tabs">
-            {(["ready", "captions", "processing"] as const).map((item) => (
-              <button
-                key={item}
-                className={popupState === item ? "active" : ""}
-                onClick={() => setPopupState(item)}
-              >
-                {item === "ready" ? "Ready" : item === "captions" ? "No captions" : "Weak device"}
-              </button>
-            ))}
-          </div>
-          {popupState === "ready" ? (
-            <div className="status-stack">
-              <StatusRow
-                icon={CheckCircle2}
-                label="Google Meet connected"
-                value="Simulated"
-                tone="teal"
-              />
-              <StatusRow
-                icon={MessageSquareText}
-                label="Captions detected"
-                value="Available"
-                tone="teal"
-              />
-              <StatusRow icon={Folder} label="Suggested subject" value="IT 314" tone="violet" />
-              <StatusRow icon={Laptop} label="Local processing" value="Ready" tone="teal" />
-            </div>
-          ) : popupState === "captions" ? (
-            <div className="popup-warning">
-              <AlertCircle size={22} />
-              <div>
-                <strong>Meet captions are unavailable</strong>
-                <p>
-                  Turn on captions in Meet. A proposed local audio fallback may be affected by noise
-                  and is not active in this prototype.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="popup-warning">
-              <Laptop size={22} />
-              <div>
-                <strong>Local polishing may be slow</strong>
-                <p>
-                  This device may not support the proposed WebGPU model. Capture can continue and
-                  raw captions will stay available.
-                </p>
-              </div>
-            </div>
-          )}
-          <div className="popup-privacy">
-            <ShieldCheck size={18} />
-            <span>
-              <strong>Private by design</strong>
-              <small>No bot joins. Data remains in this browser.</small>
-            </span>
-          </div>
-          <Button
-            className="full-btn"
-            icon={Play}
-            disabled={popupState === "captions"}
-            onClick={() => setStage("consent")}
-          >
-            Start Lecture Capture
-          </Button>
-          <Button
-            className="full-btn"
-            variant="ghost"
-            icon={LayoutDashboard}
-            onClick={() => setStage("closed")}
-          >
-            Open Dashboard
-          </Button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (stage === "consent") {
-    return (
-      <Modal onClose={() => setStage("popup")}>
-        <div className="consent-modal">
-          <span className="modal-icon">
-            <ShieldCheck size={24} />
-          </span>
-          <Badge tone="yellow">Required each session</Badge>
-          <h2>Before you start capturing</h2>
-          <p>
-            Make sure your instructor has allowed capture for personal study. JotDown can remind
-            you, but cannot independently verify permission.
-          </p>
-          <ul>
-            <li>
-              <Check size={15} /> Lecture slides and spoken caption content may be captured.
-            </li>
-            <li>
-              <Check size={15} /> Original transcript data is stored locally.
-            </li>
-            <li>
-              <Check size={15} /> JotDown does not join as a meeting bot.
-            </li>
-          </ul>
-          <label className="consent-check">
-            <input
-              type="checkbox"
-              checked={consent}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            <span>
-              <strong>The instructor has allowed capture for personal study.</strong>
-              <small>I understand my school’s policies still apply.</small>
-            </span>
-          </label>
-          <div className="modal-actions">
-            <Button variant="ghost" onClick={() => setStage("popup")}>
-              Cancel
-            </Button>
-            <Button
-              variant="secondary"
-              icon={Copy}
-              onClick={async () => {
-                await navigator.clipboard?.writeText(
-                  "Hello, may I use JotDown to capture lecture slides and captions for my personal study notes? The data stays on my device and will not be shared.",
-                );
-              }}
-            >
-              Copy Permission Request
-            </Button>
-            <Button disabled={!consent} onClick={() => setStage("active")}>
-              Start Capture
-            </Button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (stage === "active") {
-    const slideCount = paused
-      ? Math.max(1, Math.floor(seconds / 7) + 1)
-      : Math.max(1, Math.floor(seconds / 7) + 1);
-    return (
-      <div className="capture-overlay">
-        <div className="meet-simulation">
-          <div className="meet-top">
-            <span>IT 314 — Web Systems & Technologies</span>
-            <Badge tone="blue">Simulated Google Meet</Badge>
-          </div>
-          <div className="meeting-stage">
-            <div className="presented-slide">
-              <p>LECTURE 4</p>
-              <h2>Request / Response Cycle</h2>
-              <div>
-                <span>CLIENT</span>
-                <MoveRight size={38} />
-                <span>SERVER</span>
-              </div>
-              <small>Engr. R. Santos is presenting</small>
-            </div>
-          </div>
-          <div className="meet-caption">
-            Engr. R. Santos: “The browser sends a request, the server processes it, then returns a
-            response…”
-          </div>
-          <div className="meet-controls">
-            <i />
-            <i />
-            <button>
-              <Square size={18} />
-            </button>
-            <i />
-            <i />
-          </div>
-        </div>
-        <div className="capture-panel">
-          <div className="capture-active-head">
-            <div>
-              <i className={cx("pulse-dot", paused && "paused-dot")} />
-              <span>
-                <strong>{paused ? "JotDown Paused" : "JotDown Active"}</strong>
-                <small>Visible capture indicator</small>
-              </span>
-            </div>
-            <Badge tone="blue">Simulation</Badge>
-          </div>
-          <div className="capture-stats">
-            <span>
-              <Clock3 size={17} />
-              <b>{formatTimer(seconds)}</b>
-              <small>Elapsed</small>
-            </span>
-            <span>
-              <LayoutDashboard size={17} />
-              <b>{slideCount}</b>
-              <small>Slides</small>
-            </span>
-            <span>
-              <Bookmark size={17} />
-              <b>{bookmarkCount}</b>
-              <small>Bookmarks</small>
-            </span>
-          </div>
-          {paused && (
-            <div className="paused-banner">
-              <Pause size={16} />
-              <span>
-                <strong>Capture is paused</strong> New slides and captions are not being saved.
-              </span>
-            </div>
-          )}
-          <div className="capture-actions">
-            <Button
-              variant="secondary"
-              icon={paused ? Play : Pause}
-              onClick={() => setPaused(!paused)}
-            >
-              {paused ? "Resume" : "Pause"}
-            </Button>
-            <Button
-              variant="secondary"
-              icon={Bookmark}
-              disabled={paused}
-              onClick={() => {
-                setBookmarkCount((value) => value + 1);
-                onBookmark();
-              }}
-            >
-              Bookmark Moment
-            </Button>
-            <Button variant="danger" icon={Square} onClick={() => setStage("processing")}>
-              Stop & Review
-            </Button>
-          </div>
-          <div className="detection-card">
-            <div>
-              <strong>Slide detection timeline</strong>
-              <Badge tone="violet">Simulated</Badge>
-            </div>
-            <p>Sample every 2.5s · 32×32 grayscale · &gt;12% change · persistent ≥3s</p>
-            <ul>
-              <li>
-                <CheckCircle2 />{" "}
-                <span>
-                  <b>00:05 Confirmed transition</b> New slide persisted for 3.2s
-                </span>
-              </li>
-              <li>
-                <Eye />{" "}
-                <span>
-                  <b>00:13 Transient ignored</b> Cursor overlay lasted 1.1s
-                </span>
-              </li>
-              <li>
-                <Clock3 />{" "}
-                <span>
-                  <b>00:20 Capture delayed</b> Unstable Meet frames
-                </span>
-              </li>
-              {paused && (
-                <li>
-                  <Pause />
-                  <span>
-                    <b>{formatTimer(seconds)} Capture paused</b> Detection suspended
-                  </span>
-                </li>
-              )}
-            </ul>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const steps = [
-    "Finalizing slide snapshots",
-    "Aligning transcript timestamps",
-    "Preparing slide-linked notes",
-    "Simulating on-device note polishing",
-    "Saving lecture locally",
-  ];
-  return (
-    <Modal width="700px">
-      <div className="processing-modal">
-        <span className={cx("processing-orb", processStep >= 5 && "processing-done")}>
-          {processStep >= 5 ? <Check size={28} /> : <Sparkles size={27} />}
-        </span>
-        <Badge tone="violet">Transparent simulation</Badge>
-        <h2>
-          {processStep >= 5
-            ? "Your lecture is ready"
-            : processError
-              ? "Processing paused"
-              : "Preparing your lecture"}
-        </h2>
-        <p>
-          {processStep >= 5
-            ? "Slides, transcripts, and notes were added to the shared local dataset."
-            : "No transcription or language model is actually running in this prototype."}
-        </p>
-        {processError ? (
-          <div className="processing-error">
-            <AlertCircle size={21} />
-            <span>
-              <strong>Simulated local model unavailable</strong>
-              <p>
-                Keep the raw Meet captions and continue without polished notes, or retry the
-                simulated workflow.
-              </p>
-            </span>
-          </div>
-        ) : (
-          <div className="process-steps">
-            {steps.map((item, index) => (
-              <div
-                className={cx(index < processStep && "done", index === processStep && "current")}
-                key={item}
-              >
-                <span>{index < processStep ? <Check size={14} /> : index + 1}</span>
-                <p>
-                  {item}
-                  <small>
-                    {index === 3
-                      ? "Proposed: SmolLM2-360M or Qwen2.5-0.5B via Transformers.js"
-                      : index === 1
-                        ? "Primary source: Google Meet live captions"
-                        : index === 0
-                          ? "Predefined transitions; no real frame analysis"
-                          : ""}
-                  </small>
-                </p>
-                {index === processStep && processStep < 5 && <i />}
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="architecture-note">
-          <Info size={16} />
-          <p>
-            <strong>Proposed fallback:</strong> Whisper-Tiny via WebGPU/WASM. Background noise, weak
-            devices, and technical Taglish may reduce quality and require manual correction.
-          </p>
-        </div>
-        <div className="modal-actions">
-          {processStep < 5 && !processError && (
-            <Button variant="ghost" onClick={() => setProcessError(true)}>
-              Simulate error
-            </Button>
-          )}
-          {processError && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setProcessError(false);
-                setProcessStep(2);
-              }}
-            >
-              Retry simulation
-            </Button>
-          )}
-          {processStep >= 5 && (
-            <Button icon={BookOpen} onClick={onComplete}>
-              Open Lecture Review
-            </Button>
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-function StatusRow({
-  icon: Icon,
-  label,
-  value,
-  tone,
-}: {
-  icon: typeof Check;
-  label: string;
-  value: string;
-  tone: "teal" | "violet";
-}) {
-  return (
-    <div className="status-row">
-      <span className={`status-icon ${tone}`}>
-        <Icon size={17} />
-      </span>
-      <strong>{label}</strong>
-      <Badge tone={tone}>{value}</Badge>
-    </div>
-  );
-}
-
-function formatTimer(seconds: number) {
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-}
+// CaptureFlow removed from dashboard; capture is managed via the Chrome Extension popup & floating indicator.
 
 function PrivacyPage({
   lectures,
