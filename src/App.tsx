@@ -8,6 +8,7 @@ import {
   BookOpen,
   Bookmark,
   BookmarkCheck,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,6 +28,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  GraduationCap,
   HardDrive,
   Highlighter,
   Home,
@@ -58,28 +60,25 @@ import {
   Underline,
   Upload,
   UserRound,
+  WandSparkles,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   defaultAppearance,
   seedBookmarks,
+  seedFolders,
   seedLectures,
+  sampleRecordings,
   subjects,
   type Appearance,
   type Bookmark as BookmarkType,
   type Lecture,
+  type LibraryFolder,
   type Slide,
 } from "./data";
 
-type Page =
-  | "review"
-  | "library"
-  | "search"
-  | "bookmarks"
-  | "privacy"
-  | "getting-started"
-  | "customize";
+type Page = "review" | "library" | "search" | "bookmarks" | "settings";
 type Toast = { message: string; action?: string; onAction?: () => void };
 
 const STORAGE_KEY = "jotdown-prototype-v2";
@@ -89,12 +88,46 @@ type StoredState = {
   bookmarks: BookmarkType[];
   appearance: Appearance;
   onboardingComplete: boolean;
+  folders: LibraryFolder[];
 };
 
 function loadState(): StoredState {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    if (value) return JSON.parse(value) as StoredState;
+    if (value) {
+      const parsed = JSON.parse(value) as Partial<StoredState>;
+      const hasFolderModel = Array.isArray(parsed.folders);
+      const savedFolders = parsed.folders?.length ? parsed.folders : seedFolders;
+      const savedLectures = parsed.lectures || seedLectures;
+      const missingSamples = sampleRecordings.filter(
+        (sample) =>
+          !savedLectures.some(
+            (lecture) =>
+              lecture.id === sample.id ||
+              lecture.title.trim().toLowerCase() === sample.title.toLowerCase(),
+          ),
+      );
+      return {
+        lectures: [
+          ...savedLectures.map((lecture) => ({
+            ...lecture,
+            // Only migrate legacy records created before folders existed.
+            folderId: hasFolderModel ? (lecture.folderId ?? null) : lecture.subjectId,
+          })),
+          ...missingSamples,
+        ],
+        bookmarks: parsed.bookmarks || seedBookmarks,
+        appearance: (() => {
+          const merged = { ...defaultAppearance, ...(parsed.appearance || {}) };
+          if (merged.font !== "DM Sans" && merged.font !== "Arial" && merged.font !== "Georgia") {
+            merged.font = "DM Sans";
+          }
+          return merged;
+        })(),
+        onboardingComplete: parsed.onboardingComplete || false,
+        folders: savedFolders,
+      };
+    }
   } catch {
     // A fresh seed is safer than blocking the prototype when browser storage is malformed.
   }
@@ -103,6 +136,7 @@ function loadState(): StoredState {
     bookmarks: seedBookmarks,
     appearance: defaultAppearance,
     onboardingComplete: false,
+    folders: seedFolders,
   };
 }
 
@@ -111,19 +145,14 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: typeof
     {
       label: "Workspace",
       items: [
-        { id: "review", label: "Lecture Review", icon: MonitorPlay },
         { id: "library", label: "My Library", icon: FolderOpen },
         { id: "search", label: "Search Notes", icon: Search },
         { id: "bookmarks", label: "Bookmarks", icon: Bookmark },
       ],
     },
     {
-      label: "Preferences",
-      items: [
-        { id: "privacy", label: "Privacy & Storage", icon: ShieldCheck },
-        { id: "getting-started", label: "Getting Started", icon: CircleHelp },
-        { id: "customize", label: "Customize Notes", icon: Palette },
-      ],
+      label: "Utilities",
+      items: [{ id: "settings", label: "Settings", icon: Settings2 }],
     },
   ];
 
@@ -163,7 +192,7 @@ function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="logo">
       <span className="logo-mark">
-        <FileText size={compact ? 17 : 20} />
+        <img src="/logo.png" alt="JotDown" />
       </span>
       {!compact && <span>JotDown</span>}
     </div>
@@ -266,25 +295,92 @@ function formatDate(value: string) {
   }).format(new Date(`${value}T12:00:00`));
 }
 
+const ACTIVE_RECORDING_ID = "sample-client-server-architecture";
+
 function App() {
   const initial = useMemo(loadState, []);
+  const arrivedFromCapture = useMemo(
+    () => new URLSearchParams(window.location.search).get("captured") === "1",
+    [],
+  );
   const [lectures, setLectures] = useState(initial.lectures);
   const [bookmarks, setBookmarks] = useState(initial.bookmarks);
   const [appearance, setAppearance] = useState(initial.appearance);
-  const [onboardingComplete, setOnboardingComplete] = useState(initial.onboardingComplete);
-  const [page, setPage] = useState<Page>("review");
-  const [lectureId, setLectureId] = useState("lecture-client-server");
-  const [slideId, setSlideId] = useState("l1-s1");
-  const [toast, setToast] = useState<Toast | null>(null);
+  const [folders, setFolders] = useState(initial.folders);
+  const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
+  const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
+  const [lectureId, setLectureId] = useState(ACTIVE_RECORDING_ID);
+  const [slideId, setSlideId] = useState(() => {
+    const active = initial.lectures.find((item) => item.id === ACTIVE_RECORDING_ID);
+    return active?.slides[0]?.id || "l1-s1";
+  });
+  const [isLiveCapturing, setIsLiveCapturing] = useState(false);
+  const [isLivePaused, setIsLivePaused] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(
+    arrivedFromCapture ? { message: "Lecture saved locally and ready to review." } : null,
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [customizeDirty, setCustomizeDirty] = useState(false);
+
+  useEffect(() => {
+    if (arrivedFromCapture) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, [arrivedFromCapture]);
+
+  // Sync live capture state from Chrome Extension storage (or localStorage dev fallback)
+  useEffect(() => {
+    const openActiveSession = (paused: boolean) => {
+      setIsLiveCapturing(true);
+      setIsLivePaused(paused);
+      setLectureId(ACTIVE_RECORDING_ID);
+      setReviewOrigin("library");
+      setPage("review");
+    };
+
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(["isCapturing", "isPaused"], (result: Record<string, any>) => {
+        if (result.isCapturing) {
+          openActiveSession(Boolean(result.isPaused));
+        }
+      });
+
+      const handleChange = (changes: Record<string, { newValue?: any }>, area: string) => {
+        if (area !== "local") return;
+        if (changes.isCapturing) {
+          if (changes.isCapturing.newValue) {
+            openActiveSession(Boolean(changes.isPaused?.newValue));
+          } else {
+            setIsLiveCapturing(false);
+            setIsLivePaused(false);
+          }
+        } else if (changes.isPaused) {
+          setIsLivePaused(Boolean(changes.isPaused.newValue));
+        }
+      };
+
+      chrome.storage.onChanged?.addListener(handleChange);
+      return () => chrome.storage.onChanged?.removeListener(handleChange);
+    }
+
+    try {
+      const raw = localStorage.getItem("jotdown-extension-state");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.isCapturing) {
+          openActiveSession(Boolean(parsed.isPaused));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ lectures, bookmarks, appearance, onboardingComplete }),
+      JSON.stringify({ lectures, bookmarks, appearance, onboardingComplete: true, folders }),
     );
-  }, [lectures, bookmarks, appearance, onboardingComplete]);
+  }, [lectures, bookmarks, appearance, folders]);
 
   useEffect(() => {
     if (!toast) return;
@@ -296,30 +392,14 @@ function App() {
   const lecture = activeLectures.find((item) => item.id === lectureId) || activeLectures[0];
 
   const navigate = (target: Page) => {
-    if (
-      page === "customize" &&
-      target !== "customize" &&
-      customizeDirty &&
-      !window.confirm("Leave without applying your appearance changes?")
-    ) {
-      return;
-    }
-    if (page === "customize" && target !== "customize") setCustomizeDirty(false);
     setPage(target);
     setSidebarOpen(false);
   };
 
   const openLecture = (nextLectureId: string, nextSlideId?: string) => {
-    if (
-      page === "customize" &&
-      customizeDirty &&
-      !window.confirm("Leave without applying your appearance changes?")
-    ) {
-      return;
-    }
     const nextLecture = lectures.find((item) => item.id === nextLectureId);
     if (!nextLecture) return;
-    setCustomizeDirty(false);
+    if (page === "library" || page === "search" || page === "bookmarks") setReviewOrigin(page);
     setLectureId(nextLectureId);
     setSlideId(nextSlideId || nextLecture.slides[0]?.id);
     setPage("review");
@@ -376,14 +456,10 @@ function App() {
     library: activeLectures.length,
     search: 0,
     bookmarks: bookmarks.length,
-    privacy: 0,
-    "getting-started": onboardingComplete ? 0 : 1,
-    customize: 0,
+    settings: 0,
   };
 
-  const pageTitle = navGroups
-    .flatMap((group) => group.items)
-    .find((item) => item.id === page)?.label;
+  const activeNav = page === "review" ? "library" : page;
 
   return (
     <div className="app-shell">
@@ -407,7 +483,7 @@ function App() {
                 const Icon = item.icon;
                 return (
                   <button
-                    className={cx("nav-item", page === item.id && "nav-item-active")}
+                    className={cx("nav-item", activeNav === item.id && "nav-item-active")}
                     key={item.id}
                     onClick={() => navigate(item.id)}
                   >
@@ -420,31 +496,11 @@ function App() {
             </div>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="privacy-card">
-            <div className="privacy-card-icon">
-              <ShieldCheck size={18} />
-            </div>
-            <div>
-              <strong>Private by design</strong>
-              <p>Your lectures stay on this device.</p>
-            </div>
-          </div>
-          <div className="student-row">
-            <span className="avatar avatar-small">JD</span>
-            <span>
-              <strong>Student Workspace</strong>
-              <small>
-                <i /> Local-only prototype
-              </small>
-            </span>
-          </div>
-        </div>
       </aside>
 
       <main className="main-shell">
         <header className="topbar">
-          <div className="breadcrumb">
+          <div className="topbar-leading">
             <button
               className="icon-btn menu-btn"
               onClick={() => setSidebarOpen(true)}
@@ -452,51 +508,72 @@ function App() {
             >
               <Menu size={19} />
             </button>
-            <span>JotDown</span>
-            <ChevronRight size={14} />
-            <strong>{pageTitle}</strong>
           </div>
-          <div className="top-actions">
-            <Badge tone="teal">
-              <HardDrive size={13} /> Saved locally
-            </Badge>
-            <span className="avatar" title="Student profile">
-              JD
-            </span>
-          </div>
+          <div className="top-actions" />
         </header>
 
         <div className="page-wrap">
-          {page === "review" && lecture && (
-            <ReviewPage
-              lecture={lecture}
-              initialSlideId={slideId}
-              bookmarks={bookmarks}
-              appearance={appearance}
-              onSlideChange={setSlideId}
-              onUpdateSlide={updateSlide}
-              onBookmark={(slide) => addBookmark(lecture, slide)}
-              onCustomize={() => navigate("customize")}
-              toast={setToast}
-            />
-          )}
-          {page === "library" && (
+          <div hidden={page !== "review"}>
+            {lecture ? (
+              <ReviewPage
+                lecture={lecture}
+                initialSlideId={slideId}
+                bookmarks={bookmarks}
+                appearance={appearance}
+                locationLabel={
+                  folders.find((folder) => folder.id === lecture.folderId)?.name || "Recordings"
+                }
+                liveStatus={
+                  isLiveCapturing && lecture.id === ACTIVE_RECORDING_ID
+                    ? isLivePaused
+                      ? "paused"
+                      : "active"
+                    : null
+                }
+                onBack={() => setPage(reviewOrigin)}
+                onSlideChange={setSlideId}
+                onUpdateSlide={updateSlide}
+                onBookmark={(slide) => addBookmark(lecture, slide)}
+                onApplyAppearance={(next) => {
+                  setAppearance(next);
+                  setToast({ message: "Note appearance saved locally." });
+                }}
+                toast={setToast}
+              />
+            ) : (
+              <EmptyState
+                icon={BookOpen}
+                title="No lectures available to review"
+                text="Capture a lecture using the JotDown extension or restore lectures from My Library."
+                action={
+                  <Button variant="secondary" onClick={() => navigate("library")}>
+                    Open My Library
+                  </Button>
+                }
+              />
+            )}
+          </div>
+          <div hidden={page !== "library"}>
             <LibraryPage
               lectures={lectures}
+              bookmarks={bookmarks}
+              folders={folders}
               onOpenLecture={openLecture}
               onCapture={() =>
                 setToast({
-                  message: "Click the JotDown extension icon in your browser toolbar to capture a lecture.",
+                  message:
+                    "Click the JotDown extension icon in your browser toolbar to start capturing a lecture.",
                 })
               }
               onChange={setLectures}
+              onFoldersChange={setFolders}
               toast={setToast}
             />
-          )}
-          {page === "search" && (
+          </div>
+          <div hidden={page !== "search"}>
             <SearchPage lectures={activeLectures} bookmarks={bookmarks} onOpen={openLecture} />
-          )}
-          {page === "bookmarks" && (
+          </div>
+          <div hidden={page !== "bookmarks"}>
             <BookmarksPage
               lectures={activeLectures}
               bookmarks={bookmarks}
@@ -510,47 +587,24 @@ function App() {
                 });
               }}
             />
-          )}
-          {page === "privacy" && (
-            <PrivacyPage
+          </div>
+          <div hidden={page !== "settings"}>
+            <SettingsPage
               lectures={lectures}
               bookmarks={bookmarks}
+              folders={folders}
               appearance={appearance}
               onRestore={(data) => {
                 setLectures(data.lectures);
                 setBookmarks(data.bookmarks);
                 if (data.appearance) setAppearance(data.appearance);
+                if (data.folders?.length) setFolders(data.folders);
                 setToast({ message: "Backup restored successfully." });
               }}
               onChange={setLectures}
               toast={setToast}
             />
-          )}
-          {page === "getting-started" && (
-            <GettingStarted
-              onStart={() =>
-                setToast({
-                  message: "Click the JotDown extension icon in your browser toolbar to capture your first lecture.",
-                })
-              }
-              onComplete={() => {
-                setOnboardingComplete(true);
-                setToast({ message: "Getting started checklist completed." });
-              }}
-            />
-          )}
-          {page === "customize" && (
-            <CustomizePage
-              applied={appearance}
-              onDirtyChange={setCustomizeDirty}
-              onApply={(next) => {
-                setAppearance(next);
-                setCustomizeDirty(false);
-                setToast({ message: "Reading preferences applied to Lecture Review." });
-              }}
-              onReview={() => navigate("review")}
-            />
-          )}
+          </div>
         </div>
       </main>
 
@@ -586,20 +640,26 @@ function ReviewPage({
   initialSlideId,
   bookmarks,
   appearance,
+  locationLabel,
+  liveStatus,
+  onBack,
   onSlideChange,
   onUpdateSlide,
   onBookmark,
-  onCustomize,
+  onApplyAppearance,
   toast,
 }: {
   lecture: Lecture;
   initialSlideId: string;
   bookmarks: BookmarkType[];
   appearance: Appearance;
+  locationLabel: string;
+  liveStatus: "active" | "paused" | null;
+  onBack: () => void;
   onSlideChange: (id: string) => void;
   onUpdateSlide: (slide: Slide) => void;
   onBookmark: (slide: Slide) => void;
-  onCustomize: () => void;
+  onApplyAppearance: (appearance: Appearance) => void;
   toast: (toast: Toast) => void;
 }) {
   const startIndex = Math.max(
@@ -607,8 +667,12 @@ function ReviewPage({
     lecture.slides.findIndex((slide) => slide.id === initialSlideId),
   );
   const [index, setIndex] = useState(startIndex);
-  const [tab, setTab] = useState<"polished" | "raw" | "personal">("polished");
+  const [tab, setTab] = useState<"raw" | "polished" | "personal">("raw");
   const [saved, setSaved] = useState(true);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceDraft, setAppearanceDraft] = useState(appearance);
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportRef = useRef<HTMLDivElement>(null);
   const slide = lecture.slides[index] || lecture.slides[0];
 
   useEffect(() => {
@@ -616,13 +680,195 @@ function ReviewPage({
     if (nextIndex >= 0) setIndex(nextIndex);
   }, [initialSlideId, lecture.id, lecture.slides]);
 
+  useEffect(() => {
+    if (!appearanceOpen) setAppearanceDraft(appearance);
+  }, [appearance, appearanceOpen]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExportOpen(false);
+    };
+    window.addEventListener("mousedown", onOutside);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onOutside);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [exportOpen]);
+
   const go = (next: number) => {
     const bounded = Math.max(0, Math.min(lecture.slides.length - 1, next));
     setIndex(bounded);
     onSlideChange(lecture.slides[bounded].id);
   };
 
-  const noteStyle = appearanceStyle(appearance);
+  const htmlToMarkdown = (html: string) =>
+    html
+      .replace(/<h3[^>]*>(.*?)<\/h3>/gi, "### $1\n\n")
+      .replace(/<strong[^>]*>(.*?)<\/strong>/gi, "**$1**")
+      .replace(/<em[^>]*>(.*?)<\/em>/gi, "*$1*")
+      .replace(/<li[^>]*>(.*?)<\/li>/gi, "- $1\n")
+      .replace(/<\/(p|ul|ol|aside|div)>/gi, "\n\n")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+  const handleExportMarkdown = () => {
+    setExportOpen(false);
+    const mdBody = lecture.slides
+      .map((item) => {
+        const polishedText = htmlToMarkdown(item.polished);
+        const personalText = item.personal ? htmlToMarkdown(item.personal) : "";
+        const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`, polishedText];
+        if (personalText) sections.push(`**My Notes**\n\n${personalText}`);
+        return sections.join("\n\n");
+      })
+      .join("\n\n---\n\n");
+    const content = `# ${lecture.title}\n${formatDate(lecture.date)}\n\n${mdBody}\n`;
+    const slug = lecture.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+    const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${slug || "jotdown-notes"}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast({ message: "Exported lecture notes as Markdown (.md)." });
+  };
+
+  const handleExportPdf = () => {
+    setExportOpen(false);
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const slidesHtml = lecture.slides
+      .map(
+        (item) => `
+          <section class="slide">
+            <div class="slide-head">
+              <h2>Slide ${item.number}: ${escapeHtml(item.title)}</h2>
+              <span>${escapeHtml(item.time)}</span>
+            </div>
+            <div class="notes">${item.polished}</div>
+            ${
+              item.personal
+                ? `<div class="personal"><strong>My Notes</strong><div>${item.personal}</div></div>`
+                : ""
+            }
+          </section>
+        `,
+      )
+      .join("");
+
+    const docHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(lecture.title)}</title>
+  <style>
+    @page { margin: 18mm; }
+    body {
+      font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #14153f;
+      line-height: 1.55;
+      margin: 0;
+      padding: 0;
+    }
+    header {
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      font-size: 22px;
+      margin: 0 0 4px;
+      letter-spacing: -0.3px;
+    }
+    .date {
+      font-size: 13px;
+      color: #64748b;
+    }
+    .slide {
+      page-break-inside: avoid;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .slide-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 6px;
+    }
+    .slide-head h2 {
+      font-size: 15px;
+      margin: 0;
+    }
+    .slide-head span {
+      font-size: 12px;
+      color: #64748b;
+    }
+    .notes { font-size: 13px; }
+    .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
+    .notes p, .notes ul { margin: 0 0 6px; }
+    .notes ul { padding-left: 18px; }
+    .personal {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border-left: 2px solid #6247f5;
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>${escapeHtml(lecture.title)}</h1>
+    <div class="date">${escapeHtml(formatDate(lecture.date))}</div>
+  </header>
+  ${slidesHtml}
+</body>
+</html>`;
+
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    document.body.appendChild(iframe);
+
+    const frameDoc = iframe.contentWindow?.document;
+    if (frameDoc) {
+      frameDoc.open();
+      frameDoc.write(docHtml);
+      frameDoc.close();
+      iframe.contentWindow?.focus();
+      window.setTimeout(() => {
+        iframe.contentWindow?.print();
+        window.setTimeout(() => iframe.remove(), 1000);
+      }, 150);
+    } else {
+      iframe.remove();
+    }
+  };
+
+  const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
+  const noteStyle = appearanceStyle(liveAppearance);
   const bookmarked = bookmarks.some(
     (item) => item.lectureId === lecture.id && item.slideId === slide.id,
   );
@@ -634,19 +880,27 @@ function ReviewPage({
 
   return (
     <div className="review-page">
+      <div className="review-context-bar">
+        <button onClick={onBack}>
+          <ArrowLeft size={15} /> Back
+        </button>
+        <span>
+          My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
+          <strong>{shortLectureTitle(lecture.title)}</strong>
+        </span>
+      </div>
       <section className="page-heading lecture-heading">
         <div>
-          <div className="eyebrow">
-            Lecture workspace <span>/</span>{" "}
-            {subjects.find((item) => item.id === lecture.subjectId)?.name}
-          </div>
           <h1>{lecture.title}</h1>
-          <p>
-            {subjects.find((item) => item.id === lecture.subjectId)?.code} <span>•</span>{" "}
-            {lecture.instructor} <span>•</span> {formatDate(lecture.date)}
-          </p>
+          <p>{formatDate(lecture.date)}</p>
         </div>
         <div className="lecture-badges">
+          {liveStatus && (
+            <span className={cx("live-badge", liveStatus === "paused" && "paused")}>
+              <i className="live-dot" />
+              {liveStatus === "paused" ? "Capture paused" : "Capturing live"}
+            </span>
+          )}
           <Badge>
             <Clock3 size={13} /> {lecture.duration}
           </Badge>
@@ -662,6 +916,29 @@ function ReviewPage({
               <Bell size={13} /> {lecture.announcement}
             </Badge>
           )}
+          <div className="export-menu-wrap" ref={exportRef}>
+            <Button
+              variant="secondary"
+              icon={Download}
+              onClick={() => setExportOpen((open) => !open)}
+              aria-expanded={exportOpen}
+              aria-haspopup="menu"
+            >
+              Export <ChevronDown size={14} />
+            </Button>
+            {exportOpen && (
+              <div className="export-dropdown" role="menu">
+                <button role="menuitem" onClick={handleExportPdf}>
+                  <FileDown size={15} />
+                  <span>PDF (.pdf)</span>
+                </button>
+                <button role="menuitem" onClick={handleExportMarkdown}>
+                  <FileText size={15} />
+                  <span>Markdown (.md)</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
@@ -721,22 +998,29 @@ function ReviewPage({
         <section className="card notes-panel">
           <div className="notes-head">
             <div>
-              <span className="section-kicker">Slide-linked content</span>
               <h2>Lecture Notes</h2>
             </div>
-            <Button variant="secondary" icon={Palette} onClick={onCustomize}>
+            <Button
+              variant="secondary"
+              icon={SlidersHorizontal}
+              className="appearance-trigger"
+              onClick={() => {
+                setAppearanceDraft(appearance);
+                setAppearanceOpen(true);
+              }}
+            >
               Appearance
             </Button>
           </div>
           <div className="tabs" role="tablist">
+            <button className={tab === "raw" ? "active" : ""} onClick={() => setTab("raw")}>
+              <MessageSquareText size={15} /> Raw Transcript
+            </button>
             <button
               className={tab === "polished" ? "active" : ""}
               onClick={() => setTab("polished")}
             >
               <Sparkles size={15} /> AI Polished
-            </button>
-            <button className={tab === "raw" ? "active" : ""} onClick={() => setTab("raw")}>
-              <MessageSquareText size={15} /> Raw Transcript
             </button>
             <button
               className={tab === "personal" ? "active" : ""}
@@ -747,21 +1031,18 @@ function ReviewPage({
           </div>
           {tab !== "raw" && <EditorToolbar />}
           <div
-            className={cx("note-surface", appearance.compact && "compact-notes")}
-            style={noteStyle}
+            className={cx(
+              "note-surface",
+              liveAppearance.compact && "compact-notes",
+              !liveAppearance.examTips && "deemphasize-exam",
+            )}
+            style={tab === "raw" ? undefined : noteStyle}
           >
             {tab === "raw" ? (
               <div className="transcript-list">
-                <div className="source-lock">
-                  <LockKeyhole size={15} />
-                  <span>
-                    <strong>Original source preserved</strong>
-                    <small>This read-only transcript never changes when notes are edited.</small>
-                  </span>
-                </div>
                 {slide.transcript.map((segment) => (
                   <article className="transcript-segment active-segment" key={segment.id}>
-                    {appearance.timestamps && <time>{segment.time}</time>}
+                    {liveAppearance.timestamps && <time>{segment.time}</time>}
                     <div>
                       <strong>{segment.speaker}</strong>
                       <p>{segment.text}</p>
@@ -779,25 +1060,15 @@ function ReviewPage({
                 )}
               </div>
             ) : (
-              <div
-                className="editable-note"
-                contentEditable
-                suppressContentEditableWarning
-                dangerouslySetInnerHTML={{
-                  __html:
-                    tab === "polished"
-                      ? slide.polished
-                      : slide.personal ||
-                        '<p class="placeholder-note">Add your own explanation, mnemonic, or question…</p>',
-                }}
-                onInput={(event) =>
-                  editHtml(
-                    tab === "polished" ? "polished" : "personal",
-                    event.currentTarget.innerHTML,
-                  )
-                }
-                aria-label={
+              <EditableNote
+                syncKey={`${slide.id}:${tab}`}
+                html={tab === "polished" ? slide.polished : slide.personal}
+                placeholder="Add your own explanation, mnemonic, or question…"
+                ariaLabel={
                   tab === "polished" ? "Editable polished notes" : "Editable personal notes"
+                }
+                onChange={(value) =>
+                  editHtml(tab === "polished" ? "polished" : "personal", value)
                 }
               />
             )}
@@ -811,23 +1082,8 @@ function ReviewPage({
                   toast({ message: "Local AI re-polish simulated. No model was run." })
                 }
               >
-                Polish with Local AI
+                Re-polish with Local AI
               </Button>
-              <Button
-                variant="ghost"
-                icon={RotateCcw}
-                onClick={() => {
-                  onUpdateSlide({ ...slide, polished: slide.originalPolished });
-                  setSaved(true);
-                  toast({ message: "Original polished note restored." });
-                }}
-              >
-                Restore Original
-              </Button>
-              <span className="save-status">
-                <i className={saved ? "saved-dot" : "unsaved-dot"} />{" "}
-                {saved ? "Saved locally" : "Unsaved edit"}
-              </span>
               {!saved && (
                 <Button
                   variant="secondary"
@@ -861,25 +1117,289 @@ function ReviewPage({
               >
                 Clear
               </Button>
-              <span className="save-status">
-                <i className={saved ? "saved-dot" : "unsaved-dot"} />{" "}
-                {saved ? "Saved locally" : "Unsaved edit"}
-              </span>
             </div>
           )}
-          <div className="linked-footer">
-            <span>
-              <LinkIcon /> Linked to slide {slide.number}
-            </span>
-            <span>
-              {slide.time}–
-              {index < lecture.slides.length - 1
-                ? lecture.slides[index + 1].time
-                : lecture.duration}
-            </span>
-          </div>
         </section>
       </div>
+      {appearanceOpen && (
+        <AppearanceDrawer
+          applied={appearance}
+          draft={appearanceDraft}
+          onChange={setAppearanceDraft}
+          onApply={() => onApplyAppearance(appearanceDraft)}
+          onClose={() => {
+            const unsaved = JSON.stringify(appearanceDraft) !== JSON.stringify(appearance);
+            if (unsaved && !window.confirm("Discard unsaved appearance changes?")) return;
+            setAppearanceOpen(false);
+            setAppearanceDraft(appearance);
+            window.setTimeout(
+              () => document.querySelector<HTMLButtonElement>(".appearance-trigger")?.focus(),
+              0,
+            );
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function shortLectureTitle(title: string) {
+  return title.match(/^Lecture \d+/)?.[0] || title.replace(/^New Recording:\s*/, "");
+}
+
+function EditableNote({
+  syncKey,
+  html,
+  placeholder,
+  ariaLabel,
+  onChange,
+}: {
+  syncKey: string;
+  html: string;
+  placeholder: string;
+  ariaLabel: string;
+  onChange: (value: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const lastInternalHtml = useRef<string | null>(null);
+  const lastSyncKey = useRef<string>("");
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const keyChanged = lastSyncKey.current !== syncKey;
+    const externalUpdate = html !== lastInternalHtml.current;
+    if (keyChanged || externalUpdate) {
+      if (el.innerHTML !== html) {
+        el.innerHTML = html;
+      }
+      lastInternalHtml.current = html;
+      lastSyncKey.current = syncKey;
+    }
+  }, [html, syncKey]);
+
+  return (
+    <div
+      ref={ref}
+      className="editable-note"
+      contentEditable
+      suppressContentEditableWarning
+      data-placeholder={placeholder}
+      aria-label={ariaLabel}
+      onInput={(event) => {
+        const raw = event.currentTarget.innerHTML;
+        const normalized = raw === "<br>" || raw === "<p><br></p>" ? "" : raw;
+        if (normalized === "" && raw !== "") {
+          event.currentTarget.innerHTML = "";
+        }
+        lastInternalHtml.current = normalized;
+        onChange(normalized);
+      }}
+    />
+  );
+}
+
+function AppearanceDrawer({
+  applied,
+  draft,
+  onChange,
+  onApply,
+  onClose,
+}: {
+  applied: Appearance;
+  draft: Appearance;
+  onChange: (appearance: Appearance) => void;
+  onApply: () => void;
+  onClose: () => void;
+}) {
+  const set = <K extends keyof Appearance>(key: K, value: Appearance[K]) =>
+    onChange({ ...draft, [key]: value });
+  const unsaved = JSON.stringify(draft) !== JSON.stringify(applied);
+  const textColors: { label: string; value: Appearance["text"]; color: string }[] = [
+    { label: "Navy", value: "Navy", color: "#14153F" },
+    { label: "Gray", value: "Dark Gray", color: "#454754" },
+    { label: "Violet", value: "Violet", color: "#6247F5" },
+    { label: "Teal", value: "Teal", color: "#0F766E" },
+  ];
+  const accents: { label: string; value: Appearance["accent"]; color: string }[] = [
+    { label: "Violet", value: "Violet", color: "#6247F5" },
+    { label: "Blue", value: "Blue", color: "#2775E7" },
+    { label: "Green", value: "Green", color: "#18885E" },
+    { label: "Yellow", value: "Yellow", color: "#E0B62F" },
+  ];
+  return (
+    <div className="appearance-backdrop" role="presentation" onMouseDown={onClose}>
+      <aside
+        className="appearance-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Note appearance"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="appearance-drawer-head">
+          <div>
+            <span className="section-kicker">Reading preferences</span>
+            <h2>Appearance</h2>
+            <p>Your open notes are the live preview.</p>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close appearance">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="appearance-scroll">
+          <label className="drawer-field">
+            <span>Preset</span>
+            <select
+              value={
+                Object.entries(presets).find(
+                  ([, value]) => JSON.stringify(value) === JSON.stringify(draft),
+                )?.[0] || ""
+              }
+              onChange={(event) => {
+                const preset = presets[event.target.value];
+                if (preset) onChange(preset);
+              }}
+            >
+              <option value="" disabled>
+                Custom
+              </option>
+              {Object.keys(presets).map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          </label>
+          <ControlGroup title="Text size">
+            <div className="drawer-segmented four">
+              {([12, 14, 18, 22] as const).map((value) => (
+                <button
+                  className={draft.size === value ? "active" : ""}
+                  key={value}
+                  onClick={() => set("size", value)}
+                >
+                  {value === 12 ? "Small" : value === 14 ? "Medium" : value === 18 ? "Large" : "XL"}
+                </button>
+              ))}
+            </div>
+          </ControlGroup>
+          <div className="drawer-field-pair">
+            <label className="drawer-field">
+              <span>Font family</span>
+              <select
+                value={draft.font}
+                onChange={(event) => set("font", event.target.value as Appearance["font"])}
+              >
+                {["DM Sans", "Arial", "Georgia"].map((font) => (
+                  <option key={font}>{font}</option>
+                ))}
+              </select>
+            </label>
+            <label className="drawer-field">
+              <span>Line spacing</span>
+              <select
+                value={draft.line}
+                onChange={(event) => set("line", Number(event.target.value) as Appearance["line"])}
+              >
+                <option value={1.2}>Compact</option>
+                <option value={1.6}>Normal</option>
+                <option value={1.8}>Comfortable</option>
+              </select>
+            </label>
+          </div>
+          <ControlGroup title="Text color">
+            <div className="drawer-color-row">
+              {textColors.map((item) => (
+                <button
+                  key={item.value}
+                  className={draft.text === item.value ? "active" : ""}
+                  onClick={() => set("text", item.value)}
+                  title={item.label}
+                >
+                  <i style={{ background: item.color }} />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </ControlGroup>
+          <ControlGroup title="Highlight color">
+            <div className="drawer-color-row">
+              {accents.map((item) => (
+                <button
+                  key={item.value}
+                  className={draft.accent === item.value ? "active" : ""}
+                  onClick={() => set("accent", item.value)}
+                  title={item.label}
+                >
+                  <i style={{ background: item.color }} />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </ControlGroup>
+          <ControlGroup title="Reading background">
+            <div className="drawer-segmented">
+              {[
+                ["Light", "Default Light"],
+                ["Warm Paper", "Warm Paper"],
+                ["Dark", "Dark Mode"],
+              ].map(([label, value]) => (
+                <button
+                  key={value}
+                  className={draft.background === value ? "active" : ""}
+                  onClick={() => set("background", value as Appearance["background"])}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </ControlGroup>
+          <details className="appearance-advanced">
+            <summary>
+              <span>More options</span>
+              <ChevronDown size={16} />
+            </summary>
+            <div>
+              <ControlGroup title="Paragraph spacing" description={`${draft.paragraph}px`}>
+                <input
+                  type="range"
+                  min="4"
+                  max="28"
+                  step="4"
+                  value={draft.paragraph}
+                  onChange={(event) => set("paragraph", Number(event.target.value))}
+                />
+              </ControlGroup>
+              {[
+                ["Bold key terms", "boldTerms"],
+                ["Show slide timestamps", "timestamps"],
+                ["Emphasize exam tips", "examTips"],
+                ["Compact mode", "compact"],
+              ].map(([label, key]) => (
+                <label className="drawer-check" key={key}>
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={draft[key as keyof Appearance] as boolean}
+                    onChange={(event) =>
+                      set(key as keyof Appearance, event.target.checked as never)
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+          </details>
+        </div>
+        <div className="appearance-actions">
+          <span className={unsaved ? "unsaved" : "saved"}>
+            <i /> {unsaved ? "Unsaved changes" : "Saved locally"}
+          </span>
+          <Button variant="ghost" icon={RotateCcw} onClick={() => onChange(defaultAppearance)}>
+            Reset to Default
+          </Button>
+          <Button onClick={onApply} disabled={!unsaved}>
+            Apply Changes
+          </Button>
+        </div>
+      </aside>
     </div>
   );
 }
@@ -956,66 +1476,195 @@ function EditorToolbar() {
   );
 }
 
+const folderColors = [
+  { name: "JotDown Violet", value: "#6247F5" },
+  { name: "Midnight Navy", value: "#22265A" },
+  { name: "Teal", value: "#249B91" },
+  { name: "Sky Blue", value: "#4C9BE8" },
+  { name: "Warm Yellow", value: "#E3B53F" },
+  { name: "Peach", value: "#E98D72" },
+  { name: "Soft Gray", value: "#8D92A3" },
+  { name: "Lavender", value: "#9A83E8" },
+];
+
+const folderIcons = [
+  { id: "folder", label: "Folder", icon: Folder },
+  { id: "code", label: "Web", icon: MonitorPlay },
+  { id: "layout", label: "Design", icon: LayoutDashboard },
+  { id: "database", label: "Database", icon: Database },
+  { id: "study", label: "Study", icon: GraduationCap },
+  { id: "notes", label: "Notes", icon: BookOpen },
+  { id: "archive", label: "Archive", icon: Archive },
+  { id: "spark", label: "Important", icon: Sparkles },
+];
+
+function FolderGlyph({ name, size = 20 }: { name: string; size?: number }) {
+  const Icon = folderIcons.find((item) => item.id === name)?.icon || Folder;
+  return <Icon size={size} aria-hidden="true" />;
+}
+
 function LibraryPage({
   lectures,
+  bookmarks,
+  folders,
   onOpenLecture,
   onCapture,
   onChange,
+  onFoldersChange,
   toast,
 }: {
   lectures: Lecture[];
+  bookmarks: BookmarkType[];
+  folders: LibraryFolder[];
   onOpenLecture: (lectureId: string) => void;
   onCapture: () => void;
   onChange: (lectures: Lecture[]) => void;
+  onFoldersChange: (folders: LibraryFolder[]) => void;
   toast: (toast: Toast) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [sort, setSort] = useState("date");
-  const [openSubject, setOpenSubject] = useState<string | null>(null);
+  const [sort, setSort] = useState("updated");
+  const [libraryView, setLibraryView] = useState<"recordings" | "folders">("recordings");
+  const [openFolderId, setOpenFolderId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<"create" | "edit" | null>(null);
+  const [editingFolder, setEditingFolder] = useState<LibraryFolder | null>(null);
+  const [moveLecture, setMoveLecture] = useState<Lecture | null>(null);
   const active = lectures.filter((lecture) => !lecture.deleted);
-  const visible = active
-    .filter(
-      (lecture) =>
-        (filter === "all" || lecture.subjectId === filter) &&
-        (!openSubject || lecture.subjectId === openSubject),
-    )
+  const orderedFolders = [...folders].sort((a, b) => a.order - b.order);
+  const currentFolder = folders.find((folder) => folder.id === openFolderId);
+  const unassignedRecordings = active.filter(
+    (lecture) => !lecture.folderId || !folders.some((folder) => folder.id === lecture.folderId),
+  );
+  const visibleRecordings = unassignedRecordings
     .filter((lecture) =>
       `${lecture.title} ${lecture.instructor}`.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) =>
-      sort === "title"
-        ? a.title.localeCompare(b.title)
-        : sort === "subject"
-          ? a.subjectId.localeCompare(b.subjectId)
-          : sort === "instructor"
-            ? a.instructor.localeCompare(b.instructor)
-            : b.date.localeCompare(a.date),
+      sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
     );
 
-  const rename = (lecture: Lecture) => {
-    const title = window.prompt("Rename lecture", lecture.title);
-    if (title?.trim())
-      onChange(
-        lectures.map((item) => (item.id === lecture.id ? { ...item, title: title.trim() } : item)),
-      );
-  };
-  const move = (lecture: Lecture) => {
-    const next = window.prompt(
-      "Move to subject code: IT 314, IT 321, or CS 311",
-      subjects.find((item) => item.id === lecture.subjectId)?.code,
+  const folderLectures = (folderId: string) =>
+    active.filter((lecture) =>
+      folderId === "recordings"
+        ? !lecture.folderId || !folders.some((folder) => folder.id === lecture.folderId)
+        : lecture.folderId === folderId,
     );
-    const subject = subjects.find((item) => item.code.toLowerCase() === next?.toLowerCase());
-    if (subject) {
-      onChange(
-        lectures.map((item) =>
-          item.id === lecture.id ? { ...item, subjectId: subject.id } : item,
+
+  const visibleFolders = orderedFolders
+    .filter((folder) => {
+      const needle = query.toLowerCase();
+      return (
+        `${folder.name} ${folder.description}`.toLowerCase().includes(needle) ||
+        folderLectures(folder.id).some((lecture) => lecture.title.toLowerCase().includes(needle))
+      );
+    })
+    .sort((a, b) => {
+      if (sort === "name") return a.name.localeCompare(b.name);
+      if (sort === "count") return folderLectures(b.id).length - folderLectures(a.id).length;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const visibleLectures = folderLectures(openFolderId || "")
+    .filter((lecture) =>
+      `${lecture.title} ${lecture.instructor}`.toLowerCase().includes(query.toLowerCase()),
+    )
+    .sort((a, b) =>
+      sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
+    );
+
+  const startCreate = () => {
+    const now = new Date().toISOString().slice(0, 10);
+    setEditingFolder({
+      id: `folder-${Date.now()}`,
+      name: "",
+      description: "",
+      color: folderColors[0].value,
+      icon: "folder",
+      createdAt: now,
+      updatedAt: now,
+      order: folders.length,
+    });
+    setEditor("create");
+  };
+
+  const startEdit = (folder: LibraryFolder) => {
+    setEditingFolder({ ...folder });
+    setEditor("edit");
+  };
+
+  const saveFolder = (folder: LibraryFolder) => {
+    if (!folder.name.trim()) return;
+    if (editor === "create") {
+      onFoldersChange([...folders, { ...folder, name: folder.name.trim() }]);
+      toast({ message: `“${folder.name.trim()}” created and saved locally.` });
+    } else {
+      onFoldersChange(
+        folders.map((item) =>
+          item.id === folder.id
+            ? {
+                ...folder,
+                name: folder.name.trim(),
+                updatedAt: new Date().toISOString().slice(0, 10),
+              }
+            : item,
         ),
       );
-      toast({ message: `Lecture moved to ${subject.code}.` });
+      toast({ message: "Folder appearance updated." });
     }
+    setEditor(null);
+    setEditingFolder(null);
   };
-  const remove = (lecture: Lecture) => {
+
+  const reorderFolder = (folder: LibraryFolder) => {
+    const list = [...orderedFolders];
+    const index = list.findIndex((item) => item.id === folder.id);
+    const nextIndex = index === list.length - 1 ? 0 : index + 1;
+    const [moved] = list.splice(index, 1);
+    list.splice(nextIndex, 0, moved);
+    onFoldersChange(list.map((item, order) => ({ ...item, order })));
+    toast({
+      message: `${folder.name} moved ${nextIndex === 0 ? "to the beginning" : "one position"}.`,
+    });
+  };
+
+  const deleteFolder = (folder: LibraryFolder) => {
+    const contents = folderLectures(folder.id);
+    const warning = contents.length
+      ? `“${folder.name}” contains ${contents.length} saved lecture${contents.length === 1 ? "" : "s"}. Delete the folder and safely return its contents to Recordings?`
+      : `Delete empty folder “${folder.name}”?`;
+    if (!window.confirm(warning)) return;
+    const previousLectures = lectures;
+    onFoldersChange(folders.filter((item) => item.id !== folder.id));
+    if (contents.length) {
+      onChange(
+        lectures.map((lecture) =>
+          lecture.folderId === folder.id ? { ...lecture, folderId: null } : lecture,
+        ),
+      );
+    }
+    if (openFolderId === folder.id) setOpenFolderId(null);
+    toast({
+      message: contents.length
+        ? "Folder deleted. Lectures returned to Recordings."
+        : "Folder deleted.",
+      action: "Undo",
+      onAction: () => {
+        onFoldersChange(folders);
+        onChange(previousLectures);
+      },
+    });
+  };
+
+  const renameLecture = (lecture: Lecture) => {
+    const title = window.prompt("Rename lecture", lecture.title);
+    if (!title?.trim()) return;
+    onChange(
+      lectures.map((item) => (item.id === lecture.id ? { ...item, title: title.trim() } : item)),
+    );
+    toast({ message: "Lecture renamed." });
+  };
+
+  const deleteLecture = (lecture: Lecture) => {
     if (!window.confirm(`Delete “${lecture.title}”? You can undo this action.`)) return;
     onChange(lectures.map((item) => (item.id === lecture.id ? { ...item, deleted: true } : item)));
     toast({
@@ -1028,177 +1677,682 @@ function LibraryPage({
     });
   };
 
-  return (
-    <div>
-      <section className="page-heading split-heading">
-        <div>
-          <div className="eyebrow">Your local study space</div>
-          <h1>My Lecture Library</h1>
-          <p>
-            {active.length} lectures across {subjects.length} subjects — all stored on this device.
-          </p>
-        </div>
-        <Button icon={Plus} onClick={onCapture}>
-          New Capture
-        </Button>
-      </section>
-      <div className="library-tools">
-        <label className="search-box">
-          <Search size={18} />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search lecture titles or instructors…"
-          />
-          <kbd>⌘ K</kbd>
-        </label>
-        <select
-          value={filter}
-          onChange={(e) => {
-            setFilter(e.target.value);
-            setOpenSubject(null);
+  const exportLecture = (lecture: Lecture) => {
+    const body = lecture.slides
+      .map((slide) => `## ${slide.title}\n\n${stripHtml(slide.polished).trim()}`)
+      .join("\n\n");
+    const url = URL.createObjectURL(
+      new Blob([`# ${lecture.title}\n\n${body}`], { type: "text/markdown" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${lecture.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast({ message: "Lecture exported as Markdown." });
+  };
+
+  if (openFolderId) {
+    const detailName = currentFolder?.name || "Folder";
+    const detailDescription = currentFolder?.description || "Your saved lecture collection.";
+    const detailColor = currentFolder?.color || "#8D92A3";
+    return (
+      <div className="library-page">
+        <button
+          className="library-breadcrumb"
+          onClick={() => {
+            setOpenFolderId(null);
+            setQuery("");
           }}
-          aria-label="Filter by subject"
         >
-          <option value="all">All subjects</option>
-          {subjects.map((subject) => (
-            <option value={subject.id} key={subject.id}>
-              {subject.code}
-            </option>
-          ))}
-        </select>
-        <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort lectures">
-          <option value="date">Newest first</option>
-          <option value="title">Title A–Z</option>
-          <option value="subject">Subject</option>
-          <option value="instructor">Instructor</option>
-        </select>
-      </div>
-      {!openSubject && !query && filter === "all" && (
-        <>
-          <div className="section-title">
+          <ArrowLeft size={15} /> My Library <ChevronRight size={13} /> <span>{detailName}</span>
+        </button>
+        <section className="folder-detail-heading">
+          <div className="folder-detail-identity">
+            <span
+              className="folder-detail-icon"
+              style={{ "--folder-color": detailColor } as CSSProperties}
+            >
+              <FolderGlyph name={currentFolder?.icon || "archive"} size={24} />
+            </span>
             <div>
-              <h2>Subject folders</h2>
-              <p>Choose a subject to focus your library.</p>
+              <div className="eyebrow">Lecture collection</div>
+              <h1>{detailName}</h1>
+              <p>{detailDescription}</p>
+              <span className="folder-detail-count">
+                {folderLectures(openFolderId).length} recorded lecture
+                {folderLectures(openFolderId).length === 1 ? "" : "s"}
+              </span>
             </div>
           </div>
-          <div className="subject-grid">
-            {subjects.map((subject) => {
-              const subjectLectures = active.filter((lecture) => lecture.subjectId === subject.id);
-              return (
-                <button
-                  className="subject-card"
-                  key={subject.id}
-                  style={
-                    { "--subject": subject.color, "--subject-soft": subject.soft } as CSSProperties
-                  }
-                  onClick={() => setOpenSubject(subject.id)}
-                >
-                  <span className="subject-folder">
-                    <Folder size={24} fill="currentColor" />
-                  </span>
-                  <span className="subject-count">{subjectLectures.length} lectures</span>
-                  <strong>{subject.code}</strong>
-                  <p>{subject.name}</p>
-                  <span className="subject-link">
-                    Open subject <ArrowRight size={15} />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </>
-      )}
-      <div className="section-title recent-title">
-        <div>
-          {openSubject && (
-            <button className="back-link" onClick={() => setOpenSubject(null)}>
-              <ArrowLeft size={15} /> All subjects
-            </button>
+          {currentFolder && (
+            <Button variant="secondary" icon={Palette} onClick={() => startEdit(currentFolder)}>
+              Edit Folder
+            </Button>
           )}
-          <h2>
-            {openSubject
-              ? `${subjects.find((item) => item.id === openSubject)?.code} Lectures`
-              : "Recent Lectures"}
-          </h2>
-          <p>
-            {visible.length} matching lecture{visible.length === 1 ? "" : "s"}
-          </p>
-        </div>
-      </div>
-      {visible.length ? (
-        <div className="lecture-list">
-          {visible.map((lecture) => {
-            const subject = subjects.find((item) => item.id === lecture.subjectId)!;
-            return (
-              <article className="lecture-row" key={lecture.id}>
-                <div
-                  className="lecture-cover"
-                  style={
-                    { "--subject": subject.color, "--subject-soft": subject.soft } as CSSProperties
-                  }
-                >
-                  <FileText size={24} />
-                  <span>{subject.code}</span>
-                </div>
-                <button className="lecture-main" onClick={() => onOpenLecture(lecture.id)}>
-                  <strong>{lecture.title}</strong>
-                  <span>
-                    {subject.code} <i>•</i> {lecture.instructor}
+        </section>
+        <LibraryToolbar
+          query={query}
+          onQuery={setQuery}
+          sort={sort}
+          onSort={setSort}
+          placeholder="Search within this folder…"
+          lectureMode
+        />
+        {visibleLectures.length ? (
+          <div className="document-collection">
+            {visibleLectures.map((lecture) => (
+              <article className="document-card" key={lecture.id}>
+                <button className="document-open" onClick={() => onOpenLecture(lecture.id)}>
+                  <span className="document-thumb">
+                    {lecture.slides[0] ? (
+                      <SlideArtwork slide={lecture.slides[0]} compact />
+                    ) : (
+                      <FileText size={24} />
+                    )}
+                    <i>{lecture.slideCount} slides</i>
+                  </span>
+                  <span className="document-copy">
+                    <strong>{lecture.title}</strong>
+                    <span>{formatDate(lecture.date)}</span>
+                    <small>
+                      <Clock3 size={12} /> {lecture.duration}
+                      <i>•</i> {lecture.instructor}
+                    </small>
+                    {bookmarks.some((item) => item.lectureId === lecture.id) && (
+                      <em>
+                        <Bookmark size={11} />
+                        {bookmarks.filter((item) => item.lectureId === lecture.id).length} bookmarks
+                      </em>
+                    )}
                   </span>
                 </button>
-                <div className="lecture-meta">
-                  <span>{formatDate(lecture.date)}</span>
-                  <small>
-                    {lecture.duration} · {lecture.slideCount} slides
-                  </small>
-                </div>
-                <details className="row-menu">
+                <details className="row-menu document-menu">
                   <summary aria-label={`Actions for ${lecture.title}`}>
                     <MoreHorizontal size={19} />
                   </summary>
                   <div>
                     <button onClick={() => onOpenLecture(lecture.id)}>
-                      <ExternalLink size={15} /> Open lecture
+                      <ExternalLink size={15} /> Open / Review
                     </button>
-                    <button onClick={() => rename(lecture)}>
+                    <button onClick={() => renameLecture(lecture)}>
                       <Edit3 size={15} /> Rename
                     </button>
-                    <button onClick={() => move(lecture)}>
-                      <Folder size={15} /> Move subject
+                    <button onClick={() => setMoveLecture(lecture)}>
+                      <Folder size={15} /> Move to folder
                     </button>
-                    <button className="danger-text" onClick={() => remove(lecture)}>
+                    <button onClick={() => exportLecture(lecture)}>
+                      <Download size={15} /> Export
+                    </button>
+                    <button className="danger-text" onClick={() => deleteLecture(lecture)}>
                       <Trash2 size={15} /> Delete
                     </button>
                   </div>
                 </details>
               </article>
-            );
-          })}
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            icon={FileText}
+            title={query ? "No lectures match your search" : "This folder is empty"}
+            text={
+              query
+                ? "Try a different lecture title or instructor."
+                : "Move a saved lecture here or capture a new one."
+            }
+            action={
+              query ? (
+                <Button variant="secondary" onClick={() => setQuery("")}>
+                  Clear search
+                </Button>
+              ) : (
+                <Button onClick={onCapture}>Capture Lecture</Button>
+              )
+            }
+          />
+        )}
+        {moveLecture && (
+          <MoveLectureModal
+            lecture={moveLecture}
+            folders={orderedFolders}
+            onClose={() => setMoveLecture(null)}
+            onMove={(folderId) => {
+              onChange(
+                lectures.map((item) => (item.id === moveLecture.id ? { ...item, folderId } : item)),
+              );
+              const target = folders.find((folder) => folder.id === folderId);
+              toast({ message: `Lecture moved to ${target?.name || "Recordings"}.` });
+              setMoveLecture(null);
+            }}
+          />
+        )}
+        {editor && editingFolder && (
+          <FolderEditorModal
+            mode={editor}
+            folder={editingFolder}
+            onChange={setEditingFolder}
+            onClose={() => setEditor(null)}
+            onSave={saveFolder}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="library-page">
+      <section className="page-heading library-heading">
+        <div>
+          <h1>My Library</h1>
+          <p>Organize and personalize your recorded lectures.</p>
         </div>
+      </section>
+      <div className="library-view-switch" role="tablist" aria-label="Library view">
+        <button
+          className={libraryView === "recordings" ? "active" : ""}
+          onClick={() => {
+            setLibraryView("recordings");
+            setQuery("");
+          }}
+          role="tab"
+          aria-selected={libraryView === "recordings"}
+        >
+          <FileText size={16} />
+          Recordings
+          <span>{unassignedRecordings.length}</span>
+        </button>
+        <button
+          className={libraryView === "folders" ? "active" : ""}
+          onClick={() => {
+            setLibraryView("folders");
+            setQuery("");
+          }}
+          role="tab"
+          aria-selected={libraryView === "folders"}
+        >
+          <FolderOpen size={16} />
+          Folders
+          <span>{folders.length}</span>
+        </button>
+      </div>
+      <LibraryToolbar
+        query={query}
+        onQuery={setQuery}
+        sort={sort}
+        onSort={setSort}
+        placeholder={
+          libraryView === "recordings"
+            ? "Search unfiled recordings…"
+            : "Search folders or assigned lectures…"
+        }
+        lectureMode={libraryView === "recordings"}
+      />
+      {libraryView === "recordings" ? (
+        <section className="recordings-view" role="tabpanel">
+          <p className="recordings-count">
+            {unassignedRecordings.length} recording
+            {unassignedRecordings.length === 1 ? "" : "s"}
+          </p>
+          {visibleRecordings.length ? (
+            <div className="unorganized-list">
+              {visibleRecordings.map((lecture) => (
+                <article className="unorganized-recording" key={lecture.id}>
+                  <button className="unorganized-main" onClick={() => onOpenLecture(lecture.id)}>
+                    <span className="recording-icon">
+                      <FileText size={19} />
+                    </span>
+                    <span className="recording-copy">
+                      <strong>{lecture.title}</strong>
+                      <small>{lecture.instructor}</small>
+                    </span>
+                    <span className="recording-date">
+                      <CalendarDays size={13} /> {formatDate(lecture.date)}
+                    </span>
+                    <span className="recording-duration">
+                      <Clock3 size={13} /> {lecture.duration}
+                    </span>
+                  </button>
+                  <details className="row-menu unorganized-menu">
+                    <summary aria-label={`Actions for ${lecture.title}`}>
+                      <MoreHorizontal size={19} />
+                    </summary>
+                    <div>
+                      <button onClick={() => onOpenLecture(lecture.id)}>
+                        <ExternalLink size={15} /> Review
+                      </button>
+                      <button onClick={() => renameLecture(lecture)}>
+                        <Edit3 size={15} /> Rename
+                      </button>
+                      <button onClick={() => setMoveLecture(lecture)}>
+                        <FolderOpen size={15} /> Move to Folder
+                      </button>
+                      <button className="danger-text" onClick={() => deleteLecture(lecture)}>
+                        <Trash2 size={15} /> Delete
+                      </button>
+                    </div>
+                  </details>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={FileText}
+              title={query ? "No unfiled recordings match" : "No unfiled recordings"}
+              text={
+                query
+                  ? "Try another title or clear the recordings search."
+                  : "New lecture captures will appear here automatically."
+              }
+              action={
+                query ? (
+                  <Button variant="secondary" onClick={() => setQuery("")}>
+                    Clear search
+                  </Button>
+                ) : (
+                  <Button onClick={onCapture}>Capture Lecture</Button>
+                )
+              }
+            />
+          )}
+        </section>
       ) : (
-        <EmptyState
-          title={query ? "No lectures match your search" : "This folder is empty"}
-          text={
-            query
-              ? "Try a shorter title, instructor name, or clear your filters."
-              : "Move a lecture here or start a new capture."
-          }
-          action={
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setQuery("");
-                setFilter("all");
-                setOpenSubject(null);
-              }}
-            >
-              Clear filters
-            </Button>
-          }
+        <section role="tabpanel">
+          <div className="collection-heading">
+            <div>
+              <h2>Folder Collection</h2>
+              <p>
+                {folders.length} personalized folders · {active.length} lectures saved locally
+              </p>
+            </div>
+            <span className="local-collection-note">
+              <HardDrive size={13} /> Stored on this device
+            </span>
+          </div>
+          <div className="folder-grid">
+            {visibleFolders.map((folder) => (
+              <FolderCard
+                key={folder.id}
+                folder={folder}
+                lectures={folderLectures(folder.id)}
+                onOpen={() => {
+                  setOpenFolderId(folder.id);
+                  setQuery("");
+                }}
+                onEdit={() => startEdit(folder)}
+                onReorder={() => reorderFolder(folder)}
+                onDelete={() => deleteFolder(folder)}
+              />
+            ))}
+            <button className="new-folder-tile" onClick={startCreate}>
+              <span>
+                <Plus size={22} />
+              </span>
+              <strong>New Folder</strong>
+              <small>Create a custom lecture collection</small>
+            </button>
+          </div>
+          {!visibleFolders.length && query && (
+            <EmptyState
+              icon={FolderOpen}
+              title="No folders or assigned lectures found"
+              text="Try a shorter name or clear your search."
+              action={
+                <Button variant="secondary" onClick={() => setQuery("")}>
+                  Clear search
+                </Button>
+              }
+            />
+          )}
+        </section>
+      )}
+      {editor && editingFolder && (
+        <FolderEditorModal
+          mode={editor}
+          folder={editingFolder}
+          onChange={setEditingFolder}
+          onClose={() => setEditor(null)}
+          onSave={saveFolder}
+        />
+      )}
+      {moveLecture && (
+        <MoveLectureModal
+          lecture={moveLecture}
+          folders={orderedFolders}
+          onClose={() => setMoveLecture(null)}
+          onMove={(folderId) => {
+            onChange(
+              lectures.map((item) => (item.id === moveLecture.id ? { ...item, folderId } : item)),
+            );
+            const target = folders.find((folder) => folder.id === folderId);
+            toast({ message: `Recording moved to ${target?.name || "Recordings"}.` });
+            setMoveLecture(null);
+          }}
         />
       )}
     </div>
+  );
+}
+
+function LibraryToolbar({
+  query,
+  onQuery,
+  sort,
+  onSort,
+  placeholder,
+  lectureMode = false,
+}: {
+  query: string;
+  onQuery: (value: string) => void;
+  sort: string;
+  onSort: (value: string) => void;
+  placeholder: string;
+  lectureMode?: boolean;
+}) {
+  return (
+    <div className="library-tools library-toolbar">
+      <label className="search-box">
+        <Search size={17} />
+        <input value={query} onChange={(e) => onQuery(e.target.value)} placeholder={placeholder} />
+        {query && (
+          <button onClick={() => onQuery("")} aria-label="Clear search">
+            <X size={15} />
+          </button>
+        )}
+      </label>
+      <label className="sort-control">
+        <SlidersHorizontal size={15} />
+        <select value={sort} onChange={(e) => onSort(e.target.value)} aria-label="Sort library">
+          <option value="name">Name</option>
+          <option value="updated">{lectureMode ? "Newest Lecture" : "Recently Updated"}</option>
+          {!lectureMode && <option value="count">Number of Lectures</option>}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+function FolderCard({
+  folder,
+  lectures,
+  onOpen,
+  onEdit,
+  onReorder,
+  onDelete,
+  system = false,
+  preview = false,
+}: {
+  folder: LibraryFolder;
+  lectures: Lecture[];
+  onOpen?: () => void;
+  onEdit?: () => void;
+  onReorder?: () => void;
+  onDelete?: () => void;
+  system?: boolean;
+  preview?: boolean;
+}) {
+  const latest =
+    lectures
+      .map((lecture) => lecture.date)
+      .sort()
+      .reverse()[0] || folder.updatedAt;
+  return (
+    <article
+      className={cx("physical-folder", preview && "folder-preview-card")}
+      style={{ "--folder-color": folder.color } as CSSProperties}
+    >
+      <button
+        className="folder-open-area"
+        onClick={onOpen}
+        disabled={preview}
+        aria-label={`Open ${folder.name || "folder"} folder`}
+      >
+        <span className="folder-tab">
+          <FolderGlyph name={folder.icon} size={17} />
+        </span>
+        <span className="folder-papers" aria-hidden="true">
+          <i />
+          <i />
+          <i>
+            {lectures.slice(0, 3).map((lecture, index) => (
+              <b key={lecture.id || index} style={{ width: `${72 - index * 8}%` }} />
+            ))}
+          </i>
+        </span>
+        <span className="folder-body">
+          <span className="folder-accent">
+            <FolderGlyph name={folder.icon} size={18} />
+          </span>
+          <span className="folder-copy">
+            <strong>{folder.name || "New Folder"}</strong>
+            <span>{folder.description || "Add a short description"}</span>
+            <small>
+              {lectures.length} recorded lecture{lectures.length === 1 ? "" : "s"}
+              {latest && <> · Updated {formatDate(latest)}</>}
+            </small>
+          </span>
+        </span>
+      </button>
+      {!preview && !system && (
+        <details className="row-menu folder-menu">
+          <summary aria-label={`Actions for ${folder.name}`}>
+            <MoreHorizontal size={19} />
+          </summary>
+          <div>
+            <button onClick={onOpen}>
+              <FolderOpen size={15} /> Open Folder
+            </button>
+            <button onClick={onEdit}>
+              <Edit3 size={15} /> Rename
+            </button>
+            <button onClick={onEdit}>
+              <Palette size={15} /> Customize Appearance
+            </button>
+            <button onClick={onReorder}>
+              <MoveRight size={15} /> Move Folder / Reorder
+            </button>
+            <button className="danger-text" onClick={onDelete}>
+              <Trash2 size={15} /> Delete Folder
+            </button>
+          </div>
+        </details>
+      )}
+    </article>
+  );
+}
+
+function FolderEditorModal({
+  mode,
+  folder,
+  onChange,
+  onClose,
+  onSave,
+}: {
+  mode: "create" | "edit";
+  folder: LibraryFolder;
+  onChange: (folder: LibraryFolder) => void;
+  onClose: () => void;
+  onSave: (folder: LibraryFolder) => void;
+}) {
+  const defaults = seedFolders.find((item) => item.id === folder.id);
+  return (
+    <Modal onClose={onClose} width="800px">
+      <div className="folder-editor">
+        <div className="folder-editor-head">
+          <span className="modal-icon">
+            {mode === "create" ? <Plus size={23} /> : <WandSparkles size={23} />}
+          </span>
+          <div>
+            <div className="eyebrow">
+              {mode === "create" ? "New collection" : "Personalize folder"}
+            </div>
+            <h2>{mode === "create" ? "Create New Folder" : "Customize Appearance"}</h2>
+            <p>
+              {mode === "create"
+                ? "Create a flexible collection for any subject, exam, or research topic."
+                : "Make this folder easy to recognize without changing its lecture contents."}
+            </p>
+          </div>
+        </div>
+        <div className="folder-editor-grid">
+          <div className="folder-form">
+            <label>
+              <span>Folder Name *</span>
+              <input
+                value={folder.name}
+                onChange={(e) => onChange({ ...folder, name: e.target.value })}
+                placeholder="e.g. Midterm Review"
+                autoFocus
+              />
+            </label>
+            <label>
+              <span>
+                Short Description <i>Optional</i>
+              </span>
+              <textarea
+                value={folder.description}
+                onChange={(e) => onChange({ ...folder, description: e.target.value })}
+                placeholder="What will you keep in this folder?"
+                maxLength={80}
+              />
+            </label>
+            <fieldset>
+              <legend>Folder Color</legend>
+              <div className="folder-swatches">
+                {folderColors.map((color) => (
+                  <button
+                    key={color.name}
+                    className={folder.color === color.value ? "active" : ""}
+                    style={{ "--swatch": color.value } as CSSProperties}
+                    onClick={() => onChange({ ...folder, color: color.value })}
+                    title={color.name}
+                    aria-label={color.name}
+                  >
+                    {folder.color === color.value && <Check size={14} />}
+                  </button>
+                ))}
+                <label className="custom-color" title="Custom color">
+                  <Palette size={15} />
+                  <input
+                    type="color"
+                    value={folder.color}
+                    onChange={(e) => onChange({ ...folder, color: e.target.value })}
+                  />
+                </label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Folder Icon</legend>
+              <div className="folder-icon-picker">
+                {folderIcons.map((option) => (
+                  <button
+                    key={option.id}
+                    className={folder.icon === option.id ? "active" : ""}
+                    onClick={() => onChange({ ...folder, icon: option.id })}
+                    title={option.label}
+                    aria-label={option.label}
+                  >
+                    <option.icon size={18} />
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          </div>
+          <div className="folder-live-preview">
+            <span className="section-kicker">Live folder preview</span>
+            <FolderCard
+              folder={folder}
+              lectures={[{ id: "p1" } as Lecture, { id: "p2" } as Lecture, { id: "p3" } as Lecture]}
+              preview
+            />
+            <p>
+              <Eye size={14} /> Colors are softened automatically to keep folder titles readable.
+            </p>
+          </div>
+        </div>
+        <div className="folder-editor-actions">
+          {mode === "edit" && (
+            <Button
+              variant="ghost"
+              icon={RotateCcw}
+              onClick={() =>
+                onChange(
+                  defaults
+                    ? { ...folder, ...defaults }
+                    : { ...folder, color: folderColors[0].value, icon: "folder", description: "" },
+                )
+              }
+            >
+              Restore Default Appearance
+            </Button>
+          )}
+          <span />
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!folder.name.trim()} onClick={() => onSave(folder)}>
+            {mode === "create" ? "Create Folder" : "Save Changes"}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function MoveLectureModal({
+  lecture,
+  folders,
+  onClose,
+  onMove,
+}: {
+  lecture: Lecture;
+  folders: LibraryFolder[];
+  onClose: () => void;
+  onMove: (folderId: string | null) => void;
+}) {
+  const isUnassigned = lecture.folderId === null;
+  const [destination, setDestination] = useState(
+    lecture.folderId || folders[0]?.id || "recordings",
+  );
+  return (
+    <Modal onClose={onClose} width="440px">
+      <div className="move-lecture-modal">
+        <span className="modal-icon">
+          <FolderOpen size={23} />
+        </span>
+        <h2>Move to Folder</h2>
+        <p>Move “{lecture.title}” without changing its transcript, slides, notes, or bookmarks.</p>
+        {folders.length ? (
+          <label>
+            Destination
+            <select value={destination} onChange={(e) => setDestination(e.target.value)}>
+              {folders.map((folder) => (
+                <option value={folder.id} key={folder.id}>
+                  {folder.name}
+                </option>
+              ))}
+              {!isUnassigned && <option value="recordings">Recordings</option>}
+            </select>
+          </label>
+        ) : (
+          <div className="move-empty-note">
+            <Folder size={17} />
+            <span>Create a custom folder before moving this recording.</span>
+          </div>
+        )}
+        <div className="modal-actions">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!folders.length}
+            onClick={() => onMove(destination === "recordings" ? null : destination)}
+          >
+            Move Lecture
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -1265,7 +2419,6 @@ function SearchPage({
   return (
     <div>
       <section className="page-heading">
-        <div className="eyebrow">Across your local library</div>
         <h1>Search Notes</h1>
         <p>
           Find source passages, not generated answers. Results open at the exact lecture moment.
@@ -1275,7 +2428,6 @@ function SearchPage({
         <label className="search-box search-box-large">
           <Search size={20} />
           <input
-            autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Try “cache”, “user control”, or “authentication”…"
@@ -1428,7 +2580,6 @@ function BookmarksPage({
     <div>
       <section className="page-heading split-heading">
         <div>
-          <div className="eyebrow">Important lecture moments</div>
           <h1>Bookmarks</h1>
           <p>{bookmarks.length} saved moments across your local library.</p>
         </div>
@@ -1513,6 +2664,90 @@ function BookmarksPage({
           title="No bookmarks in this category"
           text="Save an important moment from Lecture Review, or choose another filter."
         />
+      )}
+    </div>
+  );
+}
+
+function SettingsPage({
+  lectures,
+  bookmarks,
+  folders,
+  appearance,
+  onRestore,
+  onChange,
+  toast,
+}: {
+  lectures: Lecture[];
+  bookmarks: BookmarkType[];
+  folders: LibraryFolder[];
+  appearance: Appearance;
+  onRestore: (data: StoredState) => void;
+  onChange: (lectures: Lecture[]) => void;
+  toast: (toast: Toast) => void;
+}) {
+  const [tab, setTab] = useState<"privacy" | "capture">("privacy");
+  const [captionSource, setCaptionSource] = useState<"meet" | "local">("meet");
+  return (
+    <div className="settings-page">
+      <section className="page-heading">
+        <h1>Settings</h1>
+        <p>Manage local data and understand capture preferences.</p>
+      </section>
+      <div className="settings-tabs" role="tablist">
+        <button className={tab === "privacy" ? "active" : ""} onClick={() => setTab("privacy")}>
+          <ShieldCheck size={15} /> Privacy & Storage
+        </button>
+        <button className={tab === "capture" ? "active" : ""} onClick={() => setTab("capture")}>
+          <MonitorPlay size={15} /> Capture Preferences
+        </button>
+      </div>
+      {tab === "privacy" ? (
+        <PrivacyPage
+          lectures={lectures}
+          bookmarks={bookmarks}
+          folders={folders}
+          appearance={appearance}
+          onRestore={onRestore}
+          onChange={onChange}
+          toast={toast}
+          embedded
+        />
+      ) : (
+        <div className="capture-preferences card">
+          <div className="settings-row">
+            <div>
+              <strong>Consent reminders</strong>
+              <p>Required before every capture session.</p>
+            </div>
+            <span className="required-toggle">
+              <Check size={13} /> Always on
+            </span>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>Caption source</strong>
+              <p>Visible Meet captions are the prototype’s primary source.</p>
+            </div>
+            <select
+              value={captionSource}
+              onChange={(event) => setCaptionSource(event.target.value as "meet" | "local")}
+            >
+              <option value="meet">Google Meet captions</option>
+              <option value="local">Proposed local fallback</option>
+            </select>
+          </div>
+          <div className="capture-limitation">
+            <Info size={17} />
+            <div>
+              <strong>Local transcription fallback is proposed</strong>
+              <p>
+                Whisper-Tiny through WebGPU/WASM is not running in this prototype. Device
+                performance, noise, and browser support may affect a future implementation.
+              </p>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1709,23 +2944,26 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
   );
 }
 
-
 // CaptureFlow removed from dashboard; capture is managed via the Chrome Extension popup & floating indicator.
 
 function PrivacyPage({
   lectures,
   bookmarks,
+  folders,
   appearance,
   onRestore,
   onChange,
   toast,
+  embedded = false,
 }: {
   lectures: Lecture[];
   bookmarks: BookmarkType[];
+  folders: LibraryFolder[];
   appearance: Appearance;
   onRestore: (data: StoredState) => void;
   onChange: (lectures: Lecture[]) => void;
   toast: (toast: Toast) => void;
+  embedded?: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const active = lectures.filter((item) => !item.deleted);
@@ -1765,12 +3003,14 @@ function PrivacyPage({
     });
   };
   return (
-    <div>
-      <section className="page-heading">
-        <div className="eyebrow">Your data, your device</div>
-        <h1>Privacy & Storage</h1>
-        <p>Review what is stored locally, create backups, and control every lecture record.</p>
-      </section>
+    <div className={cx(embedded && "privacy-embedded")}>
+      {!embedded && (
+        <section className="page-heading">
+          <div className="eyebrow">Your data, your device</div>
+          <h1>Privacy & Storage</h1>
+          <p>Review what is stored locally, create backups, and control every lecture record.</p>
+        </section>
+      )}
       <div className="privacy-hero card">
         <span className="privacy-shield">
           <ShieldCheck size={32} />
@@ -1824,38 +3064,40 @@ function PrivacyPage({
             </span>
           </div>
         </section>
-        <section className="card permission-card">
-          <div className="card-head">
-            <div>
-              <span className="section-kicker">Capture settings</span>
-              <h2>Permissions & Capture</h2>
+        {!embedded && (
+          <section className="card permission-card">
+            <div className="card-head">
+              <div>
+                <span className="section-kicker">Capture settings</span>
+                <h2>Permissions & Capture</h2>
+              </div>
+              <Settings2 size={22} />
             </div>
-            <Settings2 size={22} />
-          </div>
-          <label>
-            Caption source preference
-            <select defaultValue="meet">
-              <option value="meet">Google Meet live captions</option>
-              <option value="local">Proposed local fallback</option>
-            </select>
-          </label>
-          <div className="setting-row">
-            <span>
-              <strong>Session consent reminder</strong>
-              <small>Required before every new capture</small>
-            </span>
-            <span className="switch on">
-              <i />
-            </span>
-          </div>
-          <div className="info-callout">
-            <Info size={16} />
-            <p>
-              JotDown cannot independently verify instructor permission. The local fallback is
-              proposed and simulated.
-            </p>
-          </div>
-        </section>
+            <label>
+              Caption source preference
+              <select defaultValue="meet">
+                <option value="meet">Google Meet live captions</option>
+                <option value="local">Proposed local fallback</option>
+              </select>
+            </label>
+            <div className="setting-row">
+              <span>
+                <strong>Session consent reminder</strong>
+                <small>Required before every new capture</small>
+              </span>
+              <span className="switch on">
+                <i />
+              </span>
+            </div>
+            <div className="info-callout">
+              <Info size={16} />
+              <p>
+                JotDown cannot independently verify instructor permission. The local fallback is
+                proposed and simulated.
+              </p>
+            </div>
+          </section>
+        )}
       </div>
       <section className="card data-controls">
         <div className="card-head">
@@ -1886,7 +3128,7 @@ function PrivacyPage({
                 "jotdown-backup.json",
                 "application/json",
                 JSON.stringify(
-                  { lectures, bookmarks, appearance, onboardingComplete: true },
+                  { lectures, bookmarks, folders, appearance, onboardingComplete: true },
                   null,
                   2,
                 ),
@@ -2034,7 +3276,7 @@ function CustomizePage({
   onReview: () => void;
 }) {
   const [draft, setDraft] = useState(applied);
-  const [tab, setTab] = useState<"polished" | "raw" | "personal">("polished");
+  const [tab, setTab] = useState<"raw" | "polished" | "personal">("polished");
   const unsaved = JSON.stringify(draft) !== JSON.stringify(applied);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -2131,7 +3373,7 @@ function CustomizePage({
                 value={draft.font}
                 onChange={(e) => set("font", e.target.value as Appearance["font"])}
               >
-                {["Inter", "Arial", "Open Sans", "Georgia"].map((item) => (
+                {["DM Sans", "Arial", "Georgia"].map((item) => (
                   <option key={item}>{item}</option>
                 ))}
               </select>
@@ -2392,6 +3634,11 @@ function appearanceStyle(appearance: Appearance): CSSProperties {
     "High Contrast": "#FFFFFF",
     "Dark Mode": "#191A36",
   }[appearance.background];
+  const fontFamilyMap: Record<string, string> = {
+    "DM Sans": '"DM Sans", system-ui, -apple-system, sans-serif',
+    Arial: 'Arial, "Helvetica Neue", sans-serif',
+    Georgia: "Georgia, serif",
+  };
   return {
     "--note-size": `${appearance.size}px`,
     "--note-line": appearance.line,
@@ -2400,7 +3647,7 @@ function appearanceStyle(appearance: Appearance): CSSProperties {
     "--note-accent": appearance.background === "Dark Mode" ? "#A99AFB" : accent,
     "--note-bg": background,
     "--note-weight": appearance.boldTerms ? 750 : 600,
-    fontFamily: appearance.font,
+    fontFamily: fontFamilyMap[appearance.font] || fontFamilyMap["DM Sans"],
   } as CSSProperties;
 }
 

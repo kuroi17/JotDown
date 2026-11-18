@@ -30,6 +30,7 @@ export type Slide = {
 export type Lecture = {
   id: string;
   subjectId: string;
+  folderId: string | null;
   title: string;
   instructor: string;
   date: string;
@@ -38,6 +39,17 @@ export type Lecture = {
   slides: Slide[];
   announcement?: string;
   deleted?: boolean;
+};
+
+export type LibraryFolder = {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  icon: string;
+  createdAt: string;
+  updatedAt: string;
+  order: number;
 };
 
 export type Bookmark = {
@@ -52,7 +64,7 @@ export type Bookmark = {
 
 export type Appearance = {
   size: 12 | 14 | 18 | 22;
-  font: "Inter" | "Arial" | "Open Sans" | "Georgia";
+  font: "DM Sans" | "Arial" | "Georgia";
   line: 1.2 | 1.4 | 1.6 | 1.8;
   paragraph: number;
   text: "Navy" | "Dark Gray" | "Violet" | "Teal";
@@ -66,7 +78,7 @@ export type Appearance = {
 
 export const defaultAppearance: Appearance = {
   size: 14,
-  font: "Inter",
+  font: "DM Sans",
   line: 1.6,
   paragraph: 12,
   text: "Navy",
@@ -94,6 +106,39 @@ export const subjects: Subject[] = [
     soft: "#EAF3FF",
   },
   { id: "cs311", code: "CS 311", name: "Database Management", color: "#D88934", soft: "#FFF3E4" },
+];
+
+export const seedFolders: LibraryFolder[] = [
+  {
+    id: "it314",
+    name: "IT 314",
+    description: "Web Systems & Technologies",
+    color: "#6247F5",
+    icon: "code",
+    createdAt: "2026-08-18",
+    updatedAt: "2026-11-19",
+    order: 0,
+  },
+  {
+    id: "it321",
+    name: "IT 321",
+    description: "Human–Computer Interaction",
+    color: "#2775E7",
+    icon: "layout",
+    createdAt: "2026-08-18",
+    updatedAt: "2026-11-14",
+    order: 1,
+  },
+  {
+    id: "cs311",
+    name: "CS 311",
+    description: "Database Management",
+    color: "#D88934",
+    icon: "database",
+    createdAt: "2026-08-18",
+    updatedAt: "2026-11-10",
+    order: 2,
+  },
 ];
 
 const primaryTopics = [
@@ -266,10 +311,79 @@ function simpleSlides(
   });
 }
 
+export const sampleRecordings: Lecture[] = [
+  {
+    id: "sample-client-server-architecture",
+    subjectId: "it314",
+    folderId: null,
+    title: "Client–Server Architecture",
+    instructor: "Engr. R. Santos",
+    date: "2026-11-18",
+    duration: "42:15",
+    slideCount: 24,
+    slides: makePrimarySlides(),
+  },
+  {
+    id: "sample-css-flexbox-grid",
+    subjectId: "it314",
+    folderId: null,
+    title: "CSS Flexbox and Grid",
+    instructor: "Engr. R. Santos",
+    date: "2026-11-17",
+    duration: "38:40",
+    slideCount: 5,
+    slides: simpleSlides(
+      "sample-css",
+      "CSS Flexbox and Grid",
+      ["Flex containers", "Main and cross axes", "Grid tracks", "Responsive layouts", "Alignment"],
+      "Engr. R. Santos",
+    ),
+  },
+  {
+    id: "sample-usability-testing",
+    subjectId: "it321",
+    folderId: null,
+    title: "Usability Testing Methods",
+    instructor: "Prof. M. Dela Cruz",
+    date: "2026-11-16",
+    duration: "51:12",
+    slideCount: 5,
+    slides: simpleSlides(
+      "sample-usability",
+      "Usability Testing Methods",
+      ["Test planning", "Task scenarios", "Think aloud", "Observation notes", "Finding severity"],
+      "Prof. M. Dela Cruz",
+    ),
+  },
+  {
+    id: "sample-sql-joins",
+    subjectId: "cs311",
+    folderId: null,
+    title: "SQL Joins and Relationships",
+    instructor: "Dr. A. Reyes",
+    date: "2026-11-15",
+    duration: "44:26",
+    slideCount: 5,
+    slides: simpleSlides(
+      "sample-sql",
+      "SQL Joins and Relationships",
+      [
+        "Primary and foreign keys",
+        "Inner joins",
+        "Outer joins",
+        "Many-to-many data",
+        "Join queries",
+      ],
+      "Dr. A. Reyes",
+    ),
+  },
+];
+
 export const seedLectures: Lecture[] = [
   {
     id: "lecture-client-server",
     subjectId: "it314",
+    folderId: "it314",
     title: "Lecture 4: Client–Server Architecture",
     instructor: "Engr. R. Santos",
     date: "2026-11-12",
@@ -281,6 +395,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-local-first",
     subjectId: "it314",
+    folderId: "it314",
     title: "Lecture 5: Local-First Applications",
     instructor: "Engr. R. Santos",
     date: "2026-11-19",
@@ -302,6 +417,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-web-security",
     subjectId: "it314",
+    folderId: "it314",
     title: "Lecture 3: Web Security Fundamentals",
     instructor: "Engr. R. Santos",
     date: "2026-11-05",
@@ -323,6 +439,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-rest",
     subjectId: "it314",
+    folderId: "it314",
     title: "Lecture 2: REST and Web APIs",
     instructor: "Engr. R. Santos",
     date: "2026-10-29",
@@ -338,6 +455,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-heuristics",
     subjectId: "it321",
+    folderId: "it321",
     title: "Lecture 6: Usability Heuristics",
     instructor: "Prof. M. Dela Cruz",
     date: "2026-11-14",
@@ -359,6 +477,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-accessibility",
     subjectId: "it321",
+    folderId: "it321",
     title: "Lecture 5: Accessible Interaction",
     instructor: "Prof. M. Dela Cruz",
     date: "2026-11-07",
@@ -374,6 +493,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-research",
     subjectId: "it321",
+    folderId: "it321",
     title: "Lecture 4: Usability Testing",
     instructor: "Prof. M. Dela Cruz",
     date: "2026-10-31",
@@ -389,6 +509,7 @@ export const seedLectures: Lecture[] = [
   {
     id: "lecture-normalization",
     subjectId: "cs311",
+    folderId: "cs311",
     title: "Lecture 7: Database Normalization",
     instructor: "Dr. A. Reyes",
     date: "2026-11-10",
@@ -407,6 +528,7 @@ export const seedLectures: Lecture[] = [
       "Dr. A. Reyes",
     ),
   },
+  ...sampleRecordings,
 ];
 
 export const seedBookmarks: Bookmark[] = [
