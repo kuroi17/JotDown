@@ -7,17 +7,21 @@
 
   let hostElement = null;
   let shadowRoot = null;
+  let myTabId = null;
+
   let isCapturing = false;
   let isPaused = false;
-  let seconds = 2535; // ~42:15 demo baseline
+  let seconds = 2535; // 42:15 demo baseline
   let slideCount = 14;
+  let pendingSubject = "Computer science";
   let timerInterval = null;
+  let toastTimeout = null;
 
   // Modal states
   let showOnboardingModal = false;
   let showConfirmModal = false;
 
-  // Draggable pill positions
+  // Draggable pill state
   let pillX = null;
   let pillY = 16;
   let isDragging = false;
@@ -36,8 +40,33 @@
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
 
+  function startTimer() {
+    if (timerInterval !== null) return;
+    timerInterval = window.setInterval(() => {
+      if (!isPaused && isCapturing) {
+        seconds++;
+        const timeEl = shadowRoot?.getElementById("jotdown-timer");
+        if (timeEl) {
+          timeEl.textContent = formatTime(seconds);
+        }
+      }
+    }, 1000);
+  }
+
+  function stopTimer() {
+    if (timerInterval !== null) {
+      window.clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
+
   function createHost() {
-    if (hostElement) return;
+    if (hostElement && document.body.contains(hostElement)) return;
+
+    // Remove any orphaned overlay left behind after an extension reload
+    const existing = document.getElementById("jotdown-overlay-root");
+    if (existing) existing.remove();
+
     hostElement = document.createElement("div");
     hostElement.id = "jotdown-overlay-root";
     hostElement.style.all = "initial";
@@ -52,79 +81,6 @@
       '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 
     shadowRoot = hostElement.attachShadow({ mode: "open" });
-    document.body.appendChild(hostElement);
-
-    // Window mousemove / mouseup for smooth dragging
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    window.addEventListener("resize", onResize);
-  }
-
-  function onMouseMove(e) {
-    if (!isDragging || !shadowRoot) return;
-    const pill = shadowRoot.getElementById("jotdown-pill");
-    if (!pill) return;
-
-    const dx = e.clientX - dragStartX;
-    const dy = e.clientY - dragStartY;
-
-    let newLeft = pillStartLeft + dx;
-    let newTop = pillStartTop + dy;
-
-    // Bounds check
-    const pillWidth = pill.offsetWidth || 380;
-    const pillHeight = pill.offsetHeight || 44;
-    const maxLeft = window.innerWidth - pillWidth - 8;
-    const maxTop = window.innerHeight - pillHeight - 8;
-
-    newLeft = Math.max(8, Math.min(newLeft, maxLeft));
-    newTop = Math.max(8, Math.min(newTop, maxTop));
-
-    pillX = newLeft;
-    pillY = newTop;
-
-    pill.style.left = `${newLeft}px`;
-    pill.style.top = `${newTop}px`;
-    pill.style.transform = "none";
-  }
-
-  function onMouseUp() {
-    if (isDragging) {
-      isDragging = false;
-      const pill = shadowRoot?.getElementById("jotdown-pill");
-      if (pill) {
-        pill.style.cursor = "grab";
-      }
-    }
-  }
-
-  function onResize() {
-    if (pillX !== null && shadowRoot) {
-      const pill = shadowRoot.getElementById("jotdown-pill");
-      if (pill) {
-        const maxLeft = window.innerWidth - (pill.offsetWidth || 380) - 8;
-        if (pillX > maxLeft) {
-          pillX = Math.max(8, maxLeft);
-          pill.style.left = `${pillX}px`;
-        }
-      }
-    }
-  }
-
-  function render() {
-    if (!shadowRoot) return;
-
-    // If nothing to show, clear host
-    if (!isCapturing && !showOnboardingModal && !showConfirmModal) {
-      shadowRoot.innerHTML = "";
-      return;
-    }
-
-    const defaultLeftStyle =
-      pillX === null
-        ? "left: 50%; transform: translateX(-50%);"
-        : `left: ${pillX}px; top: ${pillY}px; transform: none;`;
-
     shadowRoot.innerHTML = `
       <style>
         * {
@@ -136,8 +92,6 @@
         /* Draggable Pill Container */
         .pill-container {
           position: absolute;
-          top: ${pillY}px;
-          ${defaultLeftStyle}
           pointer-events: auto;
           display: flex;
           align-items: center;
@@ -149,7 +103,7 @@
           padding: 6px 14px 6px 12px;
           user-select: none;
           cursor: grab;
-          animation: slideDown 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+          animation: pillEnter 0.25s cubic-bezier(0.16, 1, 0.3, 1);
           z-index: 2147483647;
         }
 
@@ -157,13 +111,14 @@
           cursor: grabbing;
         }
 
-        @keyframes slideDown {
+        @keyframes pillEnter {
           from {
             opacity: 0;
-            transform: translateY(-12px) scale(0.97);
+            margin-top: -10px;
           }
           to {
             opacity: 1;
+            margin-top: 0;
           }
         }
 
@@ -189,6 +144,7 @@
           font-size: 13px;
           font-weight: 600;
           color: #0f172a;
+          white-space: nowrap;
         }
 
         .dot-active {
@@ -240,6 +196,11 @@
           transition: all 0.15s ease;
         }
 
+        button:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+
         .btn-secondary {
           background: #f1f5f9;
           color: #334155;
@@ -248,9 +209,10 @@
           border-radius: 9999px;
           font-size: 11px;
           font-weight: 600;
+          white-space: nowrap;
         }
 
-        .btn-secondary:hover {
+        .btn-secondary:hover:not(:disabled) {
           background: #e2e8f0;
           color: #0f172a;
         }
@@ -263,6 +225,7 @@
           font-size: 11px;
           font-weight: 600;
           box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+          white-space: nowrap;
         }
 
         .btn-primary:hover {
@@ -295,7 +258,7 @@
           opacity: 1;
         }
 
-        /* Modal Overlay - PERFECT DEAD CENTER */
+        /* Modal Overlay - Dead Center */
         .modal-backdrop {
           position: fixed;
           top: 0;
@@ -317,7 +280,7 @@
           to { opacity: 1; }
         }
 
-        /* S1: Onboarding & Privacy Modal (Image 2 & 3: 400px x 524px Hug) */
+        /* S1: Onboarding & Privacy Modal */
         .onboarding-card {
           background: #ffffff;
           border-radius: 16px;
@@ -441,7 +404,7 @@
           background: #0f172a;
         }
 
-        /* Stop & Review Confirm Modal (Image 1) */
+        /* Stop & Review Confirm Modal */
         .confirm-modal {
           background: #ffffff;
           border-radius: 14px;
@@ -512,54 +475,228 @@
           background: #1e293b;
         }
       </style>
+      <div id="pill-slot"></div>
+      <div id="modal-slot"></div>
+    `;
 
-      ${
-        isCapturing
-          ? `
-        <div id="jotdown-pill" class="pill-container">
-          <div class="drag-grip" title="Drag to reposition">
-            <span></span>
-            <span></span>
-          </div>
+    document.body.appendChild(hostElement);
 
-          <div class="status-badge">
-            <span class="${isPaused ? "dot-paused" : "dot-active"}"></span>
-            <span>${isPaused ? "JotDown Paused" : "JotDown Active"}</span>
-          </div>
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("keydown", onKeyDown);
+  }
 
-          <div class="divider"></div>
+  function onMouseMove(e) {
+    if (!isDragging || !shadowRoot) return;
+    const pill = shadowRoot.getElementById("jotdown-pill");
+    if (!pill) return;
 
-          <span class="meta-stat">${slideCount} Slides</span>
+    const dx = e.clientX - dragStartX;
+    const dy = e.clientY - dragStartY;
 
-          <div class="divider"></div>
+    let newLeft = pillStartLeft + dx;
+    let newTop = pillStartTop + dy;
 
-          <span class="meta-stat" style="font-variant-numeric: tabular-nums;">
-            ${formatTime(seconds)}
-          </span>
+    const pillWidth = pill.offsetWidth || 380;
+    const pillHeight = pill.offsetHeight || 44;
+    const maxLeft = Math.max(8, window.innerWidth - pillWidth - 8);
+    const maxTop = Math.max(8, window.innerHeight - pillHeight - 8);
 
-          <div class="btn-group">
-            <button id="btn-pause-toggle" class="btn-secondary">
-              ${isPaused ? "Resume" : "Pause"}
-            </button>
-            <button id="btn-bookmark" class="btn-secondary">
-              Bookmark
-            </button>
-            <button id="btn-stop" class="btn-primary">
-              Stop & Review
-            </button>
-          </div>
-        </div>
+    newLeft = Math.max(8, Math.min(newLeft, maxLeft));
+    newTop = Math.max(8, Math.min(newTop, maxTop));
 
-        <div id="toast" class="toast">
-          <span>🔖 Slide ${slideCount} bookmarked</span>
-        </div>
-      `
-          : ""
+    pillX = newLeft;
+    pillY = newTop;
+
+    pill.style.left = `${newLeft}px`;
+    pill.style.top = `${newTop}px`;
+    pill.style.transform = "none";
+  }
+
+  function onMouseUp() {
+    if (isDragging) {
+      isDragging = false;
+      const pill = shadowRoot?.getElementById("jotdown-pill");
+      if (pill) {
+        pill.style.cursor = "grab";
       }
+    }
+  }
 
-      ${
-        showOnboardingModal
-          ? `
+  function onResize() {
+    if (!shadowRoot) return;
+    const pill = shadowRoot.getElementById("jotdown-pill");
+    if (!pill) return;
+
+    const pillWidth = pill.offsetWidth || 380;
+    const pillHeight = pill.offsetHeight || 44;
+    const maxLeft = Math.max(8, window.innerWidth - pillWidth - 8);
+    const maxTop = Math.max(8, window.innerHeight - pillHeight - 8);
+
+    if (pillX !== null && pillX > maxLeft) {
+      pillX = maxLeft;
+      pill.style.left = `${pillX}px`;
+    }
+    if (pillY > maxTop) {
+      pillY = maxTop;
+      pill.style.top = `${pillY}px`;
+    }
+  }
+
+  function onKeyDown(e) {
+    if (e.key !== "Escape") return;
+    if (showConfirmModal) {
+      showConfirmModal = false;
+      renderModals();
+    } else if (showOnboardingModal) {
+      showOnboardingModal = false;
+      renderModals();
+    }
+  }
+
+  function renderPill() {
+    if (!shadowRoot) return;
+    const slot = shadowRoot.getElementById("pill-slot");
+    if (!slot) return;
+
+    if (!isCapturing) {
+      slot.innerHTML = "";
+      return;
+    }
+
+    const existingPill = shadowRoot.getElementById("jotdown-pill");
+    if (existingPill) {
+      // Update in-place so the pill never flickers or replays entrance animation
+      const dot = shadowRoot.getElementById("jotdown-dot");
+      const label = shadowRoot.getElementById("jotdown-status-label");
+      const slidesEl = shadowRoot.getElementById("jotdown-slides");
+      const timerEl = shadowRoot.getElementById("jotdown-timer");
+      const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
+      const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
+
+      if (dot) dot.className = isPaused ? "dot-paused" : "dot-active";
+      if (label) label.textContent = isPaused ? "JotDown Paused" : "JotDown Active";
+      if (slidesEl) slidesEl.textContent = `${slideCount} Slides`;
+      if (timerEl) timerEl.textContent = formatTime(seconds);
+      if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume" : "Pause";
+      if (bookmarkBtn) bookmarkBtn.disabled = isPaused;
+      return;
+    }
+
+    const posStyle =
+      pillX === null
+        ? `top: ${pillY}px; left: 50%; transform: translateX(-50%);`
+        : `top: ${pillY}px; left: ${pillX}px; transform: none;`;
+
+    slot.innerHTML = `
+      <div id="jotdown-pill" class="pill-container" style="${posStyle}">
+        <div class="drag-grip" title="Drag to reposition">
+          <span></span>
+          <span></span>
+        </div>
+
+        <div class="status-badge">
+          <span id="jotdown-dot" class="${isPaused ? "dot-paused" : "dot-active"}"></span>
+          <span id="jotdown-status-label">${isPaused ? "JotDown Paused" : "JotDown Active"}</span>
+        </div>
+
+        <div class="divider"></div>
+
+        <span id="jotdown-slides" class="meta-stat">${slideCount} Slides</span>
+
+        <div class="divider"></div>
+
+        <span id="jotdown-timer" class="meta-stat" style="font-variant-numeric: tabular-nums;">
+          ${formatTime(seconds)}
+        </span>
+
+        <div class="btn-group">
+          <button id="btn-pause-toggle" class="btn-secondary">
+            ${isPaused ? "Resume" : "Pause"}
+          </button>
+          <button id="btn-bookmark" class="btn-secondary" ${isPaused ? "disabled" : ""}>
+            Bookmark
+          </button>
+          <button id="btn-stop" class="btn-primary">
+            Stop & Review
+          </button>
+        </div>
+      </div>
+
+      <div id="toast" class="toast">
+        <span id="toast-text">Slide ${slideCount} bookmarked</span>
+      </div>
+    `;
+
+    const pill = shadowRoot.getElementById("jotdown-pill");
+    if (pill) {
+      pill.onmousedown = (e) => {
+        if (e.target.closest && e.target.closest("button")) return;
+        isDragging = true;
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
+        const rect = pill.getBoundingClientRect();
+        pillStartLeft = rect.left;
+        pillStartTop = rect.top;
+        pill.style.cursor = "grabbing";
+        e.preventDefault();
+      };
+    }
+
+    const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
+    if (pauseBtn) {
+      pauseBtn.onclick = (e) => {
+        e.stopPropagation();
+        isPaused = !isPaused;
+        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ isPaused });
+        }
+        renderPill();
+      };
+    }
+
+    const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
+    if (bookmarkBtn) {
+      bookmarkBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (isPaused) return;
+        const toast = shadowRoot.getElementById("toast");
+        const toastText = shadowRoot.getElementById("toast-text");
+        if (toastText) toastText.textContent = `Slide ${slideCount} bookmarked`;
+        if (toast) {
+          toast.classList.add("show");
+          if (toastTimeout) window.clearTimeout(toastTimeout);
+          toastTimeout = window.setTimeout(() => {
+            toast.classList.remove("show");
+            toastTimeout = null;
+          }, 1800);
+        }
+      };
+    }
+
+    const stopBtn = shadowRoot.getElementById("btn-stop");
+    if (stopBtn) {
+      stopBtn.onclick = (e) => {
+        e.stopPropagation();
+        showConfirmModal = true;
+        renderModals();
+      };
+    }
+  }
+
+  function renderModals() {
+    if (!shadowRoot) return;
+    const slot = shadowRoot.getElementById("modal-slot");
+    if (!slot) return;
+
+    if (!showOnboardingModal && !showConfirmModal) {
+      slot.innerHTML = "";
+      return;
+    }
+
+    if (showOnboardingModal) {
+      slot.innerHTML = `
         <div id="onboarding-backdrop" class="modal-backdrop">
           <div class="onboarding-card">
             <div class="onboarding-header">
@@ -603,13 +740,64 @@
             </button>
           </div>
         </div>
-      `
-          : ""
+      `;
+
+      const closeOnboardingBtn = shadowRoot.getElementById("btn-onboarding-close");
+      if (closeOnboardingBtn) {
+        closeOnboardingBtn.onclick = () => {
+          showOnboardingModal = false;
+          renderModals();
+        };
       }
 
-      ${
-        showConfirmModal
-          ? `
+      const onboardingBackdrop = shadowRoot.getElementById("onboarding-backdrop");
+      if (onboardingBackdrop) {
+        onboardingBackdrop.onclick = (e) => {
+          if (e.target === onboardingBackdrop) {
+            showOnboardingModal = false;
+            renderModals();
+          }
+        };
+      }
+
+      const continueBtn = shadowRoot.getElementById("btn-onboarding-continue");
+      if (continueBtn) {
+        continueBtn.onclick = () => {
+          showOnboardingModal = false;
+          isCapturing = true;
+          isPaused = false;
+          seconds = 2535;
+          startTimer();
+
+          if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({
+              action: "START_CAPTURE_SESSION",
+              slideCount,
+              wordCount: 1248,
+              subject: pendingSubject,
+            });
+          } else {
+            localStorage.setItem(
+              "jotdown-extension-state",
+              JSON.stringify({
+                isCapturing: true,
+                isPaused: false,
+                slideCount,
+                wordCount: 1248,
+                subject: pendingSubject,
+              })
+            );
+          }
+
+          renderModals();
+          renderPill();
+        };
+      }
+      return;
+    }
+
+    if (showConfirmModal) {
+      slot.innerHTML = `
         <div id="confirm-backdrop" class="modal-backdrop">
           <div class="confirm-modal">
             <h3 class="modal-title">Stop capture?</h3>
@@ -622,207 +810,127 @@
             </div>
           </div>
         </div>
-      `
-          : ""
-      }
-    `;
+      `;
 
-    // Attach drag listener to pill container (excluding buttons)
-    const pill = shadowRoot.getElementById("jotdown-pill");
-    if (pill) {
-      pill.onmousedown = (e) => {
-        // Only start drag if click did NOT originate inside a button
-        if (e.target.tagName.toLowerCase() === "button") return;
-        isDragging = true;
-        dragStartX = e.clientX;
-        dragStartY = e.clientY;
-        const rect = pill.getBoundingClientRect();
-        pillStartLeft = rect.left;
-        pillStartTop = rect.top;
-        pill.style.cursor = "grabbing";
-        e.preventDefault();
-      };
-    }
-
-    // Attach pill button listeners
-    const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
-    if (pauseBtn) {
-      pauseBtn.onclick = (e) => {
-        e.stopPropagation();
-        isPaused = !isPaused;
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ isPaused });
-        }
-        render();
-      };
-    }
-
-    const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
-    if (bookmarkBtn) {
-      bookmarkBtn.onclick = (e) => {
-        e.stopPropagation();
-        const toast = shadowRoot.getElementById("toast");
-        if (toast) {
-          toast.classList.add("show");
-          setTimeout(() => toast.classList.remove("show"), 1800);
-        }
-      };
-    }
-
-    const stopBtn = shadowRoot.getElementById("btn-stop");
-    if (stopBtn) {
-      stopBtn.onclick = (e) => {
-        e.stopPropagation();
-        showConfirmModal = true;
-        render();
-      };
-    }
-
-    // Attach S1 Onboarding Close & Backdrop listeners
-    const closeOnboardingBtn = shadowRoot.getElementById("btn-onboarding-close");
-    if (closeOnboardingBtn) {
-      closeOnboardingBtn.onclick = () => {
-        showOnboardingModal = false;
-        isCapturing = false;
-        render();
-      };
-    }
-
-    const onboardingBackdrop = shadowRoot.getElementById("onboarding-backdrop");
-    if (onboardingBackdrop) {
-      onboardingBackdrop.onclick = (e) => {
-        if (e.target === onboardingBackdrop) {
-          showOnboardingModal = false;
-          isCapturing = false;
-          render();
-        }
-      };
-    }
-
-    // Attach S1 Onboarding Continue listener
-    const continueBtn = shadowRoot.getElementById("btn-onboarding-continue");
-    if (continueBtn) {
-      continueBtn.onclick = () => {
-        showOnboardingModal = false;
-        isCapturing = true;
-        isPaused = false;
-
-        // Start ticking timer
-        if (!timerInterval) {
-          timerInterval = setInterval(() => {
-            if (!isPaused && isCapturing) {
-              seconds++;
-              const timeSpan = shadowRoot?.querySelector(".meta-stat:nth-of-type(2)");
-              if (timeSpan) {
-                timeSpan.textContent = formatTime(seconds);
-              }
-            }
-          }, 1000);
-        }
-
-        // Save to chrome storage
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({
-            isCapturing: true,
-            isPaused: false,
-            slideCount: slideCount,
-            wordCount: 1248,
-            startTime: Date.now(),
-          });
-        }
-
-        render();
-      };
-    }
-
-    // Attach Stop Modal listeners
-    const keepBtn = shadowRoot.getElementById("modal-btn-keep");
-    if (keepBtn) {
-      keepBtn.onclick = () => {
-        showConfirmModal = false;
-        render();
-      };
-    }
-
-    const confirmBackdrop = shadowRoot.getElementById("confirm-backdrop");
-    if (confirmBackdrop) {
-      confirmBackdrop.onclick = (e) => {
-        if (e.target === confirmBackdrop) {
+      const keepBtn = shadowRoot.getElementById("modal-btn-keep");
+      if (keepBtn) {
+        keepBtn.onclick = () => {
           showConfirmModal = false;
-          render();
-        }
-      };
-    }
+          renderModals();
+        };
+      }
 
-    const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
-    if (confirmBtn) {
-      confirmBtn.onclick = () => {
-        isCapturing = false;
-        showConfirmModal = false;
-        showOnboardingModal = false;
-        if (timerInterval) clearInterval(timerInterval);
-
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ isCapturing: false, isPaused: false });
-          if (chrome.runtime && chrome.runtime.sendMessage) {
-            chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
+      const confirmBackdrop = shadowRoot.getElementById("confirm-backdrop");
+      if (confirmBackdrop) {
+        confirmBackdrop.onclick = (e) => {
+          if (e.target === confirmBackdrop) {
+            showConfirmModal = false;
+            renderModals();
           }
-        } else {
-          localStorage.removeItem("jotdown-extension-state");
-          window.open("/index.html", "_blank");
-        }
+        };
+      }
 
-        render();
-      };
+      const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
+      if (confirmBtn) {
+        confirmBtn.onclick = () => {
+          isCapturing = false;
+          isPaused = false;
+          showConfirmModal = false;
+          showOnboardingModal = false;
+          stopTimer();
+
+          if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({ action: "STOP_CAPTURE_SESSION" });
+            chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD", afterCapture: true });
+          } else {
+            localStorage.removeItem("jotdown-extension-state");
+            window.open("/index.html?captured=1", "_blank");
+          }
+
+          renderModals();
+          renderPill();
+        };
+      }
     }
   }
 
   function handleStartCaptureRequest(state) {
     createHost();
     if (state && state.slideCount) slideCount = state.slideCount;
+    if (state && state.subject) pendingSubject = state.subject;
 
     // Show S1 Onboarding and privacy modal first (double confirmation flow)
     showOnboardingModal = true;
     showConfirmModal = false;
-    render();
+    renderModals();
   }
 
-  function stopCapture() {
+  function handleStopCaptureRequest() {
+    createHost();
     showConfirmModal = true;
-    render();
+    showOnboardingModal = false;
+    renderModals();
   }
 
-  // Listen for messages from popup or background
+  function cleanupSession() {
+    isCapturing = false;
+    isPaused = false;
+    showConfirmModal = false;
+    stopTimer();
+    renderModals();
+    renderPill();
+  }
+
+  // Extension runtime wiring
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.action === "START_CAPTURE") {
         handleStartCaptureRequest(message.state);
         sendResponse({ status: "onboarding_modal_shown" });
       } else if (message.action === "STOP_CAPTURE") {
-        stopCapture();
+        handleStopCaptureRequest();
         sendResponse({ status: "modal_shown" });
       }
     });
 
-    if (chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get(["isCapturing", "isPaused", "slideCount"], (result) => {
-        if (result.isCapturing) {
-          isCapturing = true;
-          isPaused = result.isPaused || false;
-          if (result.slideCount) slideCount = result.slideCount;
-          createHost();
-          if (!timerInterval) {
-            timerInterval = setInterval(() => {
-              if (!isPaused && isCapturing) {
-                seconds++;
-                const timeSpan = shadowRoot?.querySelector(".meta-stat:nth-of-type(2)");
-                if (timeSpan) {
-                  timeSpan.textContent = formatTime(seconds);
-                }
-              }
-            }, 1000);
+    // Fetch this tab's ID first so we only show the pill on the tab actually capturing
+    chrome.runtime.sendMessage({ action: "GET_TAB_ID" }, (res) => {
+      if (chrome.runtime.lastError) return;
+      myTabId = res?.tabId ?? null;
+
+      if (chrome.storage && chrome.storage.local && myTabId !== null) {
+        chrome.storage.local.get(
+          ["isCapturing", "isPaused", "capturingTabId", "slideCount"],
+          (result) => {
+            if (result.isCapturing && result.capturingTabId === myTabId) {
+              isCapturing = true;
+              isPaused = result.isPaused || false;
+              if (result.slideCount) slideCount = result.slideCount;
+              createHost();
+              startTimer();
+              renderPill();
+            }
           }
-          render();
+        );
+      }
+    });
+
+    // Keep tab synced if capture stops externally or another tab starts
+    if (chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== "local") return;
+        if (changes.isCapturing && changes.isCapturing.newValue === false) {
+          cleanupSession();
+        } else if (
+          changes.capturingTabId &&
+          myTabId !== null &&
+          changes.capturingTabId.newValue !== myTabId &&
+          isCapturing
+        ) {
+          cleanupSession();
+        } else if (changes.isPaused && isCapturing) {
+          isPaused = Boolean(changes.isPaused.newValue);
+          renderPill();
         }
       });
     }

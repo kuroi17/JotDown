@@ -1,23 +1,30 @@
 import React, { useState, useEffect } from "react";
 import {
-  ShieldCheck,
+  AlertCircle,
   MonitorPlay,
   Laptop,
-  CheckCircle2,
-  Folder,
   Play,
   Square,
   Copy,
   ExternalLink,
   Check,
   MessageSquareText,
-  FileText,
-  Radio,
-  Pencil,
-  SlidersHorizontal,
 } from "lucide-react";
 
 type PopupView = "ready" | "consent" | "active";
+
+function isRestrictedUrl(url?: string): boolean {
+  if (!url) return true;
+  return (
+    url.startsWith("chrome://") ||
+    url.startsWith("edge://") ||
+    url.startsWith("about:") ||
+    url.startsWith("chrome-extension://") ||
+    url.startsWith("devtools://") ||
+    url.startsWith("https://chromewebstore.google.com") ||
+    url.startsWith("https://chrome.google.com/webstore")
+  );
+}
 
 export default function Popup() {
   const [view, setView] = useState<PopupView>("ready");
@@ -27,17 +34,25 @@ export default function Popup() {
   const [subject, setSubject] = useState("Computer science");
   const [isEditingSubject, setIsEditingSubject] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [capturingTabId, setCapturingTabId] = useState<number | null>(null);
   const [slideCount, setSlideCount] = useState(0);
   const [wordCount, setWordCount] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
 
   // Sync state with chrome.storage.local or localStorage
   useEffect(() => {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(
-        ["isCapturing", "slideCount", "wordCount", "subject"],
-        (result) => {
+        ["isCapturing", "isPaused", "capturingTabId", "slideCount", "wordCount", "subject"],
+        (result: Record<string, any>) => {
           if (result.isCapturing) {
             setIsCapturing(true);
+            setIsPaused(Boolean(result.isPaused));
+            setCapturingTabId(
+              typeof result.capturingTabId === "number" ? result.capturingTabId : null
+            );
             setView("active");
             setSlideCount(result.slideCount || 14);
             setWordCount(result.wordCount || 1248);
@@ -48,7 +63,7 @@ export default function Popup() {
 
       // Detect active tab title
       if (chrome.tabs && chrome.tabs.query) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs: Array<{ title?: string }>) => {
           if (tabs && tabs[0]) {
             const title = tabs[0].title || "Google Meet";
             setActiveTabTitle(title.length > 32 ? title.substring(0, 32) + "..." : title);
@@ -63,89 +78,177 @@ export default function Popup() {
           const parsed = JSON.parse(saved);
           if (parsed.isCapturing) {
             setIsCapturing(true);
+            setIsPaused(Boolean(parsed.isPaused));
             setView("active");
             setSlideCount(parsed.slideCount || 14);
             setWordCount(parsed.wordCount || 1248);
           }
-        } catch (e) {
-          // ignore
+          if (parsed.subject) setSubject(parsed.subject);
+        } catch {
+          // ignore invalid JSON
         }
       }
     }
   }, []);
 
+  const commitSubject = () => {
+    const cleaned = subject.trim() || "Computer science";
+    setSubject(cleaned);
+    setIsEditingSubject(false);
+
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ subject: cleaned });
+    } else {
+      try {
+        const saved = localStorage.getItem("jotdown-extension-state");
+        const parsed = saved ? JSON.parse(saved) : {};
+        localStorage.setItem(
+          "jotdown-extension-state",
+          JSON.stringify({ ...parsed, subject: cleaned })
+        );
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const handleStartConsent = () => {
+    setErrorMessage(null);
     setView("consent");
   };
 
-  const handleConfirmStart = () => {
+  const sendMessageWithInjectFallback = async (
+    tabId: number,
+    payload: Record<string, unknown>
+  ): Promise<boolean> => {
+    try {
+      await chrome.tabs.sendMessage(tabId, payload);
+      return true;
+    } catch {
+      if (!chrome.scripting) return false;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: ["content.js"],
+        });
+        await chrome.tabs.sendMessage(tabId, payload);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  const handleConfirmStart = async () => {
+    setErrorMessage(null);
+    const cleanedSubject = subject.trim() || "Computer science";
     const initialState = {
-      subject: subject,
+      subject: cleanedSubject,
       slideCount: 14,
       wordCount: 1248,
     };
 
     if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs && tabs[0]?.id) {
-          const tabId = tabs[0].id;
-          chrome.tabs.sendMessage(tabId, {
-            action: "START_CAPTURE",
-            state: initialState,
-          }).catch(() => {
-            // If content script was not already loaded on this page, inject it
-            if (chrome.scripting && tabId) {
-              chrome.scripting.executeScript(
-                {
-                  target: { tabId },
-                  files: ["content.js"],
-                },
-                () => {
-                  setTimeout(() => {
-                    chrome.tabs.sendMessage(tabId, {
-                      action: "START_CAPTURE",
-                      state: initialState,
-                    }).catch(() => {});
-                  }, 100);
-                }
-              );
-            }
-          });
+      setIsBusy(true);
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs[0];
+
+        if (!activeTab?.id || isRestrictedUrl(activeTab.url)) {
+          setErrorMessage(
+            "JotDown cannot run on this browser page. Switch to a Google Meet or webpage tab first."
+          );
+          setIsBusy(false);
+          return;
         }
-        // Auto-close extension dropdown so user can interact with the middle modal
+
+        if (chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ subject: cleanedSubject });
+        }
+
+        const delivered = await sendMessageWithInjectFallback(activeTab.id, {
+          action: "START_CAPTURE",
+          state: initialState,
+        });
+
+        if (!delivered) {
+          setErrorMessage("Could not connect to this tab. Refresh the page and try again.");
+          setIsBusy(false);
+          return;
+        }
+
+        // Only close popup after the message is confirmed delivered to the tab
         window.close();
-      });
+      } catch {
+        setErrorMessage("Could not start capture on this tab. Please try again.");
+        setIsBusy(false);
+      }
     } else {
       // Local development fallback
       window.dispatchEvent(new CustomEvent("jotdown-start-capture", { detail: initialState }));
     }
   };
 
-  const handleStopCapture = () => {
-    setIsCapturing(false);
-    setView("ready");
+  const handleStopCapture = async () => {
+    setErrorMessage(null);
 
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ isCapturing: false });
-      // Notify active tab to open confirmation or remove pill
-      if (chrome.tabs && chrome.tabs.query) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-          if (tabs && tabs[0]?.id) {
-            chrome.tabs.sendMessage(tabs[0].id, { action: "STOP_CAPTURE" }).catch(() => {});
+    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
+      setIsBusy(true);
+      try {
+        const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const targetTabId = capturingTabId ?? activeTabs[0]?.id ?? null;
+
+        if (targetTabId !== null) {
+          // Focus the capturing tab if user triggered Stop from another tab
+          if (activeTabs[0]?.id !== targetTabId) {
+            try {
+              await chrome.tabs.update(targetTabId, { active: true });
+            } catch {
+              // Tab may have been closed; fall through to cleanup below
+            }
           }
-        });
+
+          const delivered = await sendMessageWithInjectFallback(targetTabId, {
+            action: "STOP_CAPTURE",
+          });
+
+          if (delivered) {
+            // Let the centered "Stop capture?" confirmation modal handle final stop + dashboard open
+            window.close();
+            return;
+          }
+        }
+
+        // Fallback if capturing tab was already closed/unreachable: clean up and open dashboard
+        if (chrome.runtime && chrome.runtime.sendMessage) {
+          await chrome.runtime.sendMessage({ action: "STOP_CAPTURE_SESSION" });
+          await chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
+        }
+        setIsCapturing(false);
+        setIsPaused(false);
+        setView("ready");
+        window.close();
+      } catch {
+        setIsBusy(false);
       }
     } else {
       localStorage.removeItem("jotdown-extension-state");
+      setIsCapturing(false);
+      setIsPaused(false);
+      setView("ready");
+      window.open("/index.html", "_blank");
     }
-
-    openDashboard();
   };
 
-  const openDashboard = () => {
-    if (typeof chrome !== "undefined" && chrome.tabs && chrome.runtime) {
-      const url = chrome.runtime.getURL("index.html");
-      chrome.tabs.create({ url });
+  const openDashboard = async () => {
+    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+      try {
+        await chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
+        window.close();
+      } catch {
+        const url = chrome.runtime.getURL("index.html");
+        chrome.tabs.create({ url });
+      }
     } else {
       window.open("/index.html", "_blank");
     }
@@ -160,22 +263,31 @@ export default function Popup() {
       }
       setCopiedNotice(true);
       setTimeout(() => setCopiedNotice(false), 2000);
-    } catch (err) {
-      // fallback
+    } catch {
+      // ignore
     }
   };
 
+  const statusDotClass = isCapturing
+    ? isPaused
+      ? "bg-amber-500"
+      : "bg-red-500 animate-pulse"
+    : "bg-emerald-500";
+  const statusLabel = isCapturing ? (isPaused ? "Paused" : "Capturing") : "Ready";
+
   return (
-    <div className="w-[360px] min-h-[460px] bg-[#f8fafc] text-[#0f172a] font-sans antialiased border border-slate-200 shadow-xl rounded-xl p-4 flex flex-col justify-between select-none">
+    <div className="w-[360px] min-h-[460px] bg-[#f8fafc] text-[#0f172a] font-sans antialiased p-4 flex flex-col justify-between select-none">
       {/* VIEW: READY STATE (S2 Wireframe) or ACTIVE CAPTURE */}
       {view !== "consent" && (
         <div className="flex-1 flex flex-col">
           {/* Header */}
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-base shadow-sm">
-                J
-              </div>
+              <img
+                src="/logo.png"
+                alt="JotDown logo"
+                className="w-8 h-8 rounded-lg object-cover shadow-sm"
+              />
               <div>
                 <h1 className="text-sm font-semibold tracking-tight leading-none text-slate-900">
                   JotDown
@@ -186,12 +298,8 @@ export default function Popup() {
               </div>
             </div>
             <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 border border-slate-200">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isCapturing ? "bg-red-500 animate-pulse" : "bg-emerald-500"
-                }`}
-              />
-              <span className="text-slate-700">{isCapturing ? "Capturing" : "Ready"}</span>
+              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
+              <span className="text-slate-700">{statusLabel}</span>
             </div>
           </div>
 
@@ -216,8 +324,8 @@ export default function Popup() {
                   type="text"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  onBlur={() => setIsEditingSubject(false)}
-                  onKeyDown={(e) => e.key === "Enter" && setIsEditingSubject(false)}
+                  onBlur={commitSubject}
+                  onKeyDown={(e) => e.key === "Enter" && commitSubject()}
                   autoFocus
                   className="text-xs font-semibold text-slate-800 border-b border-indigo-500 outline-none px-1 py-0.5 w-32"
                 />
@@ -266,6 +374,7 @@ export default function Popup() {
               </button>
             ) : (
               <button
+                disabled={isBusy}
                 onClick={handleStopCapture}
                 className="w-full bg-slate-800 hover:bg-slate-900 text-white py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-all active:scale-[0.99]"
               >
@@ -391,24 +500,35 @@ export default function Popup() {
             </div>
           </div>
 
+          {/* Inline Error Banner (e.g., restricted chrome:// page) */}
+          {errorMessage && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span className="leading-snug">{errorMessage}</span>
+            </div>
+          )}
+
           {/* Action Buttons */}
           <div className="mt-4 flex items-center gap-2">
             <button
-              onClick={() => setView("ready")}
+              onClick={() => {
+                setErrorMessage(null);
+                setView("ready");
+              }}
               className="flex-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 py-2 rounded-lg font-medium text-xs cursor-pointer text-center"
             >
               Cancel
             </button>
             <button
-              disabled={!consentChecked}
+              disabled={!consentChecked || isBusy}
               onClick={handleConfirmStart}
               className={`flex-1 py-2 rounded-lg font-medium text-xs text-center transition-all ${
-                consentChecked
+                consentChecked && !isBusy
                   ? "bg-[#1e293b] hover:bg-[#0f172a] text-white cursor-pointer shadow-sm"
                   : "bg-slate-300 text-slate-500 cursor-not-allowed"
               }`}
             >
-              Start Lecture Capture
+              {isBusy ? "Opening..." : "Start Lecture Capture"}
             </button>
           </div>
         </div>
