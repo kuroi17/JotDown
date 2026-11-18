@@ -7,9 +7,10 @@ const MODEL_REPOS: Record<LocalAiModelId, string> = {
   "SmolLM2-360M-Instruct": "HuggingFaceTB/SmolLM2-360M-Instruct",
 };
 
-// Configure local ONNX Runtime WASM binaries (Chrome MV3 CSP-safe, zero CDN scripts) + browser cache
+// Configure local ONNX Runtime WASM binaries (Chrome MV3 CSP-safe, zero CDN or blob: script imports)
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+env.useWasmCache = false;
 if (env.backends?.onnx?.wasm) {
   const ortBase = new URL("/ort/", self.location.origin).href;
   env.backends.onnx.wasm.wasmPaths = {

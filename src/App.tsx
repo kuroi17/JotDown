@@ -827,13 +827,32 @@ function ReviewPage({
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
+  const isPlaceholderPolished = (html: string) => {
+    const plain = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (!plain) return true;
+    return /Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plain);
+  };
+
   const handleExportMarkdown = () => {
     setExportOpen(false);
     const mdBody = lecture.slides
       .map((item) => {
-        const polishedText = htmlToMarkdown(item.polished);
+        const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`];
+        if (item.imageDataUrl) {
+          sections.push(`![Slide ${item.number}: ${item.title}](${item.imageDataUrl})`);
+        }
+        const hasPolished = !isPlaceholderPolished(item.polished);
+        if (hasPolished) {
+          sections.push(htmlToMarkdown(item.polished));
+        } else if (item.transcript.length > 0) {
+          const rawLines = item.transcript
+            .map((seg) => `- **${seg.speaker}** (${seg.time}): ${seg.text}`)
+            .join("\n");
+          sections.push(`### Raw Transcript\n\n${rawLines}`);
+        } else {
+          sections.push("_No notes or captions recorded for this slide._");
+        }
         const personalText = item.personal ? htmlToMarkdown(item.personal) : "";
-        const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`, polishedText];
         if (personalText) sections.push(`**My Notes**\n\n${personalText}`);
         return sections.join("\n\n");
       })
@@ -862,22 +881,42 @@ function ReviewPage({
         .replace(/"/g, "&quot;");
 
     const slidesHtml = lecture.slides
-      .map(
-        (item) => `
+      .map((item) => {
+        const shotHtml = item.imageDataUrl
+          ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="Slide ${item.number}: ${escapeHtml(item.title)}" />`
+          : "";
+        const hasPolished = !isPlaceholderPolished(item.polished);
+        let bodyHtml = "";
+        if (hasPolished) {
+          bodyHtml = `<div class="notes">${item.polished}</div>`;
+        } else if (item.transcript.length > 0) {
+          const rows = item.transcript
+            .map(
+              (seg) =>
+                `<p class="raw-line"><strong>${escapeHtml(seg.speaker)}</strong> <span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
+            )
+            .join("");
+          bodyHtml = `<div class="notes raw-block"><h3>Raw Transcript</h3>${rows}</div>`;
+        } else {
+          bodyHtml = `<p class="empty-note">No notes or captions recorded for this slide.</p>`;
+        }
+
+        return `
           <section class="slide">
             <div class="slide-head">
               <h2>Slide ${item.number}: ${escapeHtml(item.title)}</h2>
               <span>${escapeHtml(item.time)}</span>
             </div>
-            <div class="notes">${item.polished}</div>
+            ${shotHtml}
+            ${bodyHtml}
             ${
               item.personal
                 ? `<div class="personal"><strong>My Notes</strong><div>${item.personal}</div></div>`
                 : ""
             }
           </section>
-        `,
-      )
+        `;
+      })
       .join("");
 
     const docHtml = `<!doctype html>
@@ -886,7 +925,7 @@ function ReviewPage({
   <meta charset="utf-8" />
   <title>${escapeHtml(lecture.title)}</title>
   <style>
-    @page { margin: 18mm; }
+    @page { margin: 16mm; }
     body {
       font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       color: #14153f;
@@ -909,16 +948,17 @@ function ReviewPage({
       color: #64748b;
     }
     .slide {
+      break-inside: avoid;
       page-break-inside: avoid;
-      margin-bottom: 18px;
-      padding-bottom: 14px;
-      border-bottom: 1px solid #f1f5f9;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid #e2e8f0;
     }
     .slide-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
     .slide-head h2 {
       font-size: 15px;
@@ -928,10 +968,23 @@ function ReviewPage({
       font-size: 12px;
       color: #64748b;
     }
+    .slide-shot {
+      display: block;
+      width: 100%;
+      max-height: 280px;
+      object-fit: contain;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      margin: 6px 0 10px;
+      background: #0f172a;
+    }
     .notes { font-size: 13px; }
     .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
     .notes p, .notes ul { margin: 0 0 6px; }
     .notes ul { padding-left: 18px; }
+    .raw-line { font-size: 12.5px; }
+    .raw-time { color: #64748b; font-size: 11.5px; }
+    .empty-note { font-size: 12.5px; color: #64748b; font-style: italic; margin: 4px 0; }
     .personal {
       margin-top: 8px;
       padding: 8px 10px;
@@ -964,11 +1017,24 @@ function ReviewPage({
       frameDoc.open();
       frameDoc.write(docHtml);
       frameDoc.close();
-      iframe.contentWindow?.focus();
-      window.setTimeout(() => {
-        iframe.contentWindow?.print();
-        window.setTimeout(() => iframe.remove(), 1000);
-      }, 150);
+      const images = Array.from(frameDoc.querySelectorAll("img"));
+      const waitImages = Promise.all(
+        images.map((img) =>
+          img.complete
+            ? img.decode?.().catch(() => {})
+            : new Promise<void>((resolve) => {
+                img.onload = () => resolve();
+                img.onerror = () => resolve();
+              }),
+        ),
+      );
+      Promise.race([waitImages, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]).then(
+        () => {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          window.setTimeout(() => iframe.remove(), 1200);
+        },
+      );
     } else {
       iframe.remove();
     }
@@ -1310,15 +1376,6 @@ function ReviewPage({
                       </div>
                     </article>
                   ))
-                )}
-                {slide.number === 6 && (
-                  <div className="note-warning">
-                    <AlertCircle size={16} />
-                    <span>
-                      <strong>Taglish and technical terms may need correction.</strong> Compare any
-                      polished output with this source.
-                    </span>
-                  </div>
                 )}
               </div>
             ) : (
