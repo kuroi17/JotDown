@@ -13,24 +13,23 @@ import {
 
 type PopupView = "ready" | "consent" | "active";
 
-function isRestrictedUrl(url?: string): boolean {
-  if (!url) return true;
-  return (
-    url.startsWith("chrome://") ||
-    url.startsWith("edge://") ||
-    url.startsWith("about:") ||
-    url.startsWith("chrome-extension://") ||
-    url.startsWith("devtools://") ||
-    url.startsWith("https://chromewebstore.google.com") ||
-    url.startsWith("https://chrome.google.com/webstore")
-  );
+function isGoogleMeetUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    return new URL(url).hostname === "meet.google.com";
+  } catch {
+    return false;
+  }
 }
+
+const MEET_REQUIRED_WARNING = "Open an active Google Meet tab to start capture.";
 
 export default function Popup() {
   const [view, setView] = useState<PopupView>("ready");
   const [consentChecked, setConsentChecked] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [activeTabTitle, setActiveTabTitle] = useState("Google Meet");
+  const [isMeetTab, setIsMeetTab] = useState(true);
   const [subject, setSubject] = useState("Computer science");
   const [isEditingSubject, setIsEditingSubject] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
@@ -61,14 +60,20 @@ export default function Popup() {
         }
       );
 
-      // Detect active tab title
+      // Detect active tab title & verify Google Meet origin
       if (chrome.tabs && chrome.tabs.query) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs: Array<{ title?: string }>) => {
-          if (tabs && tabs[0]) {
-            const title = tabs[0].title || "Google Meet";
-            setActiveTabTitle(title.length > 32 ? title.substring(0, 32) + "..." : title);
+        chrome.tabs.query(
+          { active: true, currentWindow: true },
+          (tabs: Array<{ title?: string; url?: string }>) => {
+            if (tabs && tabs[0]) {
+              const title = tabs[0].title || "Active Tab";
+              setActiveTabTitle(title.length > 32 ? title.substring(0, 32) + "..." : title);
+              setIsMeetTab(isGoogleMeetUrl(tabs[0].url));
+            } else {
+              setIsMeetTab(false);
+            }
           }
-        });
+        );
       }
 
       const handleStorageChange = (
@@ -140,6 +145,10 @@ export default function Popup() {
   };
 
   const handleStartConsent = () => {
+    if (!isMeetTab) {
+      setErrorMessage(MEET_REQUIRED_WARNING);
+      return;
+    }
     setErrorMessage(null);
     setView("consent");
   };
@@ -179,10 +188,9 @@ export default function Popup() {
         const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
         const activeTab = tabs[0];
 
-        if (!activeTab?.id || isRestrictedUrl(activeTab.url)) {
-          setErrorMessage(
-            "JotDown cannot run on this browser page. Switch to a Google Meet or webpage tab first."
-          );
+        if (!activeTab?.id || !isGoogleMeetUrl(activeTab.url)) {
+          setIsMeetTab(false);
+          setErrorMessage(MEET_REQUIRED_WARNING);
           setIsBusy(false);
           return;
         }
@@ -387,12 +395,25 @@ export default function Popup() {
             </div>
           </div>
 
+          {/* Non-Meet Tab Warning */}
+          {!isCapturing && !isMeetTab && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span className="leading-snug">{MEET_REQUIRED_WARNING}</span>
+            </div>
+          )}
+
           {/* Main Action Button */}
           <div className="mt-4">
             {!isCapturing ? (
               <button
+                disabled={!isMeetTab}
                 onClick={handleStartConsent}
-                className="w-full bg-[#1e293b] hover:bg-[#0f172a] text-white py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-all active:scale-[0.99]"
+                className={`w-full py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 transition-all ${
+                  isMeetTab
+                    ? "bg-[#1e293b] hover:bg-[#0f172a] text-white cursor-pointer shadow-sm active:scale-[0.99]"
+                    : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                }`}
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 Start Lecture Capture
@@ -545,10 +566,10 @@ export default function Popup() {
               Cancel
             </button>
             <button
-              disabled={!consentChecked || isBusy}
+              disabled={!consentChecked || isBusy || !isMeetTab}
               onClick={handleConfirmStart}
               className={`flex-1 py-2 rounded-lg font-medium text-xs text-center transition-all ${
-                consentChecked && !isBusy
+                consentChecked && !isBusy && isMeetTab
                   ? "bg-[#1e293b] hover:bg-[#0f172a] text-white cursor-pointer shadow-sm"
                   : "bg-slate-300 text-slate-500 cursor-not-allowed"
               }`}

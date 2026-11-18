@@ -6,10 +6,13 @@
   window.__JOTDOWN_CONTENT_SCRIPT_LOADED__ = true;
 
   // --- Detection & Scraping Constants ---
-  const SAMPLE_INTERVAL_MS = 2500;
-  const DIFF_THRESHOLD = 0.12; // >12% mean grayscale delta
-  const STABLE_DELTA = 0.05; // <=5% self-diff for dwell stability
-  const DWELL_TIME_MS = 3000; // >=3.0s persistence
+  const SAMPLE_INTERVAL_MS = 1500;
+  const DIFF_MEAN_THRESHOLD = 0.06; // >6% mean grayscale delta
+  const DIFF_PIXEL_DELTA = 18; // >=18/255 (~7%) per-block luminance shift (ignores video noise)
+  const DIFF_CHANGED_RATIO = 0.14; // >14% of 32x32 blocks changed (catches same-background slides)
+  const STABLE_MEAN_DELTA = 0.04; // <=4% self-diff for dwell stability
+  const STABLE_CHANGED_RATIO = 0.1; // <=10% changed blocks for dwell stability
+  const DWELL_TIME_MS = 2500; // >=2.5s persistence before committing new slide
   const MAX_SNAPSHOT_WIDTH = 1280;
   const CAPTION_DEBOUNCE_MS = 850;
   const CAPTION_MISSING_HINT_MS = 10000;
@@ -57,6 +60,8 @@
 
   // Caption scraper state
   let captionObserver = null;
+  let pipCaptionObserver = null;
+  let pipEnterHandler = null;
   let captionScanInterval = null;
   let captionHintTimeout = null;
   let hasDetectedCaptions = false;
@@ -90,6 +95,27 @@
 
   function isMeetPage() {
     return window.location.hostname.includes("meet.google.com");
+  }
+
+  function getPipDocument() {
+    try {
+      const pipWin = window.documentPictureInPicture && window.documentPictureInPicture.window;
+      if (pipWin && !pipWin.closed && pipWin.document && pipWin.document.body) {
+        return pipWin.document;
+      }
+    } catch {
+      // Ignore if PiP window is closing or inaccessible
+    }
+    return null;
+  }
+
+  function getActiveDocuments() {
+    const docs = [document];
+    const pipDoc = getPipDocument();
+    if (pipDoc && pipDoc !== document) {
+      docs.push(pipDoc);
+    }
+    return docs;
   }
 
   function formatTime(totalSec) {
@@ -142,29 +168,61 @@
     }
   }
 
-  function meanAbsDelta(a, b) {
-    if (!a || !b || a.length !== b.length) return 1;
-    let sum = 0;
-    for (let i = 0; i < a.length; i++) {
-      sum += Math.abs(a[i] - b[i]);
+  function compareLumaFrames(a, b) {
+    if (!a || !b || a.length !== b.length) {
+      return { meanDelta: 1, changedRatio: 1 };
     }
-    return sum / (a.length * 255);
+    let sum = 0;
+    let changed = 0;
+    for (let i = 0; i < a.length; i++) {
+      const diff = Math.abs(a[i] - b[i]);
+      sum += diff;
+      if (diff >= DIFF_PIXEL_DELTA) changed++;
+    }
+    return {
+      meanDelta: sum / (a.length * 255),
+      changedRatio: changed / a.length,
+    };
+  }
+
+  function isSlideChanged(a, b) {
+    const { meanDelta, changedRatio } = compareLumaFrames(a, b);
+    return meanDelta > DIFF_MEAN_THRESHOLD || changedRatio > DIFF_CHANGED_RATIO;
+  }
+
+  function isCandidateStable(a, b) {
+    const { meanDelta, changedRatio } = compareLumaFrames(a, b);
+    return meanDelta <= STABLE_MEAN_DELTA && changedRatio <= STABLE_CHANGED_RATIO;
   }
 
   function findPresentationVideo() {
-    const videos = Array.from(document.querySelectorAll("video"));
+    const docs = getActiveDocuments();
     let best = null;
-    let bestArea = 0;
+    let bestScore = 0;
 
-    for (const v of videos) {
-      if (v.readyState < 2 || v.videoWidth < 400 || v.videoHeight < 225) continue;
-      const rect = v.getBoundingClientRect();
-      if (rect.width < 300 || rect.height < 180) continue;
-      if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
-      const area = rect.width * rect.height;
-      if (area > bestArea) {
-        bestArea = area;
-        best = v;
+    for (const doc of docs) {
+      const isPip = doc !== document;
+      const win = doc.defaultView || window;
+      const videos = Array.from(doc.querySelectorAll("video"));
+
+      for (const v of videos) {
+        if (v.readyState < 2 || v.ended || v.videoWidth < 400 || v.videoHeight < 225) continue;
+        const rect = v.getBoundingClientRect();
+        const streamArea = v.videoWidth * v.videoHeight;
+
+        if (!isPip && !doc.hidden) {
+          if (rect.width < 160 || rect.height < 90) continue;
+          if (rect.bottom < 0 || rect.top > win.innerHeight) continue;
+        } else if (isPip) {
+          if (rect.width < 80 || rect.height < 45) continue;
+        }
+
+        const displayArea = rect.width * rect.height;
+        const score = isPip || doc.hidden ? streamArea : Math.max(displayArea, streamArea * 0.25);
+        if (score > bestScore) {
+          bestScore = score;
+          best = v;
+        }
       }
     }
     return best;
@@ -230,6 +288,13 @@
 
   async function commitSlide(imageDataUrl, luma) {
     if (!activeLectureId) return;
+
+    // Finalize any spoken captions on the previous slide before advancing activeSlideId
+    if (activeSlideId) {
+      scanMeetCaptions();
+      flushAllPendingCaptions();
+    }
+
     committedLuma = luma;
     candidateLuma = null;
     candidateSince = 0;
@@ -278,8 +343,7 @@
         return;
       }
 
-      const deltaFromCommitted = meanAbsDelta(frame.luma, committedLuma);
-      if (deltaFromCommitted <= DIFF_THRESHOLD) {
+      if (!isSlideChanged(frame.luma, committedLuma)) {
         // Visually back to current slide -> discard transient candidate
         candidateLuma = null;
         candidateSince = 0;
@@ -288,7 +352,7 @@
       }
 
       const now = Date.now();
-      if (!candidateLuma || meanAbsDelta(frame.luma, candidateLuma) > STABLE_DELTA) {
+      if (!candidateLuma || !isCandidateStable(frame.luma, candidateLuma)) {
         // New transition or still animating -> start dwell timer
         candidateLuma = frame.luma;
         candidateSince = now;
@@ -296,7 +360,7 @@
         return;
       }
 
-      // Candidate remained stable -> check >=3.0s dwell time threshold
+      // Candidate remained stable -> check >=2.5s dwell time threshold
       if (now - candidateSince >= DWELL_TIME_MS) {
         const snapshot = candidateDataUrl || frame.getDataUrl();
         await commitSlide(snapshot, candidateLuma);
@@ -335,28 +399,41 @@
 
   function findCaptionContainers() {
     const found = new Set();
+    const docs = getActiveDocuments();
 
-    // Primary: semantic ARIA caption region
-    document.querySelectorAll('[role="region"][aria-label*="Caption" i]').forEach((el) => {
-      if (!el.closest("#jotdown-overlay-root")) found.add(el);
-    });
+    for (const doc of docs) {
+      const isPip = doc !== document;
+      const winHeight = doc.defaultView?.innerHeight || window.innerHeight;
+      let docMatches = 0;
 
-    // Secondary: polite aria-live regions with caption blocks (excluding tiny status toasts)
-    if (found.size === 0) {
-      document.querySelectorAll('[aria-live="polite"]').forEach((el) => {
-        if (el.closest("#jotdown-overlay-root")) return;
-        const rect = el.getBoundingClientRect();
-        if (rect.width >= 200 && rect.height >= 24 && rect.bottom > window.innerHeight * 0.45) {
+      // Primary: semantic ARIA caption region
+      doc.querySelectorAll('[role="region"][aria-label*="Caption" i]').forEach((el) => {
+        if (!el.closest("#jotdown-overlay-root")) {
           found.add(el);
+          docMatches++;
         }
       });
-    }
 
-    // Fallback: known Meet caption structural containers
-    if (found.size === 0 && isMeetPage()) {
-      document.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7').forEach((el) => {
-        if (!el.closest("#jotdown-overlay-root")) found.add(el);
-      });
+      // Secondary: polite aria-live regions with caption blocks (works in main Meet + compact PiP)
+      if (docMatches === 0) {
+        doc.querySelectorAll('[aria-live="polite"]').forEach((el) => {
+          if (el.closest("#jotdown-overlay-root")) return;
+          const rect = el.getBoundingClientRect();
+          const minWidth = isPip ? 120 : 180;
+          const inLowerHalf = isPip || rect.bottom > winHeight * 0.4;
+          if (rect.width >= minWidth && rect.height >= 20 && inLowerHalf) {
+            found.add(el);
+            docMatches++;
+          }
+        });
+      }
+
+      // Fallback: known Meet caption structural containers (main window & PiP)
+      if (docMatches === 0 && isMeetPage()) {
+        doc.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7, [jsname="YSxPC"]').forEach((el) => {
+          if (!el.closest("#jotdown-overlay-root")) found.add(el);
+        });
+      }
     }
 
     return Array.from(found);
@@ -365,15 +442,16 @@
   function extractCaptionEntries(container) {
     const entries = [];
 
-    // Look for structured utterance blocks (Meet groups each speaker turn into a child block)
-    const blocks = container.querySelectorAll(
-      '[jsname="tgaKEf"], .nMcdL, .TBMuR, [data-speaker-id]'
-    );
+    // 1. Prefer outer speaker-turn containers to avoid duplicate inner matches
+    const turnBlocks = container.querySelectorAll(".nMcdL, .TBMuR, [data-speaker-id]");
+    const blocks =
+      turnBlocks.length > 0
+        ? turnBlocks
+        : container.querySelectorAll('[jsname="tgaKEf"], .bh44bd, .ygicle');
 
     if (blocks.length > 0) {
       blocks.forEach((block) => {
-        // Try to locate speaker name within the block or its parent wrapper
-        const wrapper = block.parentElement || block;
+        const wrapper = turnBlocks.length > 0 ? block : block.parentElement || block;
         const speakerEl =
           wrapper.querySelector(".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name]") ||
           wrapper.querySelector("img[alt]");
@@ -386,9 +464,15 @@
           speaker = speaker.trim() || "Speaker";
         }
 
-        const rawText = (block.textContent || "").replace(/\s+/g, " ").trim();
+        const textEl =
+          turnBlocks.length > 0
+            ? block.querySelector('.ygicle, .VbkSUe, [jsname="tgaKEf"], .bh44bd')
+            : null;
+        const rawText = ((textEl ? textEl.textContent : block.textContent) || "")
+          .replace(/\s+/g, " ")
+          .trim();
         const text =
-          speaker !== "Speaker" && rawText.startsWith(speaker)
+          !textEl && speaker !== "Speaker" && rawText.startsWith(speaker)
             ? rawText.slice(speaker.length).trim()
             : rawText;
 
@@ -399,7 +483,7 @@
       return entries;
     }
 
-    // Generic semantic fallback inside ARIA caption region
+    // 2. Generic semantic fallback inside ARIA caption region
     const directChildren = Array.from(container.children).filter(
       (child) => child.tagName !== "BUTTON" && (child.textContent || "").trim().length > 0
     );
@@ -428,8 +512,31 @@
     return entries;
   }
 
+  function findSplitOffset(prevFull, nextFull) {
+    if (!prevFull) return 0;
+    if (nextFull.startsWith(prevFull)) return prevFull.length;
+
+    const cleanPrev = prevFull.trimEnd();
+    for (const len of [40, 24, 14]) {
+      if (cleanPrev.length >= len) {
+        const anchor = cleanPrev.slice(-len);
+        const idx = nextFull.lastIndexOf(anchor);
+        if (idx !== -1) return idx + anchor.length;
+      }
+    }
+
+    let i = 0;
+    const max = Math.min(prevFull.length, nextFull.length);
+    while (i < max && prevFull[i] === nextFull[i]) i++;
+    return i;
+  }
+
+  function cleanCaptionSlice(raw) {
+    return (raw || "").replace(/^[\s.,;:!?–—-]+/, "").trim();
+  }
+
   function flushCaptionRecord(record) {
-    if (!record || !activeLectureId || !record.text) return;
+    if (!record || !activeLectureId || !record.segmentId || !record.text) return;
     if (record.text === record.lastSentText) return;
 
     record.lastSentText = record.text;
@@ -475,23 +582,85 @@
         }
       }
 
-      for (const { node, speaker, text } of entries) {
+      for (const { node, speaker, text: fullText } of entries) {
         let record = captionNodeState.get(node);
+
         if (!record) {
+          const initialSlice = cleanCaptionSlice(fullText);
+          if (!initialSlice || isIgnoredUiText(initialSlice)) continue;
           captionSeq++;
           record = {
             segmentId: `cap-${Date.now()}-${captionSeq}`,
             slideId: activeSlideId,
             speaker,
-            text,
+            baseOffset: 0,
+            anchorPrefix: "",
+            lastFullText: fullText,
+            text: initialSlice,
             lastSentText: "",
             time: formatTime(seconds),
           };
           captionNodeState.set(node, record);
-        } else {
-          if (record.text === text && record.speaker === speaker) continue;
+        } else if (record.slideId !== activeSlideId) {
+          // Slide changed while this speaker's DOM node stayed mounted:
+          // split cleanly so all new speech belongs ONLY to the new slide
+          if (record.segmentId) {
+            const stale = pendingCaptionFlushes.get(record.segmentId);
+            if (stale) {
+              window.clearTimeout(stale.timer);
+              pendingCaptionFlushes.delete(record.segmentId);
+            }
+          }
+
+          const splitOffset = findSplitOffset(record.lastFullText, fullText);
+          record.slideId = activeSlideId;
+          record.baseOffset = splitOffset;
+          record.anchorPrefix = fullText.slice(0, Math.min(splitOffset, 32));
+          record.lastFullText = fullText;
           record.speaker = speaker;
-          record.text = text;
+          record.segmentId = null;
+          record.text = "";
+          record.lastSentText = "";
+
+          const deltaSlice = cleanCaptionSlice(fullText.slice(splitOffset));
+          if (!deltaSlice || isIgnoredUiText(deltaSlice)) continue;
+
+          captionSeq++;
+          record.segmentId = `cap-${Date.now()}-${captionSeq}`;
+          record.text = deltaSlice;
+          record.time = formatTime(seconds);
+        } else {
+          if (record.lastFullText === fullText && record.speaker === speaker) continue;
+
+          // If Google Meet rolled old text off the top of this continuous node, re-anchor safely
+          if (
+            record.baseOffset > 0 &&
+            record.anchorPrefix &&
+            !fullText.startsWith(record.anchorPrefix)
+          ) {
+            if (record.text) {
+              const probe = record.text.slice(0, Math.min(record.text.length, 24));
+              const idx = fullText.indexOf(probe);
+              record.baseOffset = idx !== -1 ? idx : 0;
+            } else {
+              record.baseOffset = findSplitOffset(record.lastFullText, fullText);
+            }
+            record.anchorPrefix = fullText.slice(0, Math.min(record.baseOffset, 32));
+          }
+
+          record.lastFullText = fullText;
+          record.speaker = speaker;
+
+          const currentSlice = cleanCaptionSlice(fullText.slice(record.baseOffset));
+          if (!currentSlice || isIgnoredUiText(currentSlice)) continue;
+          if (currentSlice === record.text) continue;
+
+          if (!record.segmentId) {
+            captionSeq++;
+            record.segmentId = `cap-${Date.now()}-${captionSeq}`;
+            record.time = formatTime(seconds);
+          }
+          record.text = currentSlice;
         }
 
         // Schedule debounced flush (or flush immediately if text grew substantially)
@@ -509,6 +678,40 @@
           pendingCaptionFlushes.set(record.segmentId, { timer, record });
         }
       }
+    }
+  }
+
+  function attachPipCaptionObserver(pipWin) {
+    if (pipCaptionObserver) {
+      pipCaptionObserver.disconnect();
+      pipCaptionObserver = null;
+    }
+    try {
+      const pipDoc = pipWin && !pipWin.closed ? pipWin.document : null;
+      if (!pipDoc || !pipDoc.body) return;
+      pipCaptionObserver = new MutationObserver(() => {
+        if (isCapturing && !isPaused) {
+          scanMeetCaptions();
+        }
+      });
+      pipCaptionObserver.observe(pipDoc.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      pipWin.addEventListener(
+        "pagehide",
+        () => {
+          if (pipCaptionObserver) {
+            pipCaptionObserver.disconnect();
+            pipCaptionObserver = null;
+          }
+        },
+        { once: true }
+      );
+      scanMeetCaptions();
+    } catch {
+      // Ignore if PiP document cannot be observed
     }
   }
 
@@ -531,7 +734,25 @@
       });
     }
 
-    // Periodic fallback check in case captions region mounts lazily
+    // Observe Google Meet Document Picture-in-Picture window when user switches tabs
+    if (window.documentPictureInPicture) {
+      if (window.documentPictureInPicture.window) {
+        attachPipCaptionObserver(window.documentPictureInPicture.window);
+      }
+      pipEnterHandler = (event) => {
+        const pipWin = event?.window || window.documentPictureInPicture?.window;
+        if (pipWin && isCapturing) {
+          attachPipCaptionObserver(pipWin);
+        }
+      };
+      try {
+        window.documentPictureInPicture.addEventListener("enter", pipEnterHandler);
+      } catch {
+        // Older browsers without enter event still covered by captionScanInterval
+      }
+    }
+
+    // Periodic fallback check in case captions region or PiP mounts lazily
     captionScanInterval = window.setInterval(scanMeetCaptions, 1500);
 
     // Non-blocking hint on Google Meet if captions remain off after 10s
@@ -550,6 +771,18 @@
     if (captionObserver) {
       captionObserver.disconnect();
       captionObserver = null;
+    }
+    if (pipCaptionObserver) {
+      pipCaptionObserver.disconnect();
+      pipCaptionObserver = null;
+    }
+    if (pipEnterHandler && window.documentPictureInPicture) {
+      try {
+        window.documentPictureInPicture.removeEventListener("enter", pipEnterHandler);
+      } catch {
+        // ignore
+      }
+      pipEnterHandler = null;
     }
     if (captionScanInterval !== null) {
       window.clearInterval(captionScanInterval);
@@ -1398,6 +1631,12 @@
         confirmBtn.onclick = async () => {
           const finalLectureId = activeLectureId;
           const finalDuration = formatTime(seconds);
+
+          // Flush a recently stabilized final slide (e.g. last slide before clicking Stop)
+          if (candidateDataUrl && candidateLuma && Date.now() - candidateSince >= 1000) {
+            await commitSlide(candidateDataUrl, candidateLuma);
+          }
+          scanMeetCaptions();
 
           stopCaptionScraper();
           stopSlideDetector();
