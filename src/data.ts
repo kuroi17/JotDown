@@ -25,6 +25,7 @@ export type Slide = {
   originalPolished: string;
   personal: string;
   theme: "violet" | "teal" | "blue" | "warm";
+  imageDataUrl?: string;
 };
 
 export type Lecture = {

@@ -1,21 +1,70 @@
-// JotDown Extension - In-Call Draggable Indicator, Onboarding & Stop Capture Modals
-// Manifest V3 Content Script
+// JotDown Extension - Real Slide Detection Engine, Google Meet Live Caption Scraper,
+// Draggable In-Call Indicator, Onboarding & Stop Confirmation Modals (Manifest V3)
 
 (function () {
   if (window.__JOTDOWN_CONTENT_SCRIPT_LOADED__) return;
   window.__JOTDOWN_CONTENT_SCRIPT_LOADED__ = true;
 
+  // --- Detection & Scraping Constants ---
+  const SAMPLE_INTERVAL_MS = 2500;
+  const DIFF_THRESHOLD = 0.12; // >12% mean grayscale delta
+  const STABLE_DELTA = 0.05; // <=5% self-diff for dwell stability
+  const DWELL_TIME_MS = 3000; // >=3.0s persistence
+  const MAX_SNAPSHOT_WIDTH = 1280;
+  const CAPTION_DEBOUNCE_MS = 850;
+  const CAPTION_MISSING_HINT_MS = 10000;
+
+  const IGNORED_CAPTION_STRINGS = new Set([
+    "jump to bottom",
+    "turn off captions",
+    "turn on captions",
+    "caption settings",
+    "open caption settings",
+    "settings",
+    "english",
+    "english (us)",
+    "english (uk)",
+    "font size",
+    "font color",
+    "format_size",
+    "arrow_downward",
+    "closed_caption",
+  ]);
+
+  // --- Runtime State ---
   let hostElement = null;
   let shadowRoot = null;
   let myTabId = null;
 
   let isCapturing = false;
   let isPaused = false;
-  let seconds = 2535; // 42:15 demo baseline
-  let slideCount = 14;
+  let seconds = 0;
+  let slideCount = 0;
+  let activeLectureId = null;
+  let activeSlideId = null;
   let pendingSubject = "Computer science";
+
   let timerInterval = null;
+  let sampleInterval = null;
+  let isSamplingFrame = false;
   let toastTimeout = null;
+
+  // Slide diff state
+  let committedLuma = null;
+  let candidateLuma = null;
+  let candidateSince = 0;
+  let candidateDataUrl = null;
+
+  // Caption scraper state
+  let captionObserver = null;
+  let captionScanInterval = null;
+  let captionHintTimeout = null;
+  let hasDetectedCaptions = false;
+  let showCaptionsHint = false;
+  let captionSeq = 0;
+  const captionNodeState = new WeakMap();
+  const pendingCaptionFlushes = new Map();
+  let lastCommittedKey = "";
 
   // Modal states
   let showOnboardingModal = false;
@@ -30,6 +79,19 @@
   let pillStartLeft = 0;
   let pillStartTop = 0;
 
+  // Offscreen canvases reused across samples to minimize GC overhead
+  const diffCanvas = document.createElement("canvas");
+  diffCanvas.width = 32;
+  diffCanvas.height = 32;
+  const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
+
+  const snapCanvas = document.createElement("canvas");
+  const snapCtx = snapCanvas.getContext("2d");
+
+  function isMeetPage() {
+    return window.location.hostname.includes("meet.google.com");
+  }
+
   function formatTime(totalSec) {
     const hrs = Math.floor(totalSec / 3600);
     const mins = Math.floor((totalSec % 3600) / 60);
@@ -39,6 +101,470 @@
     }
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
+
+  function sendBgMessage(payload) {
+    return new Promise((resolve) => {
+      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+        resolve(null);
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(payload, (response) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(response || null);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  // =========================================================================
+  // 1. SLIDE CHANGE DETECTION ENGINE (2.5s / 32x32 Grayscale / >12% / >=3.0s)
+  // =========================================================================
+
+  function computeGrayscaleLuma(source, sw, sh) {
+    if (!diffCtx || !sw || !sh) return null;
+    try {
+      diffCtx.drawImage(source, 0, 0, sw, sh, 0, 0, 32, 32);
+      const pixels = diffCtx.getImageData(0, 0, 32, 32).data;
+      const luma = new Uint8Array(1024);
+      for (let i = 0, p = 0; i < 1024; i++, p += 4) {
+        // Rec. 601 perceptual luminance
+        luma[i] = Math.round(0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2]);
+      }
+      return luma;
+    } catch {
+      return null;
+    }
+  }
+
+  function meanAbsDelta(a, b) {
+    if (!a || !b || a.length !== b.length) return 1;
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      sum += Math.abs(a[i] - b[i]);
+    }
+    return sum / (a.length * 255);
+  }
+
+  function findPresentationVideo() {
+    const videos = Array.from(document.querySelectorAll("video"));
+    let best = null;
+    let bestArea = 0;
+
+    for (const v of videos) {
+      if (v.readyState < 2 || v.videoWidth < 400 || v.videoHeight < 225) continue;
+      const rect = v.getBoundingClientRect();
+      if (rect.width < 300 || rect.height < 180) continue;
+      if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+      const area = rect.width * rect.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function encodeCanvasSnapshot(source, sw, sh) {
+    if (!snapCtx || !sw || !sh) return null;
+    try {
+      const scale = sw > MAX_SNAPSHOT_WIDTH ? MAX_SNAPSHOT_WIDTH / sw : 1;
+      const dw = Math.max(1, Math.round(sw * scale));
+      const dh = Math.max(1, Math.round(sh * scale));
+      snapCanvas.width = dw;
+      snapCanvas.height = dh;
+      snapCtx.drawImage(source, 0, 0, sw, sh, 0, 0, dw, dh);
+      const webp = snapCanvas.toDataURL("image/webp", 0.78);
+      if (webp && webp.startsWith("data:image/webp")) return webp;
+      return snapCanvas.toDataURL("image/jpeg", 0.78);
+    } catch {
+      return null;
+    }
+  }
+
+  function loadImageFromDataUrl(dataUrl) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  async function sampleCurrentFrame() {
+    // Primary: direct presentation <video> frame capture
+    const video = findPresentationVideo();
+    if (video) {
+      const luma = computeGrayscaleLuma(video, video.videoWidth, video.videoHeight);
+      if (luma) {
+        return {
+          luma,
+          getDataUrl: () => encodeCanvasSnapshot(video, video.videoWidth, video.videoHeight),
+        };
+      }
+    }
+
+    // Fallback: visible tab screenshot via background.js (for non-Meet demo tabs or when no <video> is shared)
+    const tabRes = await sendBgMessage({ action: "CAPTURE_VISIBLE_TAB" });
+    if (tabRes && tabRes.dataUrl) {
+      const img = await loadImageFromDataUrl(tabRes.dataUrl);
+      if (img) {
+        const luma = computeGrayscaleLuma(img, img.naturalWidth, img.naturalHeight);
+        if (luma) {
+          return {
+            luma,
+            getDataUrl: () =>
+              encodeCanvasSnapshot(img, img.naturalWidth, img.naturalHeight) || tabRes.dataUrl,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function commitSlide(imageDataUrl, luma) {
+    if (!activeLectureId) return;
+    committedLuma = luma;
+    candidateLuma = null;
+    candidateSince = 0;
+    candidateDataUrl = null;
+
+    const res = await sendBgMessage({
+      action: "CAPTURE_SLIDE",
+      lectureId: activeLectureId,
+      imageDataUrl,
+      time: formatTime(seconds),
+    });
+
+    if (res && res.status === "saved") {
+      slideCount = res.slideNumber;
+      activeSlideId = res.slideId;
+      renderPill();
+    } else if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+      // Dev-browser fallback
+      slideCount++;
+      activeSlideId = `dev-s${slideCount}`;
+      renderPill();
+    }
+  }
+
+  async function captureImmediateFirstSlide() {
+    if (!isCapturing || !activeLectureId) return;
+    isSamplingFrame = true;
+    try {
+      const frame = await sampleCurrentFrame();
+      const dataUrl = frame ? frame.getDataUrl() : null;
+      await commitSlide(dataUrl, frame ? frame.luma : null);
+    } finally {
+      isSamplingFrame = false;
+    }
+  }
+
+  async function runSlideSampleTick() {
+    if (!isCapturing || isPaused || isSamplingFrame || !activeLectureId) return;
+    isSamplingFrame = true;
+    try {
+      const frame = await sampleCurrentFrame();
+      if (!frame) return;
+
+      if (!committedLuma) {
+        await commitSlide(frame.getDataUrl(), frame.luma);
+        return;
+      }
+
+      const deltaFromCommitted = meanAbsDelta(frame.luma, committedLuma);
+      if (deltaFromCommitted <= DIFF_THRESHOLD) {
+        // Visually back to current slide -> discard transient candidate
+        candidateLuma = null;
+        candidateSince = 0;
+        candidateDataUrl = null;
+        return;
+      }
+
+      const now = Date.now();
+      if (!candidateLuma || meanAbsDelta(frame.luma, candidateLuma) > STABLE_DELTA) {
+        // New transition or still animating -> start dwell timer
+        candidateLuma = frame.luma;
+        candidateSince = now;
+        candidateDataUrl = frame.getDataUrl();
+        return;
+      }
+
+      // Candidate remained stable -> check >=3.0s dwell time threshold
+      if (now - candidateSince >= DWELL_TIME_MS) {
+        const snapshot = candidateDataUrl || frame.getDataUrl();
+        await commitSlide(snapshot, candidateLuma);
+      }
+    } finally {
+      isSamplingFrame = false;
+    }
+  }
+
+  function startSlideDetector() {
+    stopSlideDetector();
+    sampleInterval = window.setInterval(runSlideSampleTick, SAMPLE_INTERVAL_MS);
+  }
+
+  function stopSlideDetector() {
+    if (sampleInterval !== null) {
+      window.clearInterval(sampleInterval);
+      sampleInterval = null;
+    }
+    committedLuma = null;
+    candidateLuma = null;
+    candidateSince = 0;
+    candidateDataUrl = null;
+  }
+
+  // =========================================================================
+  // 2. GOOGLE MEET LIVE CAPTION SCRAPER (MutationObserver + Deduplication)
+  // =========================================================================
+
+  function isIgnoredUiText(text) {
+    const clean = text.trim().toLowerCase();
+    if (!clean || clean.length < 2) return true;
+    if (IGNORED_CAPTION_STRINGS.has(clean)) return true;
+    return false;
+  }
+
+  function findCaptionContainers() {
+    const found = new Set();
+
+    // Primary: semantic ARIA caption region
+    document.querySelectorAll('[role="region"][aria-label*="Caption" i]').forEach((el) => {
+      if (!el.closest("#jotdown-overlay-root")) found.add(el);
+    });
+
+    // Secondary: polite aria-live regions with caption blocks (excluding tiny status toasts)
+    if (found.size === 0) {
+      document.querySelectorAll('[aria-live="polite"]').forEach((el) => {
+        if (el.closest("#jotdown-overlay-root")) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width >= 200 && rect.height >= 24 && rect.bottom > window.innerHeight * 0.45) {
+          found.add(el);
+        }
+      });
+    }
+
+    // Fallback: known Meet caption structural containers
+    if (found.size === 0 && isMeetPage()) {
+      document.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7').forEach((el) => {
+        if (!el.closest("#jotdown-overlay-root")) found.add(el);
+      });
+    }
+
+    return Array.from(found);
+  }
+
+  function extractCaptionEntries(container) {
+    const entries = [];
+
+    // Look for structured utterance blocks (Meet groups each speaker turn into a child block)
+    const blocks = container.querySelectorAll(
+      '[jsname="tgaKEf"], .nMcdL, .TBMuR, [data-speaker-id]'
+    );
+
+    if (blocks.length > 0) {
+      blocks.forEach((block) => {
+        // Try to locate speaker name within the block or its parent wrapper
+        const wrapper = block.parentElement || block;
+        const speakerEl =
+          wrapper.querySelector(".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name]") ||
+          wrapper.querySelector("img[alt]");
+        let speaker = "Speaker";
+        if (speakerEl) {
+          speaker =
+            (speakerEl.tagName === "IMG"
+              ? speakerEl.getAttribute("alt")
+              : speakerEl.textContent) || "Speaker";
+          speaker = speaker.trim() || "Speaker";
+        }
+
+        const rawText = (block.textContent || "").replace(/\s+/g, " ").trim();
+        const text =
+          speaker !== "Speaker" && rawText.startsWith(speaker)
+            ? rawText.slice(speaker.length).trim()
+            : rawText;
+
+        if (!isIgnoredUiText(text)) {
+          entries.push({ node: block, speaker, text });
+        }
+      });
+      return entries;
+    }
+
+    // Generic semantic fallback inside ARIA caption region
+    const directChildren = Array.from(container.children).filter(
+      (child) => child.tagName !== "BUTTON" && (child.textContent || "").trim().length > 0
+    );
+
+    for (const child of directChildren) {
+      const lines = (child.innerText || child.textContent || "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !isIgnoredUiText(l));
+
+      if (lines.length === 0) continue;
+      let speaker = "Speaker";
+      let text = "";
+      if (lines.length >= 2 && lines[0].length <= 42) {
+        speaker = lines[0];
+        text = lines.slice(1).join(" ");
+      } else {
+        text = lines.join(" ");
+      }
+
+      if (!isIgnoredUiText(text)) {
+        entries.push({ node: child, speaker, text });
+      }
+    }
+
+    return entries;
+  }
+
+  function flushCaptionRecord(record) {
+    if (!record || !activeLectureId || !record.text) return;
+    if (record.text === record.lastSentText) return;
+
+    record.lastSentText = record.text;
+    const dedupKey = `${record.slideId || activeSlideId}:${record.speaker}:${record.text}`;
+    if (dedupKey === lastCommittedKey) return;
+    lastCommittedKey = dedupKey;
+
+    sendBgMessage({
+      action: "CAPTURE_CAPTION",
+      lectureId: activeLectureId,
+      slideId: record.slideId || activeSlideId,
+      segment: {
+        id: record.segmentId,
+        time: record.time,
+        speaker: record.speaker,
+        text: record.text,
+      },
+    });
+  }
+
+  function flushAllPendingCaptions() {
+    for (const [id, item] of pendingCaptionFlushes.entries()) {
+      window.clearTimeout(item.timer);
+      flushCaptionRecord(item.record);
+      pendingCaptionFlushes.delete(id);
+    }
+  }
+
+  function scanMeetCaptions() {
+    if (!isCapturing || isPaused || !activeLectureId) return;
+    const containers = findCaptionContainers();
+    if (containers.length === 0) return;
+
+    for (const container of containers) {
+      const entries = extractCaptionEntries(container);
+      if (entries.length === 0) continue;
+
+      if (!hasDetectedCaptions) {
+        hasDetectedCaptions = true;
+        if (showCaptionsHint) {
+          showCaptionsHint = false;
+          renderPill();
+        }
+      }
+
+      for (const { node, speaker, text } of entries) {
+        let record = captionNodeState.get(node);
+        if (!record) {
+          captionSeq++;
+          record = {
+            segmentId: `cap-${Date.now()}-${captionSeq}`,
+            slideId: activeSlideId,
+            speaker,
+            text,
+            lastSentText: "",
+            time: formatTime(seconds),
+          };
+          captionNodeState.set(node, record);
+        } else {
+          if (record.text === text && record.speaker === speaker) continue;
+          record.speaker = speaker;
+          record.text = text;
+        }
+
+        // Schedule debounced flush (or flush immediately if text grew substantially)
+        const existingPending = pendingCaptionFlushes.get(record.segmentId);
+        if (existingPending) window.clearTimeout(existingPending.timer);
+
+        if (record.text.length - record.lastSentText.length >= 45) {
+          pendingCaptionFlushes.delete(record.segmentId);
+          flushCaptionRecord(record);
+        } else {
+          const timer = window.setTimeout(() => {
+            pendingCaptionFlushes.delete(record.segmentId);
+            flushCaptionRecord(record);
+          }, CAPTION_DEBOUNCE_MS);
+          pendingCaptionFlushes.set(record.segmentId, { timer, record });
+        }
+      }
+    }
+  }
+
+  function startCaptionScraper() {
+    stopCaptionScraper();
+    hasDetectedCaptions = false;
+    showCaptionsHint = false;
+
+    captionObserver = new MutationObserver(() => {
+      if (isCapturing && !isPaused) {
+        scanMeetCaptions();
+      }
+    });
+
+    if (document.body) {
+      captionObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
+
+    // Periodic fallback check in case captions region mounts lazily
+    captionScanInterval = window.setInterval(scanMeetCaptions, 1500);
+
+    // Non-blocking hint on Google Meet if captions remain off after 10s
+    if (isMeetPage()) {
+      captionHintTimeout = window.setTimeout(() => {
+        if (isCapturing && !isPaused && !hasDetectedCaptions) {
+          showCaptionsHint = true;
+          renderPill();
+        }
+      }, CAPTION_MISSING_HINT_MS);
+    }
+  }
+
+  function stopCaptionScraper() {
+    flushAllPendingCaptions();
+    if (captionObserver) {
+      captionObserver.disconnect();
+      captionObserver = null;
+    }
+    if (captionScanInterval !== null) {
+      window.clearInterval(captionScanInterval);
+      captionScanInterval = null;
+    }
+    if (captionHintTimeout !== null) {
+      window.clearTimeout(captionHintTimeout);
+      captionHintTimeout = null;
+    }
+    showCaptionsHint = false;
+  }
+
+  // =========================================================================
+  // 3. TIMER & UI OVERLAY (Shadow DOM Draggable Pill + S1 & Stop Modals)
+  // =========================================================================
 
   function startTimer() {
     if (timerInterval !== null) return;
@@ -63,7 +589,6 @@
   function createHost() {
     if (hostElement && document.body.contains(hostElement)) return;
 
-    // Remove any orphaned overlay left behind after an extension reload
     const existing = document.getElementById("jotdown-overlay-root");
     if (existing) existing.remove();
 
@@ -89,7 +614,6 @@
           padding: 0;
         }
 
-        /* Draggable Pill Container */
         .pill-container {
           position: absolute;
           pointer-events: auto;
@@ -168,6 +692,17 @@
           50% { opacity: 0.5; transform: scale(1.15); }
         }
 
+        .caption-hint {
+          background: #fef3c7;
+          color: #92400e;
+          border: 1px solid #fde68a;
+          border-radius: 9999px;
+          padding: 3px 8px;
+          font-size: 11px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+
         .divider {
           width: 1px;
           height: 16px;
@@ -232,7 +767,6 @@
           background: #0f172a;
         }
 
-        /* Toast feedback */
         .toast {
           position: fixed;
           top: 70px;
@@ -258,7 +792,6 @@
           opacity: 1;
         }
 
-        /* Modal Overlay - Dead Center */
         .modal-backdrop {
           position: fixed;
           top: 0;
@@ -280,7 +813,6 @@
           to { opacity: 1; }
         }
 
-        /* S1: Onboarding & Privacy Modal */
         .onboarding-card {
           background: #ffffff;
           border-radius: 16px;
@@ -404,7 +936,6 @@
           background: #0f172a;
         }
 
-        /* Stop & Review Confirm Modal */
         .confirm-modal {
           background: #ffffff;
           border-radius: 14px;
@@ -518,9 +1049,7 @@
     if (isDragging) {
       isDragging = false;
       const pill = shadowRoot?.getElementById("jotdown-pill");
-      if (pill) {
-        pill.style.cursor = "grab";
-      }
+      if (pill) pill.style.cursor = "grab";
     }
   }
 
@@ -555,6 +1084,20 @@
     }
   }
 
+  function showToast(message) {
+    const toast = shadowRoot?.getElementById("toast");
+    const toastText = shadowRoot?.getElementById("toast-text");
+    if (toastText) toastText.textContent = message;
+    if (toast) {
+      toast.classList.add("show");
+      if (toastTimeout) window.clearTimeout(toastTimeout);
+      toastTimeout = window.setTimeout(() => {
+        toast.classList.remove("show");
+        toastTimeout = null;
+      }, 1800);
+    }
+  }
+
   function renderPill() {
     if (!shadowRoot) return;
     const slot = shadowRoot.getElementById("pill-slot");
@@ -565,11 +1108,13 @@
       return;
     }
 
+    const slideLabel = `${slideCount} ${slideCount === 1 ? "Slide" : "Slides"}`;
     const existingPill = shadowRoot.getElementById("jotdown-pill");
+
     if (existingPill) {
-      // Update in-place so the pill never flickers or replays entrance animation
       const dot = shadowRoot.getElementById("jotdown-dot");
       const label = shadowRoot.getElementById("jotdown-status-label");
+      const hintEl = shadowRoot.getElementById("jotdown-caption-hint");
       const slidesEl = shadowRoot.getElementById("jotdown-slides");
       const timerEl = shadowRoot.getElementById("jotdown-timer");
       const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
@@ -577,10 +1122,11 @@
 
       if (dot) dot.className = isPaused ? "dot-paused" : "dot-active";
       if (label) label.textContent = isPaused ? "JotDown Paused" : "JotDown Active";
-      if (slidesEl) slidesEl.textContent = `${slideCount} Slides`;
+      if (hintEl) hintEl.style.display = showCaptionsHint && !isPaused ? "inline-flex" : "none";
+      if (slidesEl) slidesEl.textContent = slideLabel;
       if (timerEl) timerEl.textContent = formatTime(seconds);
       if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume" : "Pause";
-      if (bookmarkBtn) bookmarkBtn.disabled = isPaused;
+      if (bookmarkBtn) bookmarkBtn.disabled = isPaused || slideCount === 0;
       return;
     }
 
@@ -601,9 +1147,16 @@
           <span id="jotdown-status-label">${isPaused ? "JotDown Paused" : "JotDown Active"}</span>
         </div>
 
+        <span
+          id="jotdown-caption-hint"
+          class="caption-hint"
+          title="Turn on Live Captions (CC) in Google Meet to capture speech"
+          style="display: ${showCaptionsHint && !isPaused ? "inline-flex" : "none"};"
+        >Captions off?</span>
+
         <div class="divider"></div>
 
-        <span id="jotdown-slides" class="meta-stat">${slideCount} Slides</span>
+        <span id="jotdown-slides" class="meta-stat">${slideLabel}</span>
 
         <div class="divider"></div>
 
@@ -615,7 +1168,7 @@
           <button id="btn-pause-toggle" class="btn-secondary">
             ${isPaused ? "Resume" : "Pause"}
           </button>
-          <button id="btn-bookmark" class="btn-secondary" ${isPaused ? "disabled" : ""}>
+          <button id="btn-bookmark" class="btn-secondary" ${isPaused || slideCount === 0 ? "disabled" : ""}>
             Bookmark
           </button>
           <button id="btn-stop" class="btn-primary">
@@ -625,7 +1178,7 @@
       </div>
 
       <div id="toast" class="toast">
-        <span id="toast-text">Slide ${slideCount} bookmarked</span>
+        <span id="toast-text">Slide bookmarked</span>
       </div>
     `;
 
@@ -649,6 +1202,9 @@
       pauseBtn.onclick = (e) => {
         e.stopPropagation();
         isPaused = !isPaused;
+        if (isPaused) {
+          flushAllPendingCaptions();
+        }
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set({ isPaused });
         }
@@ -658,20 +1214,17 @@
 
     const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
     if (bookmarkBtn) {
-      bookmarkBtn.onclick = (e) => {
+      bookmarkBtn.onclick = async (e) => {
         e.stopPropagation();
-        if (isPaused) return;
-        const toast = shadowRoot.getElementById("toast");
-        const toastText = shadowRoot.getElementById("toast-text");
-        if (toastText) toastText.textContent = `Slide ${slideCount} bookmarked`;
-        if (toast) {
-          toast.classList.add("show");
-          if (toastTimeout) window.clearTimeout(toastTimeout);
-          toastTimeout = window.setTimeout(() => {
-            toast.classList.remove("show");
-            toastTimeout = null;
-          }, 1800);
-        }
+        if (isPaused || slideCount === 0) return;
+        const currentSlideNum = slideCount;
+        await sendBgMessage({
+          action: "CAPTURE_BOOKMARK",
+          lectureId: activeLectureId,
+          slideId: activeSlideId,
+          time: formatTime(seconds),
+        });
+        showToast(`Slide ${currentSlideNum} bookmarked`);
       };
     }
 
@@ -762,35 +1315,45 @@
 
       const continueBtn = shadowRoot.getElementById("btn-onboarding-continue");
       if (continueBtn) {
-        continueBtn.onclick = () => {
+        continueBtn.onclick = async () => {
           showOnboardingModal = false;
+          renderModals();
+
           isCapturing = true;
           isPaused = false;
-          seconds = 2535;
-          startTimer();
+          seconds = 0;
+          slideCount = 0;
+          activeSlideId = null;
 
-          if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-            chrome.runtime.sendMessage({
-              action: "START_CAPTURE_SESSION",
-              slideCount,
-              wordCount: 1248,
-              subject: pendingSubject,
-            });
-          } else {
+          const startRes = await sendBgMessage({
+            action: "START_CAPTURE_SESSION",
+            subject: pendingSubject,
+            tabTitle: document.title,
+          });
+
+          activeLectureId = startRes?.lectureId || `lecture-dev-${Date.now()}`;
+
+          if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
             localStorage.setItem(
               "jotdown-extension-state",
               JSON.stringify({
                 isCapturing: true,
                 isPaused: false,
-                slideCount,
-                wordCount: 1248,
+                activeLectureId,
+                slideCount: 0,
+                wordCount: 0,
                 subject: pendingSubject,
               })
             );
           }
 
-          renderModals();
+          startTimer();
           renderPill();
+
+          // Immediately capture Slide 1, then begin 2.5s slide change detection + live caption scraping
+          await captureImmediateFirstSlide();
+          startSlideDetector();
+          startCaptionScraper();
         };
       }
       return;
@@ -832,23 +1395,39 @@
 
       const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
       if (confirmBtn) {
-        confirmBtn.onclick = () => {
+        confirmBtn.onclick = async () => {
+          const finalLectureId = activeLectureId;
+          const finalDuration = formatTime(seconds);
+
+          stopCaptionScraper();
+          stopSlideDetector();
+          stopTimer();
+
           isCapturing = false;
           isPaused = false;
           showConfirmModal = false;
           showOnboardingModal = false;
-          stopTimer();
+          activeLectureId = null;
+          activeSlideId = null;
+
+          renderModals();
+          renderPill();
 
           if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-            chrome.runtime.sendMessage({ action: "STOP_CAPTURE_SESSION" });
-            chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD", afterCapture: true });
+            await sendBgMessage({
+              action: "STOP_CAPTURE_SESSION",
+              lectureId: finalLectureId,
+              duration: finalDuration,
+            });
+            await sendBgMessage({
+              action: "OPEN_DASHBOARD",
+              afterCapture: true,
+              lectureId: finalLectureId,
+            });
           } else {
             localStorage.removeItem("jotdown-extension-state");
             window.open("/index.html?captured=1", "_blank");
           }
-
-          renderModals();
-          renderPill();
         };
       }
     }
@@ -856,10 +1435,8 @@
 
   function handleStartCaptureRequest(state) {
     createHost();
-    if (state && state.slideCount) slideCount = state.slideCount;
     if (state && state.subject) pendingSubject = state.subject;
 
-    // Show S1 Onboarding and privacy modal first (double confirmation flow)
     showOnboardingModal = true;
     showConfirmModal = false;
     renderModals();
@@ -873,10 +1450,14 @@
   }
 
   function cleanupSession() {
+    stopCaptionScraper();
+    stopSlideDetector();
+    stopTimer();
     isCapturing = false;
     isPaused = false;
     showConfirmModal = false;
-    stopTimer();
+    activeLectureId = null;
+    activeSlideId = null;
     renderModals();
     renderPill();
   }
@@ -893,29 +1474,43 @@
       }
     });
 
-    // Fetch this tab's ID first so we only show the pill on the tab actually capturing
+    // Restore active capture if this tab was reloaded mid-session
     chrome.runtime.sendMessage({ action: "GET_TAB_ID" }, (res) => {
       if (chrome.runtime.lastError) return;
       myTabId = res?.tabId ?? null;
 
       if (chrome.storage && chrome.storage.local && myTabId !== null) {
         chrome.storage.local.get(
-          ["isCapturing", "isPaused", "capturingTabId", "slideCount"],
+          [
+            "isCapturing",
+            "isPaused",
+            "capturingTabId",
+            "activeLectureId",
+            "activeSlideId",
+            "slideCount",
+            "startTime",
+          ],
           (result) => {
-            if (result.isCapturing && result.capturingTabId === myTabId) {
+            if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               isCapturing = true;
-              isPaused = result.isPaused || false;
-              if (result.slideCount) slideCount = result.slideCount;
+              isPaused = Boolean(result.isPaused);
+              activeLectureId = result.activeLectureId;
+              activeSlideId = result.activeSlideId || null;
+              slideCount = result.slideCount || 0;
+              seconds = result.startTime
+                ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
+                : 0;
               createHost();
               startTimer();
               renderPill();
+              startSlideDetector();
+              startCaptionScraper();
             }
           }
         );
       }
     });
 
-    // Keep tab synced if capture stops externally or another tab starts
     if (chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== "local") return;
@@ -936,7 +1531,7 @@
     }
   }
 
-  // Listen for local browser testing events
+  // Local dev test hook
   window.addEventListener("jotdown-start-capture", (e) => {
     handleStartCaptureRequest(e.detail);
   });

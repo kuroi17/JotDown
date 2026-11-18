@@ -41,7 +41,7 @@ export default function Popup() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
-  // Sync state with chrome.storage.local or localStorage
+  // Sync state with chrome.storage.local (live) or localStorage
   useEffect(() => {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(
@@ -54,8 +54,8 @@ export default function Popup() {
               typeof result.capturingTabId === "number" ? result.capturingTabId : null
             );
             setView("active");
-            setSlideCount(result.slideCount || 14);
-            setWordCount(result.wordCount || 1248);
+            setSlideCount(typeof result.slideCount === "number" ? result.slideCount : 0);
+            setWordCount(typeof result.wordCount === "number" ? result.wordCount : 0);
           }
           if (result.subject) setSubject(result.subject);
         }
@@ -70,6 +70,33 @@ export default function Popup() {
           }
         });
       }
+
+      const handleStorageChange = (
+        changes: Record<string, { newValue?: any }>,
+        area: string
+      ) => {
+        if (area !== "local") return;
+        if (changes.isCapturing) {
+          const active = Boolean(changes.isCapturing.newValue);
+          setIsCapturing(active);
+          setView(active ? "active" : "ready");
+          if (!active) {
+            setIsPaused(false);
+            setSlideCount(0);
+            setWordCount(0);
+          }
+        }
+        if (changes.isPaused) setIsPaused(Boolean(changes.isPaused.newValue));
+        if (changes.slideCount && typeof changes.slideCount.newValue === "number") {
+          setSlideCount(changes.slideCount.newValue);
+        }
+        if (changes.wordCount && typeof changes.wordCount.newValue === "number") {
+          setWordCount(changes.wordCount.newValue);
+        }
+      };
+
+      chrome.storage.onChanged?.addListener(handleStorageChange);
+      return () => chrome.storage.onChanged?.removeListener(handleStorageChange);
     } else {
       // Local development fallback
       const saved = localStorage.getItem("jotdown-extension-state");
@@ -80,8 +107,8 @@ export default function Popup() {
             setIsCapturing(true);
             setIsPaused(Boolean(parsed.isPaused));
             setView("active");
-            setSlideCount(parsed.slideCount || 14);
-            setWordCount(parsed.wordCount || 1248);
+            setSlideCount(typeof parsed.slideCount === "number" ? parsed.slideCount : 0);
+            setWordCount(typeof parsed.wordCount === "number" ? parsed.wordCount : 0);
           }
           if (parsed.subject) setSubject(parsed.subject);
         } catch {
@@ -144,8 +171,6 @@ export default function Popup() {
     const cleanedSubject = subject.trim() || "Computer science";
     const initialState = {
       subject: cleanedSubject,
-      slideCount: 14,
-      wordCount: 1248,
     };
 
     if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {

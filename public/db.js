@@ -1,0 +1,103 @@
+// JotDown Shared IndexedDB Helper for MV3 Background Service Worker
+// Schema matches src/db/jotdownDb.ts (jotdown-db v1)
+
+const JotDownDB = (() => {
+  const DB_NAME = "jotdown-db";
+  const DB_VERSION = 1;
+  const SYNC_CHANNEL_NAME = "jotdown-sync";
+  let dbPromise = null;
+
+  function open() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains("lectures")) {
+          db.createObjectStore("lectures", { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains("bookmarks")) {
+          db.createObjectStore("bookmarks", { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains("folders")) {
+          db.createObjectStore("folders", { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains("meta")) {
+          db.createObjectStore("meta", { keyPath: "key" });
+        }
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+      request.onerror = () => {
+        dbPromise = null;
+        reject(request.error || new Error("Failed to open jotdown-db"));
+      };
+    });
+    return dbPromise;
+  }
+
+  function reqToPromise(req) {
+    return new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function txDone(tx) {
+    return new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Transaction aborted"));
+    });
+  }
+
+  async function getLecture(id) {
+    const db = await open();
+    const tx = db.transaction("lectures", "readonly");
+    const result = await reqToPromise(tx.objectStore("lectures").get(id));
+    await txDone(tx);
+    return result;
+  }
+
+  async function putLecture(lecture) {
+    const db = await open();
+    const tx = db.transaction("lectures", "readwrite");
+    tx.objectStore("lectures").put(lecture);
+    await txDone(tx);
+  }
+
+  async function putBookmark(bookmark) {
+    const db = await open();
+    const tx = db.transaction("bookmarks", "readwrite");
+    tx.objectStore("bookmarks").put(bookmark);
+    await txDone(tx);
+  }
+
+  function broadcastSync(reason = "background-update") {
+    if (typeof BroadcastChannel === "undefined") return;
+    try {
+      const channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      channel.postMessage({ type: "DB_UPDATED", reason, ts: Date.now() });
+      channel.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    open,
+    getLecture,
+    putLecture,
+    putBookmark,
+    broadcastSync,
+  };
+})();
