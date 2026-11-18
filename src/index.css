@@ -188,6 +188,39 @@
     opacity: 0.35;
   }
 }
+
+.ai-polish-progress {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--lavender);
+  border: 1px solid #ddd6fe;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-polish-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--navy);
+}
+.ai-polish-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(98, 71, 245, 0.14);
+  overflow: hidden;
+}
+.ai-polish-progress-bar i {
+  display: block;
+  height: 100%;
+  background: var(--violet);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
 .sidebar-rule {
   height: 1px;
   background: rgba(255, 255, 255, 0.09);
@@ -722,6 +755,25 @@
   margin: 0;
   padding: 5px;
   border-radius: 5px;
+}
+.slide-art-image {
+  padding: 0;
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.slide-art-image::before {
+  display: none;
+}
+.slide-art-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.slide-art-image.slide-art-compact img {
+  object-fit: cover;
 }
 .slide-art-compact .slide-topline,
 .slide-art-compact .slide-eyebrow {

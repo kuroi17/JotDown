@@ -69,7 +69,6 @@ import {
   seedBookmarks,
   seedFolders,
   seedLectures,
-  sampleRecordings,
   subjects,
   type Appearance,
   type Bookmark as BookmarkType,
@@ -77,11 +76,25 @@ import {
   type LibraryFolder,
   type Slide,
 } from "./data";
+import {
+  broadcastSync,
+  exportBackupJson,
+  importBackupJson,
+  loadOrSeedDatabase,
+  readFullSnapshot,
+  setMeta,
+  subscribeSync,
+  syncBookmarks,
+  syncFolders,
+  syncLectures,
+  type LocalAiModelId,
+} from "./db/jotdownDb";
+import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "./ai/localPolisher";
 
 type Page = "review" | "library" | "search" | "bookmarks" | "settings";
 type Toast = { message: string; action?: string; onAction?: () => void };
 
-const STORAGE_KEY = "jotdown-prototype-v2";
+const LEGACY_STORAGE_KEY = "jotdown-prototype-v2";
 
 type StoredState = {
   lectures: Lecture[];
@@ -89,56 +102,8 @@ type StoredState = {
   appearance: Appearance;
   onboardingComplete: boolean;
   folders: LibraryFolder[];
+  aiModel?: LocalAiModelId;
 };
-
-function loadState(): StoredState {
-  try {
-    const value = localStorage.getItem(STORAGE_KEY);
-    if (value) {
-      const parsed = JSON.parse(value) as Partial<StoredState>;
-      const hasFolderModel = Array.isArray(parsed.folders);
-      const savedFolders = parsed.folders?.length ? parsed.folders : seedFolders;
-      const savedLectures = parsed.lectures || seedLectures;
-      const missingSamples = sampleRecordings.filter(
-        (sample) =>
-          !savedLectures.some(
-            (lecture) =>
-              lecture.id === sample.id ||
-              lecture.title.trim().toLowerCase() === sample.title.toLowerCase(),
-          ),
-      );
-      return {
-        lectures: [
-          ...savedLectures.map((lecture) => ({
-            ...lecture,
-            // Only migrate legacy records created before folders existed.
-            folderId: hasFolderModel ? (lecture.folderId ?? null) : lecture.subjectId,
-          })),
-          ...missingSamples,
-        ],
-        bookmarks: parsed.bookmarks || seedBookmarks,
-        appearance: (() => {
-          const merged = { ...defaultAppearance, ...(parsed.appearance || {}) };
-          if (merged.font !== "DM Sans" && merged.font !== "Arial" && merged.font !== "Georgia") {
-            merged.font = "DM Sans";
-          }
-          return merged;
-        })(),
-        onboardingComplete: parsed.onboardingComplete || false,
-        folders: savedFolders,
-      };
-    }
-  } catch {
-    // A fresh seed is safer than blocking the prototype when browser storage is malformed.
-  }
-  return {
-    lectures: seedLectures,
-    bookmarks: seedBookmarks,
-    appearance: defaultAppearance,
-    onboardingComplete: false,
-    folders: seedFolders,
-  };
-}
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: typeof BookOpen }[] }[] =
   [
@@ -250,6 +215,13 @@ function Modal({
 }
 
 function SlideArtwork({ slide, compact = false }: { slide: Slide; compact?: boolean }) {
+  if (slide.imageDataUrl) {
+    return (
+      <div className={cx("slide-art", "slide-art-image", compact && "slide-art-compact")}>
+        <img src={slide.imageDataUrl} alt={slide.title || `Slide ${slide.number}`} />
+      </div>
+    );
+  }
   return (
     <div className={cx("slide-art", `slide-${slide.theme}`, compact && "slide-art-compact")}>
       <div className="slide-topline">
@@ -298,20 +270,25 @@ function formatDate(value: string) {
 const ACTIVE_RECORDING_ID = "sample-client-server-architecture";
 
 function App() {
-  const initial = useMemo(loadState, []);
-  const arrivedFromCapture = useMemo(
-    () => new URLSearchParams(window.location.search).get("captured") === "1",
-    [],
-  );
-  const [lectures, setLectures] = useState(initial.lectures);
-  const [bookmarks, setBookmarks] = useState(initial.bookmarks);
-  const [appearance, setAppearance] = useState(initial.appearance);
-  const [folders, setFolders] = useState(initial.folders);
+  const initialParams = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      arrivedFromCapture: params.get("captured") === "1",
+      capturedLectureId: params.get("lectureId"),
+    };
+  }, []);
+  const { arrivedFromCapture, capturedLectureId } = initialParams;
+  const [lectures, setLectures] = useState<Lecture[]>(seedLectures);
+  const [bookmarks, setBookmarks] = useState<BookmarkType[]>(seedBookmarks);
+  const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
+  const [folders, setFolders] = useState<LibraryFolder[]>(seedFolders);
+  const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
   const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
-  const [lectureId, setLectureId] = useState(ACTIVE_RECORDING_ID);
+  const [lectureId, setLectureId] = useState(capturedLectureId || ACTIVE_RECORDING_ID);
+  const [liveLectureId, setLiveLectureId] = useState<string | null>(null);
   const [slideId, setSlideId] = useState(() => {
-    const active = initial.lectures.find((item) => item.id === ACTIVE_RECORDING_ID);
+    const active = seedLectures.find((item) => item.id === (capturedLectureId || ACTIVE_RECORDING_ID));
     return active?.slides[0]?.id || "l1-s1";
   });
   const [isLiveCapturing, setIsLiveCapturing] = useState(false);
@@ -321,6 +298,60 @@ function App() {
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  const hydratedRef = useRef(false);
+  const lastSyncedLectures = useRef<Lecture[]>(seedLectures);
+  const lastSyncedBookmarks = useRef<BookmarkType[]>(seedBookmarks);
+  const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
+  const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
+  const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
+
+  // Hydrate from IndexedDB (migrating legacy localStorage once if present) + subscribe to live DB updates
+  useEffect(() => {
+    let cancelled = false;
+
+    const applySnapshot = (snapshot: {
+      lectures: Lecture[];
+      bookmarks: BookmarkType[];
+      folders: LibraryFolder[];
+      appearance: Appearance;
+      aiModel: LocalAiModelId;
+    }) => {
+      if (cancelled) return;
+      lastSyncedLectures.current = snapshot.lectures;
+      lastSyncedBookmarks.current = snapshot.bookmarks;
+      lastSyncedFolders.current = snapshot.folders;
+      lastSyncedAppearance.current = snapshot.appearance;
+      lastSyncedAiModel.current = snapshot.aiModel;
+      setLectures(snapshot.lectures);
+      setBookmarks(snapshot.bookmarks);
+      setFolders(snapshot.folders);
+      setAppearance(snapshot.appearance);
+      setAiModel(snapshot.aiModel);
+    };
+
+    loadOrSeedDatabase(LEGACY_STORAGE_KEY)
+      .then((snapshot) => {
+        if (cancelled) return;
+        applySnapshot(snapshot);
+        hydratedRef.current = true;
+      })
+      .catch(() => {
+        if (cancelled) return;
+        hydratedRef.current = true;
+      });
+
+    const unsubscribe = subscribeSync(() => {
+      readFullSnapshot()
+        .then((snapshot) => applySnapshot(snapshot))
+        .catch(() => {});
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
   useEffect(() => {
     if (arrivedFromCapture) {
       window.history.replaceState({}, "", window.location.pathname);
@@ -329,30 +360,42 @@ function App() {
 
   // Sync live capture state from Chrome Extension storage (or localStorage dev fallback)
   useEffect(() => {
-    const openActiveSession = (paused: boolean) => {
+    const openActiveSession = (paused: boolean, targetLectureId?: string | null) => {
+      const resolvedId = targetLectureId || ACTIVE_RECORDING_ID;
       setIsLiveCapturing(true);
       setIsLivePaused(paused);
-      setLectureId(ACTIVE_RECORDING_ID);
+      setLiveLectureId(resolvedId);
+      setLectureId(resolvedId);
       setReviewOrigin("library");
       setPage("review");
     };
 
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get(["isCapturing", "isPaused"], (result: Record<string, any>) => {
-        if (result.isCapturing) {
-          openActiveSession(Boolean(result.isPaused));
-        }
-      });
+      chrome.storage.local.get(
+        ["isCapturing", "isPaused", "activeLectureId"],
+        (result: Record<string, any>) => {
+          if (result.isCapturing) {
+            openActiveSession(Boolean(result.isPaused), result.activeLectureId);
+          }
+        },
+      );
 
       const handleChange = (changes: Record<string, { newValue?: any }>, area: string) => {
         if (area !== "local") return;
         if (changes.isCapturing) {
           if (changes.isCapturing.newValue) {
-            openActiveSession(Boolean(changes.isPaused?.newValue));
+            openActiveSession(
+              Boolean(changes.isPaused?.newValue),
+              changes.activeLectureId?.newValue,
+            );
           } else {
             setIsLiveCapturing(false);
             setIsLivePaused(false);
+            setLiveLectureId(null);
           }
+        } else if (changes.activeLectureId?.newValue) {
+          setLiveLectureId(changes.activeLectureId.newValue);
+          setLectureId(changes.activeLectureId.newValue);
         } else if (changes.isPaused) {
           setIsLivePaused(Boolean(changes.isPaused.newValue));
         }
@@ -367,7 +410,7 @@ function App() {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed.isCapturing) {
-          openActiveSession(Boolean(parsed.isPaused));
+          openActiveSession(Boolean(parsed.isPaused), parsed.activeLectureId);
         }
       }
     } catch {
@@ -375,12 +418,46 @@ function App() {
     }
   }, []);
 
+  // Persist each store independently to IndexedDB once hydrated
   useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ lectures, bookmarks, appearance, onboardingComplete: true, folders }),
-    );
-  }, [lectures, bookmarks, appearance, folders]);
+    if (!hydratedRef.current || lectures === lastSyncedLectures.current) return;
+    lastSyncedLectures.current = lectures;
+    syncLectures(lectures)
+      .then(() => broadcastSync("lectures"))
+      .catch(() => {});
+  }, [lectures]);
+
+  useEffect(() => {
+    if (!hydratedRef.current || bookmarks === lastSyncedBookmarks.current) return;
+    lastSyncedBookmarks.current = bookmarks;
+    syncBookmarks(bookmarks)
+      .then(() => broadcastSync("bookmarks"))
+      .catch(() => {});
+  }, [bookmarks]);
+
+  useEffect(() => {
+    if (!hydratedRef.current || folders === lastSyncedFolders.current) return;
+    lastSyncedFolders.current = folders;
+    syncFolders(folders)
+      .then(() => broadcastSync("folders"))
+      .catch(() => {});
+  }, [folders]);
+
+  useEffect(() => {
+    if (!hydratedRef.current || appearance === lastSyncedAppearance.current) return;
+    lastSyncedAppearance.current = appearance;
+    setMeta("appearance", appearance)
+      .then(() => broadcastSync("appearance"))
+      .catch(() => {});
+  }, [appearance]);
+
+  useEffect(() => {
+    if (!hydratedRef.current || aiModel === lastSyncedAiModel.current) return;
+    lastSyncedAiModel.current = aiModel;
+    setMeta("aiModel", aiModel)
+      .then(() => broadcastSync("aiModel"))
+      .catch(() => {});
+  }, [aiModel]);
 
   useEffect(() => {
     if (!toast) return;
@@ -524,12 +601,13 @@ function App() {
                   folders.find((folder) => folder.id === lecture.folderId)?.name || "Recordings"
                 }
                 liveStatus={
-                  isLiveCapturing && lecture.id === ACTIVE_RECORDING_ID
+                  isLiveCapturing && lecture.id === (liveLectureId || ACTIVE_RECORDING_ID)
                     ? isLivePaused
                       ? "paused"
                       : "active"
                     : null
                 }
+                aiModel={aiModel}
                 onBack={() => setPage(reviewOrigin)}
                 onSlideChange={setSlideId}
                 onUpdateSlide={updateSlide}
@@ -594,12 +672,35 @@ function App() {
               bookmarks={bookmarks}
               folders={folders}
               appearance={appearance}
+              aiModel={aiModel}
+              onAiModelChange={(nextModel) => {
+                setAiModel(nextModel);
+                setToast({ message: `Local AI model set to ${nextModel}.` });
+              }}
               onRestore={(data) => {
-                setLectures(data.lectures);
-                setBookmarks(data.bookmarks);
-                if (data.appearance) setAppearance(data.appearance);
-                if (data.folders?.length) setFolders(data.folders);
-                setToast({ message: "Backup restored successfully." });
+                importBackupJson({
+                  lectures: data.lectures,
+                  bookmarks: data.bookmarks,
+                  folders: data.folders,
+                  appearance: data.appearance,
+                  aiModel: data.aiModel,
+                })
+                  .then((snapshot) => {
+                    lastSyncedLectures.current = snapshot.lectures;
+                    lastSyncedBookmarks.current = snapshot.bookmarks;
+                    lastSyncedFolders.current = snapshot.folders;
+                    lastSyncedAppearance.current = snapshot.appearance;
+                    lastSyncedAiModel.current = snapshot.aiModel;
+                    setLectures(snapshot.lectures);
+                    setBookmarks(snapshot.bookmarks);
+                    setFolders(snapshot.folders);
+                    setAppearance(snapshot.appearance);
+                    setAiModel(snapshot.aiModel);
+                    setToast({ message: "Backup restored to IndexedDB successfully." });
+                  })
+                  .catch(() => {
+                    setToast({ message: "Failed to restore backup to IndexedDB." });
+                  });
               }}
               onChange={setLectures}
               toast={setToast}
@@ -642,6 +743,7 @@ function ReviewPage({
   appearance,
   locationLabel,
   liveStatus,
+  aiModel,
   onBack,
   onSlideChange,
   onUpdateSlide,
@@ -655,6 +757,7 @@ function ReviewPage({
   appearance: Appearance;
   locationLabel: string;
   liveStatus: "active" | "paused" | null;
+  aiModel: LocalAiModelId;
   onBack: () => void;
   onSlideChange: (id: string) => void;
   onUpdateSlide: (slide: Slide) => void;
@@ -672,6 +775,10 @@ function ReviewPage({
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceDraft, setAppearanceDraft] = useState(appearance);
   const [exportOpen, setExportOpen] = useState(false);
+  const [polishStatus, setPolishStatus] = useState<{ message: string; progress: number } | null>(
+    null,
+  );
+  const polishAbortRef = useRef(false);
   const exportRef = useRef<HTMLDivElement>(null);
   const slide = lecture.slides[index] || lecture.slides[0];
 
@@ -869,14 +976,160 @@ function ReviewPage({
 
   const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
   const noteStyle = appearanceStyle(liveAppearance);
-  const bookmarked = bookmarks.some(
-    (item) => item.lectureId === lecture.id && item.slideId === slide.id,
+  const bookmarked = Boolean(
+    slide && bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id),
   );
 
   const editHtml = (field: "polished" | "personal", value: string) => {
+    if (!slide) return;
     onUpdateSlide({ ...slide, [field]: value });
     setSaved(false);
   };
+
+  const getSlideRawText = (targetSlide: Slide) =>
+    targetSlide.transcript
+      .map((seg) => `${seg.speaker}: ${seg.text}`)
+      .join("\n")
+      .trim();
+
+  const handleCancelPolish = () => {
+    polishAbortRef.current = true;
+    cancelLocalPolish();
+    setPolishStatus(null);
+    toast({ message: "Local AI polishing cancelled." });
+  };
+
+  const handlePolishCurrentSlide = async () => {
+    if (!slide || polishStatus) return;
+    const rawText = getSlideRawText(slide);
+    if (!rawText) {
+      toast({ message: "No raw captions on this slide to polish." });
+      return;
+    }
+
+    polishAbortRef.current = false;
+    const prevSlide = index > 0 ? lecture.slides[index - 1] : null;
+    const prevSummary = prevSlide ? stripHtml(prevSlide.polished).slice(0, 160) : undefined;
+
+    setPolishStatus({ message: `Starting ${aiModel}…`, progress: 5 });
+
+    try {
+      const result = await polishSlideLocally(
+        {
+          modelId: aiModel,
+          slideNumber: slide.number,
+          slideTitle: slide.title,
+          rawTranscript: rawText,
+          previousSummary: prevSummary,
+        },
+        (p: PolishProgress) => {
+          if (!polishAbortRef.current) {
+            setPolishStatus({ message: p.message, progress: p.progress });
+          }
+        },
+      );
+
+      if (polishAbortRef.current) return;
+      onUpdateSlide({ ...slide, polished: result.html });
+      setSaved(true);
+      setPolishStatus(null);
+      toast({
+        message: `Slide ${slide.number} polished locally (${result.modelId} · ${result.device.toUpperCase()}).`,
+      });
+    } catch (err) {
+      setPolishStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "POLISH_CANCELLED") return;
+      toast({
+        message: `Local AI polishing unavailable (${msg}). Raw captions remain preserved.`,
+      });
+    }
+  };
+
+  const handlePolishAllSlides = async () => {
+    if (polishStatus) return;
+    const candidates = lecture.slides.filter((s) => getSlideRawText(s).length > 0);
+    if (candidates.length === 0) {
+      toast({ message: "No raw captions found in this lecture to polish." });
+      return;
+    }
+
+    polishAbortRef.current = false;
+    let previousSummary: string | undefined;
+    let completed = 0;
+
+    try {
+      for (const target of candidates) {
+        if (polishAbortRef.current) return;
+        const stepLabel = `Polishing Slide ${target.number} of ${lecture.slides.length}`;
+        setPolishStatus({
+          message: `${stepLabel}…`,
+          progress: Math.round((completed / candidates.length) * 100),
+        });
+
+        const result = await polishSlideLocally(
+          {
+            modelId: aiModel,
+            slideNumber: target.number,
+            slideTitle: target.title,
+            rawTranscript: getSlideRawText(target),
+            previousSummary,
+          },
+          (p: PolishProgress) => {
+            if (polishAbortRef.current) return;
+            if (p.stage === "loading") {
+              setPolishStatus({ message: p.message, progress: p.progress });
+            } else {
+              setPolishStatus({
+                message: `${stepLabel} (${p.device.toUpperCase()})…`,
+                progress: Math.max(
+                  10,
+                  Math.round(((completed + 0.5) / candidates.length) * 100),
+                ),
+              });
+            }
+          },
+        );
+
+        if (polishAbortRef.current) return;
+        onUpdateSlide({ ...target, polished: result.html });
+        previousSummary = result.summary;
+        completed++;
+      }
+
+      setSaved(true);
+      setPolishStatus(null);
+      toast({ message: `Polished ${completed} slides locally with ${aiModel}.` });
+    } catch (err) {
+      setPolishStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "POLISH_CANCELLED") return;
+      toast({
+        message: `Polishing paused after ${completed} slide(s): ${msg}. Raw captions remain preserved.`,
+      });
+    }
+  };
+
+  if (!slide) {
+    return (
+      <div className="review-page">
+        <div className="review-context-bar">
+          <button onClick={onBack}>
+            <ArrowLeft size={15} /> Back
+          </button>
+          <span>
+            My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
+            <strong>{shortLectureTitle(lecture.title)}</strong>
+          </span>
+        </div>
+        <EmptyState
+          icon={MonitorPlay}
+          title="Capturing first slide…"
+          text="JotDown is listening to your active lecture tab. Captured slides and live captions will appear here automatically."
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="review-page">
@@ -905,7 +1158,8 @@ function ReviewPage({
             <Clock3 size={13} /> {lecture.duration}
           </Badge>
           <Badge>
-            <LayoutDashboard size={13} /> {lecture.slideCount} slides
+            <LayoutDashboard size={13} /> {lecture.slides.length}{" "}
+            {lecture.slides.length === 1 ? "slide" : "slides"}
           </Badge>
           <Badge tone="violet">
             <Bookmark size={13} />{" "}
@@ -1040,15 +1294,23 @@ function ReviewPage({
           >
             {tab === "raw" ? (
               <div className="transcript-list">
-                {slide.transcript.map((segment) => (
-                  <article className="transcript-segment active-segment" key={segment.id}>
-                    {liveAppearance.timestamps && <time>{segment.time}</time>}
-                    <div>
-                      <strong>{segment.speaker}</strong>
-                      <p>{segment.text}</p>
-                    </div>
-                  </article>
-                ))}
+                {slide.transcript.length === 0 ? (
+                  <p className="placeholder-note">
+                    {liveStatus === "active"
+                      ? "Listening for live captions on this slide…"
+                      : "No raw captions were captured for this slide."}
+                  </p>
+                ) : (
+                  slide.transcript.map((segment) => (
+                    <article className="transcript-segment active-segment" key={segment.id}>
+                      {liveAppearance.timestamps && <time>{segment.time}</time>}
+                      <div>
+                        <strong>{segment.speaker}</strong>
+                        <p>{segment.text}</p>
+                      </div>
+                    </article>
+                  ))
+                )}
                 {slide.number === 6 && (
                   <div className="note-warning">
                     <AlertCircle size={16} />
@@ -1073,16 +1335,36 @@ function ReviewPage({
               />
             )}
           </div>
+          {polishStatus && (
+            <div className="ai-polish-progress" role="status" aria-live="polite">
+              <div className="ai-polish-progress-head">
+                <span>{polishStatus.message}</span>
+                <Button variant="ghost" onClick={handleCancelPolish}>
+                  Cancel
+                </Button>
+              </div>
+              <div className="ai-polish-progress-bar">
+                <i style={{ width: `${Math.max(4, Math.min(100, polishStatus.progress))}%` }} />
+              </div>
+            </div>
+          )}
           {tab === "polished" && (
             <div className="notes-actions">
               <Button
                 variant="primary"
                 icon={Sparkles}
-                onClick={() =>
-                  toast({ message: "Local AI re-polish simulated. No model was run." })
-                }
+                disabled={Boolean(polishStatus)}
+                onClick={handlePolishCurrentSlide}
               >
                 Re-polish with Local AI
+              </Button>
+              <Button
+                variant="secondary"
+                icon={WandSparkles}
+                disabled={Boolean(polishStatus) || lecture.slides.length <= 1}
+                onClick={handlePolishAllSlides}
+              >
+                Polish all slides
               </Button>
               {!saved && (
                 <Button
@@ -2674,6 +2956,8 @@ function SettingsPage({
   bookmarks,
   folders,
   appearance,
+  aiModel,
+  onAiModelChange,
   onRestore,
   onChange,
   toast,
@@ -2682,6 +2966,8 @@ function SettingsPage({
   bookmarks: BookmarkType[];
   folders: LibraryFolder[];
   appearance: Appearance;
+  aiModel: LocalAiModelId;
+  onAiModelChange: (model: LocalAiModelId) => void;
   onRestore: (data: StoredState) => void;
   onChange: (lectures: Lecture[]) => void;
   toast: (toast: Toast) => void;
@@ -2726,24 +3012,42 @@ function SettingsPage({
           </div>
           <div className="settings-row">
             <div>
+              <strong>Local AI polishing model</strong>
+              <p>Runs fully on-device via WebGPU (with automatic WASM CPU fallback).</p>
+            </div>
+            <select
+              aria-label="Local AI polishing model"
+              value={aiModel}
+              onChange={(event) => onAiModelChange(event.target.value as LocalAiModelId)}
+            >
+              <option value="Qwen2.5-0.5B-Instruct">
+                Qwen2.5-0.5B-Instruct (Default · ~350MB, Taglish)
+              </option>
+              <option value="SmolLM2-360M-Instruct">
+                SmolLM2-360M-Instruct (Lightweight · ~220MB)
+              </option>
+            </select>
+          </div>
+          <div className="settings-row">
+            <div>
               <strong>Caption source</strong>
-              <p>Visible Meet captions are the prototype’s primary source.</p>
+              <p>Visible Meet captions are the primary source.</p>
             </div>
             <select
               value={captionSource}
               onChange={(event) => setCaptionSource(event.target.value as "meet" | "local")}
             >
               <option value="meet">Google Meet captions</option>
-              <option value="local">Proposed local fallback</option>
+              <option value="local">Local Whisper fallback (Phase 4)</option>
             </select>
           </div>
           <div className="capture-limitation">
             <Info size={17} />
             <div>
-              <strong>Local transcription fallback is proposed</strong>
+              <strong>Local transcription fallback coming next</strong>
               <p>
-                Whisper-Tiny through WebGPU/WASM is not running in this prototype. Device
-                performance, noise, and browser support may affect a future implementation.
+                Whisper-Tiny through WebGPU/WASM is scheduled for Phase 4. Device
+                performance, noise, and browser support may affect transcription speed.
               </p>
             </div>
           </div>
@@ -2969,6 +3273,25 @@ function PrivacyPage({
   const active = lectures.filter((item) => !item.deleted);
   const slideTotal = active.reduce((sum, lecture) => sum + lecture.slideCount, 0);
   const [selected, setSelected] = useState<string[]>([]);
+  const storageStats = useMemo(() => {
+    const bytes = new Blob([
+      JSON.stringify({ lectures, bookmarks, folders, appearance }),
+    ]).size;
+    if (bytes >= 1024 * 1024) {
+      const mb = bytes / (1024 * 1024);
+      return {
+        value: mb.toFixed(2),
+        unit: "MB in IndexedDB",
+        percent: Math.min(100, Math.max(4, Math.round((mb / 500) * 100))),
+      };
+    }
+    const kb = Math.max(1, Math.round(bytes / 1024));
+    return {
+      value: String(kb),
+      unit: "KB in IndexedDB",
+      percent: Math.min(100, Math.max(3, Math.round((bytes / (5 * 1024 * 1024)) * 100))),
+    };
+  }, [lectures, bookmarks, folders, appearance]);
   const download = (name: string, type: string, content: string) => {
     const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement("a");
@@ -3039,19 +3362,19 @@ function PrivacyPage({
         <section className="card storage-overview">
           <div className="card-head">
             <div>
-              <span className="section-kicker">Illustrative estimate</span>
+              <span className="section-kicker">IndexedDB (jotdown-db)</span>
               <h2>Storage Overview</h2>
             </div>
             <HardDrive size={22} />
           </div>
           <div className="storage-number">
-            <strong>184.6</strong>
-            <span>MB estimated</span>
+            <strong>{storageStats.value}</strong>
+            <span>{storageStats.unit}</span>
           </div>
           <div className="storage-bar">
-            <i style={{ width: "23%" }} />
+            <i style={{ width: `${storageStats.percent}%` }} />
           </div>
-          <p>Prototype capacity estimate only — not a real browser quota.</p>
+          <p>Stored locally in your browser’s IndexedDB database for offline access.</p>
           <div className="storage-stats">
             <span>
               <b>{active.length}</b>Lectures
@@ -3123,17 +3446,14 @@ function PrivacyPage({
             <small>Browser print view</small>
           </button>
           <button
-            onClick={() =>
-              download(
-                "jotdown-backup.json",
-                "application/json",
-                JSON.stringify(
-                  { lectures, bookmarks, folders, appearance, onboardingComplete: true },
-                  null,
-                  2,
-                ),
-              )
-            }
+            onClick={() => {
+              exportBackupJson()
+                .then((json) => {
+                  download("jotdown-backup.json", "application/json", json);
+                  toast({ message: "JSON backup exported from IndexedDB." });
+                })
+                .catch(() => toast({ message: "Could not export backup." }));
+            }}
           >
             <span>
               <FileJson />
@@ -3155,6 +3475,7 @@ function PrivacyPage({
             hidden
             onChange={(event) => {
               const file = event.target.files?.[0];
+              event.target.value = "";
               if (!file) return;
               file.text().then((text) => {
                 try {
