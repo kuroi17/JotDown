@@ -24,9 +24,13 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    worker: {
+      format: 'es',
+    },
     plugins: [
-react(),
+      react(),
       tailwindcss(),
+      copyOnnxRuntimeAssets(),
       figmaSiteConfiguration(siteConfiguration),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
@@ -453,6 +457,39 @@ function figmaLinkedPackageSourcemaps(): Plugin {
       })
       delete map.sourceRoot
       return { code: code.replace(sourceMappingUrl, ''), map }
+    },
+  }
+}
+
+function copyOnnxRuntimeAssets(): Plugin {
+  const ortSrcDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist')
+  const ortFiles = ['ort-wasm-simd-threaded.asyncify.mjs']
+
+  return {
+    name: 'jotdown-copy-ort-wasm',
+    configureServer(server) {
+      server.middlewares.use('/ort', (req, res, next) => {
+        const cleanName = path.basename((req.url || '').split('?')[0])
+        if (!ortFiles.includes(cleanName)) return next()
+        const filePath = path.join(ortSrcDir, cleanName)
+        if (!fs.existsSync(filePath)) return next()
+        res.setHeader(
+          'Content-Type',
+          cleanName.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8',
+        )
+        fs.createReadStream(filePath).pipe(res)
+      })
+    },
+    closeBundle() {
+      const outDir = path.resolve(__dirname, 'dist/ort')
+      if (!fs.existsSync(ortSrcDir)) return
+      fs.mkdirSync(outDir, { recursive: true })
+      for (const file of ortFiles) {
+        const src = path.join(ortSrcDir, file)
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(outDir, file))
+        }
+      }
     },
   }
 }
