@@ -1,69 +1,144 @@
 import {
-  AlertCircle,
-  Archive,
-  ArrowLeft,
-  ArrowRight,
-  Bell,
-  Bold,
-  BookOpen,
-  Bookmark,
-  BookmarkCheck,
-  CalendarDays,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleHelp,
-  Clock3,
-  CloudOff,
-  Copy,
-  Database,
-  Download,
-  Edit3,
-  ExternalLink,
-  Eye,
-  FileDown,
-  FileJson,
-  FileText,
-  Folder,
-  FolderOpen,
-  GraduationCap,
-  HardDrive,
-  Highlighter,
-  Home,
-  Info,
-  Italic,
-  Laptop,
-  LayoutDashboard,
-  List,
-  LockKeyhole,
-  Menu,
-  MessageSquareText,
-  MonitorPlay,
-  MoreHorizontal,
-  MoveRight,
-  Palette,
-  Pause,
-  Play,
-  Plus,
-  Printer,
-  RotateCcw,
-  Search,
-  Settings2,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Trash2,
-  Type,
-  Underline,
-  Upload,
-  UserRound,
-  WandSparkles,
-  X,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+  ArchiveIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BackpackIcon,
+  BellIcon,
+  BlendingModeIcon,
+  BookmarkFilledIcon,
+  BookmarkIcon,
+  CalendarIcon,
+  ChatBubbleIcon,
+  CheckCircledIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  CodeIcon,
+  CopyIcon,
+  Cross2Icon,
+  DashboardIcon,
+  DesktopIcon,
+  DotsHorizontalIcon,
+  DownloadIcon,
+  ExclamationTriangleIcon,
+  ExternalLinkIcon,
+  EyeOpenIcon,
+  FileTextIcon,
+  FontBoldIcon,
+  FontItalicIcon,
+  GearIcon,
+  HamburgerMenuIcon,
+  HomeIcon,
+  InfoCircledIcon,
+  LayersIcon,
+  Link2Icon,
+  ListBulletIcon,
+  LockClosedIcon,
+  MagicWandIcon,
+  MagnifyingGlassIcon,
+  MixerHorizontalIcon,
+  PauseIcon,
+  Pencil1Icon,
+  Pencil2Icon,
+  PersonIcon,
+  PlayIcon,
+  PlusIcon,
+  QuestionMarkCircledIcon,
+  ReaderIcon,
+  ResetIcon,
+  SquareIcon,
+  TrashIcon,
+  UploadIcon,
+} from "@radix-ui/react-icons";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+
+type IconProps = { className?: string; size?: number; fill?: string; color?: string; "aria-hidden"?: boolean | "true" | "false" };
+
+function rIcon(Component: ComponentType<{ className?: string; width?: number; height?: number }>) {
+  return function WrappedIcon({ className, size = 15, ...props }: IconProps) {
+    return <Component width={size} height={size} className={className} {...props} />;
+  };
+}
+
+function FolderIconSvg({ className, size = 15 }: { className?: string; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 15 15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 2h5.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-8Z" />
+    </svg>
+  );
+}
+
+const Search = rIcon(MagnifyingGlassIcon);
+const Bookmark = rIcon(BookmarkIcon);
+const BookmarkCheck = rIcon(BookmarkFilledIcon);
+const Clock3 = rIcon(ClockIcon);
+const DotsHorizontal = rIcon(DotsHorizontalIcon);
+const MoreHorizontal = rIcon(DotsHorizontalIcon);
+const X = rIcon(Cross2Icon);
+const ChevronDown = rIcon(ChevronDownIcon);
+const ChevronLeft = rIcon(ChevronLeftIcon);
+const ChevronRight = rIcon(ChevronRightIcon);
+const CircleHelp = rIcon(QuestionMarkCircledIcon);
+const FileText = rIcon(FileTextIcon);
+const FileDown = rIcon(DownloadIcon);
+const FileJson = rIcon(CodeIcon);
+const Download = rIcon(DownloadIcon);
+const Upload = rIcon(UploadIcon);
+const Trash2 = rIcon(TrashIcon);
+const Edit3 = rIcon(Pencil1Icon);
+const ExternalLink = rIcon(ExternalLinkIcon);
+const Eye = rIcon(EyeOpenIcon);
+const Check = rIcon(CheckIcon);
+const CheckCircle2 = rIcon(CheckCircledIcon);
+const Play = rIcon(PlayIcon);
+const Pause = rIcon(PauseIcon);
+const Settings2 = rIcon(GearIcon);
+const SlidersHorizontal = rIcon(MixerHorizontalIcon);
+const Sparkles = rIcon(MagicWandIcon);
+const WandSparkles = rIcon(MagicWandIcon);
+const Info = rIcon(InfoCircledIcon);
+const AlertCircle = rIcon(ExclamationTriangleIcon);
+const ArrowLeft = rIcon(ArrowLeftIcon);
+const ArrowRight = rIcon(ArrowRightIcon);
+const MoveRight = rIcon(ArrowRightIcon);
+const Archive = rIcon(ArchiveIcon);
+const HardDrive = rIcon(ArchiveIcon);
+const Database = rIcon(LayersIcon);
+const LayoutDashboard = rIcon(DashboardIcon);
+const MonitorPlay = rIcon(DesktopIcon);
+const Laptop = rIcon(DesktopIcon);
+const GraduationCap = rIcon(BackpackIcon);
+const BookOpen = rIcon(ReaderIcon);
+const MessageSquareText = rIcon(ChatBubbleIcon);
+const CalendarDays = rIcon(CalendarIcon);
+const Plus = rIcon(PlusIcon);
+const RotateCcw = rIcon(ResetIcon);
+const ShieldCheck = rIcon(CheckCircledIcon);
+const LockKeyhole = rIcon(LockClosedIcon);
+const Menu = rIcon(HamburgerMenuIcon);
+const Bell = rIcon(BellIcon);
+const Palette = rIcon(BlendingModeIcon);
+const UserRound = rIcon(PersonIcon);
+const Square = rIcon(SquareIcon);
+const Copy = rIcon(CopyIcon);
+const Printer = rIcon(DownloadIcon);
+const CloudOff = rIcon(Cross2Icon);
+const Highlighter = rIcon(Pencil2Icon);
+const Folder = rIcon(FolderIconSvg);
+const FolderOpen = rIcon(FolderIconSvg);
 import {
   defaultAppearance,
   seedBookmarks,
@@ -105,7 +180,7 @@ type StoredState = {
   aiModel?: LocalAiModelId;
 };
 
-const navGroups: { label: string; items: { id: Page; label: string; icon: typeof BookOpen }[] }[] =
+const navGroups: { label: string; items: { id: Page; label: string; icon: ComponentType<IconProps> }[] }[] =
   [
     {
       label: "Workspace",
@@ -133,7 +208,7 @@ function Button({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger" | "navy";
-  icon?: typeof BookOpen;
+  icon?: ComponentType<IconProps>;
 }) {
   return (
     <button className={cx("btn", `btn-${variant}`, className)} {...props}>
@@ -170,7 +245,7 @@ function EmptyState({
   text,
   action,
 }: {
-  icon?: typeof Search;
+  icon?: ComponentType<IconProps>;
   title: string;
   text: string;
   action?: ReactNode;
@@ -214,6 +289,515 @@ function Modal({
   );
 }
 
+function ConfirmModal({
+  title,
+  description,
+  confirmLabel = "Delete",
+  confirmTone = "danger",
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  description: ReactNode;
+  confirmLabel?: string;
+  confirmTone?: "danger" | "primary";
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal onClose={onClose} width="400px">
+      <div className="p-6">
+        <h3 className="text-base font-semibold text-slate-900">{title}</h3>
+        <div className="mt-2 text-xs text-slate-600 leading-relaxed">{description}</div>
+        <div className="mt-6 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className={cx(
+              "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white transition-all cursor-pointer shadow-xs",
+              confirmTone === "danger" ? "bg-red-600 hover:bg-red-700" : "bg-slate-900 hover:bg-slate-800"
+            )}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function RenameModal({
+  initialValue,
+  title = "Rename",
+  onSave,
+  onClose,
+}: {
+  initialValue: string;
+  title?: string;
+  onSave: (val: string) => void;
+  onClose: () => void;
+}) {
+  const [val, setVal] = useState(initialValue);
+  return (
+    <Modal onClose={onClose} width="420px">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (val.trim()) {
+            onSave(val.trim());
+          }
+          onClose();
+        }}
+        className="p-6"
+      >
+        <h3 className="text-base font-semibold text-slate-900">{title}</h3>
+        <p className="mt-1 text-xs text-slate-500">Enter a new name.</p>
+        <input
+          type="text"
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          className="mt-3.5 w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+          autoFocus
+        />
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!val.trim() || val.trim() === initialValue}
+            className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shadow-xs"
+          >
+            Save
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function CustomSelect({
+  value,
+  onChange,
+  options,
+  className,
+}: {
+  value: string;
+  onChange: (val: string) => void;
+  options: { label: string; value: string }[];
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    if (open) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [open]);
+
+  const selectedOption = options.find((o) => o.value === value) || options[0];
+
+  return (
+    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer shadow-2xs"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+      >
+        <span className="truncate">{selectedOption?.label || "Select..."}</span>
+        <ChevronDown size={13} className="text-slate-400 shrink-0" />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-full mt-1 min-w-[140px] max-h-60 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50">
+          {options.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => {
+                onChange(opt.value);
+                setOpen(false);
+              }}
+              className={cx(
+                "w-full text-left px-3 py-1.5 flex items-center justify-between text-xs transition-colors cursor-pointer",
+                opt.value === value
+                  ? "bg-slate-50 font-semibold text-slate-900"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              )}
+            >
+              <span>{opt.label}</span>
+              {opt.value === value && <Check size={12} className="text-indigo-600 shrink-0" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RowActionsDropdown({
+  onReview,
+  onRename,
+  onMove,
+  onExport,
+  onDelete,
+}: {
+  onReview: () => void;
+  onRename: () => void;
+  onMove?: () => void;
+  onExport?: () => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    if (open) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [open]);
+
+  return (
+    <div className="relative inline-block text-left" ref={containerRef}>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+        aria-label="Actions"
+        aria-expanded={open}
+      >
+        <MoreHorizontal size={16} />
+      </button>
+
+      {open && (
+        <div
+          className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onReview();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <ExternalLink size={14} className="text-slate-400" />
+            <span>Review</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onRename();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Edit3 size={14} className="text-slate-400" />
+            <span>Rename</span>
+          </button>
+          {onMove && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onMove();
+              }}
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Folder size={14} className="text-slate-400" />
+              <span>Move to Folder</span>
+            </button>
+          )}
+          {onExport && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onExport();
+              }}
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Download size={14} className="text-slate-400" />
+              <span>Export</span>
+            </button>
+          )}
+          <div className="my-1 border-t border-slate-100" />
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onDelete();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 cursor-pointer"
+          >
+            <Trash2 size={14} className="text-red-500" />
+            <span>Delete</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FolderActionsDropdown({
+  onOpen,
+  onEdit,
+  onReorder,
+  onDelete,
+}: {
+  onOpen: () => void;
+  onEdit: () => void;
+  onReorder: () => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    if (open) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [open]);
+
+  return (
+    <div className="relative inline-block text-left" ref={containerRef}>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+        aria-label="Folder actions"
+        aria-expanded={open}
+      >
+        <MoreHorizontal size={16} />
+      </button>
+
+      {open && (
+        <div
+          className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onOpen();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <FolderOpen size={14} className="text-slate-400" />
+            <span>Open Folder</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onEdit();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Edit3 size={14} className="text-slate-400" />
+            <span>Rename / Edit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onReorder();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <MoveRight size={14} className="text-slate-400" />
+            <span>Move / Reorder</span>
+          </button>
+          <div className="my-1 border-t border-slate-100" />
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onDelete();
+            }}
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 cursor-pointer"
+          >
+            <Trash2 size={14} className="text-red-500" />
+            <span>Delete</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LinkModal({
+  onSave,
+  onClose,
+}: {
+  onSave: (url: string) => void;
+  onClose: () => void;
+}) {
+  const [url, setUrl] = useState("https://");
+  return (
+    <Modal onClose={onClose} width="380px">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (url.trim()) onSave(url.trim());
+          onClose();
+        }}
+        className="p-5"
+      >
+        <h3 className="text-sm font-semibold text-slate-900">Insert Link</h3>
+        <p className="mt-1 text-xs text-slate-500">Paste or type destination address.</p>
+        <input
+          type="url"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://..."
+          className="mt-3.5 w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+          autoFocus
+        />
+        <div className="mt-4 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!url.trim()}
+            className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-xs"
+          >
+            Add Link
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function PersonalNotesToolbar() {
+  const [linkOpen, setLinkOpen] = useState(false);
+  const savedSelectionRef = useRef<Range | null>(null);
+
+  const applyFormat = (command: string, arg?: string) => {
+    document.execCommand(command, false, arg);
+  };
+
+  const handleLinkClick = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
+    }
+    setLinkOpen(true);
+  };
+
+  const handleLinkSave = (url: string) => {
+    if (savedSelectionRef.current) {
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(savedSelectionRef.current);
+    }
+    applyFormat("createLink", url);
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-1 pb-2 mb-2 border-b border-slate-100">
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            applyFormat("bold");
+          }}
+          className="w-7 h-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          title="Bold (Ctrl+B)"
+        >
+          <FontBoldIcon className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            applyFormat("italic");
+          }}
+          className="w-7 h-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          title="Italic (Ctrl+I)"
+        >
+          <FontItalicIcon className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            applyFormat("insertUnorderedList");
+          }}
+          className="w-7 h-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          title="Bullet List"
+        >
+          <ListBulletIcon className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={handleLinkClick}
+          className="w-7 h-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          title="Insert Link"
+        >
+          <Link2Icon className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      {linkOpen && (
+        <LinkModal
+          onSave={handleLinkSave}
+          onClose={() => setLinkOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
 function SlideArtwork({ slide, compact = false }: { slide: Slide; compact?: boolean }) {
   if (slide.imageDataUrl) {
     return (
@@ -225,15 +809,13 @@ function SlideArtwork({ slide, compact = false }: { slide: Slide; compact?: bool
   return (
     <div className={cx("slide-art", `slide-${slide.theme}`, compact && "slide-art-compact")}>
       <div className="slide-topline">
-        <span>{slide.kicker}</span>
-        <span>{String(slide.number).padStart(2, "0")}</span>
+        <span>Slide {slide.number}</span>
+        <span>{slide.time}</span>
       </div>
       <div className="slide-art-body">
         <div>
-          <p className="slide-eyebrow">IT 314 / WEB SYSTEMS</p>
-          <h3>{slide.title}</h3>
-          {!compact && <p className="slide-kicker">{slide.kicker}</p>}
-          {!compact && (
+          <h3>{slide.title || `Slide ${slide.number}`}</h3>
+          {!compact && slide.points.length > 0 && (
             <ul>
               {slide.points.slice(0, 3).map((point) => (
                 <li key={point}>{point}</li>
@@ -241,17 +823,10 @@ function SlideArtwork({ slide, compact = false }: { slide: Slide; compact?: bool
             </ul>
           )}
         </div>
-        <div className="slide-diagram" aria-hidden="true">
-          <span />
-          <i>
-            <MoveRight size={compact ? 14 : 22} />
-          </i>
-          <span />
-        </div>
       </div>
       {!compact && (
         <div className="slide-footer">
-          <span>JotDown lecture snapshot</span>
+          <span>Lecture snapshot</span>
           <span>{slide.time}</span>
         </div>
       )}
@@ -780,6 +1355,7 @@ function ReviewPage({
   );
   const polishAbortRef = useRef(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
   const slide = lecture.slides[index] || lecture.slides[0];
 
   useEffect(() => {
@@ -843,17 +1419,21 @@ function ReviewPage({
         }
         const hasPolished = !isPlaceholderPolished(item.polished);
         if (hasPolished) {
-          sections.push(htmlToMarkdown(item.polished));
-        } else if (item.transcript.length > 0) {
+          sections.push(`### Summary & Key Points\n\n${htmlToMarkdown(item.polished)}`);
+        }
+        if (item.transcript && item.transcript.length > 0) {
           const rawLines = item.transcript
             .map((seg) => `- **${seg.speaker}** (${seg.time}): ${seg.text}`)
             .join("\n");
           sections.push(`### Raw Transcript\n\n${rawLines}`);
-        } else {
-          sections.push("_No notes or captions recorded for this slide._");
         }
         const personalText = item.personal ? htmlToMarkdown(item.personal) : "";
-        if (personalText) sections.push(`**My Notes**\n\n${personalText}`);
+        if (personalText) {
+          sections.push(`### My Notes\n\n${personalText}`);
+        }
+        if (!hasPolished && (!item.transcript || item.transcript.length === 0) && !personalText) {
+          sections.push("_No notes or captions recorded for this slide._");
+        }
         return sections.join("\n\n");
       })
       .join("\n\n---\n\n");
@@ -886,20 +1466,25 @@ function ReviewPage({
           ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="Slide ${item.number}: ${escapeHtml(item.title)}" />`
           : "";
         const hasPolished = !isPlaceholderPolished(item.polished);
-        let bodyHtml = "";
-        if (hasPolished) {
-          bodyHtml = `<div class="notes">${item.polished}</div>`;
-        } else if (item.transcript.length > 0) {
-          const rows = item.transcript
-            .map(
-              (seg) =>
-                `<p class="raw-line"><strong>${escapeHtml(seg.speaker)}</strong> <span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
-            )
-            .join("");
-          bodyHtml = `<div class="notes raw-block"><h3>Raw Transcript</h3>${rows}</div>`;
-        } else {
-          bodyHtml = `<p class="empty-note">No notes or captions recorded for this slide.</p>`;
-        }
+        const polishedHtml = hasPolished
+          ? `<div class="notes"><h3>Summary & Key Points</h3>${item.polished}</div>`
+          : "";
+        const transcriptHtml =
+          item.transcript && item.transcript.length > 0
+            ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
+                .map(
+                  (seg) =>
+                    `<p class="raw-line"><strong>${escapeHtml(seg.speaker)}</strong> <span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
+                )
+                .join("")}</div>`
+            : "";
+        const personalHtml = item.personal
+          ? `<div class="personal"><h3>My Notes</h3><div>${item.personal}</div></div>`
+          : "";
+        const emptyHtml =
+          !hasPolished && (!item.transcript || item.transcript.length === 0) && !item.personal
+            ? `<p class="empty-note">No notes or captions recorded for this slide.</p>`
+            : "";
 
         return `
           <section class="slide">
@@ -908,12 +1493,10 @@ function ReviewPage({
               <span>${escapeHtml(item.time)}</span>
             </div>
             ${shotHtml}
-            ${bodyHtml}
-            ${
-              item.personal
-                ? `<div class="personal"><strong>My Notes</strong><div>${item.personal}</div></div>`
-                : ""
-            }
+            ${polishedHtml}
+            ${transcriptHtml}
+            ${personalHtml}
+            ${emptyHtml}
           </section>
         `;
       })
@@ -1211,7 +1794,7 @@ function ReviewPage({
       <section className="page-heading lecture-heading">
         <div>
           <h1>{lecture.title}</h1>
-          <p>{formatDate(lecture.date)}</p>
+          <p className="lecture-meta-line">{formatDate(lecture.date)}</p>
         </div>
         <div className="lecture-badges">
           {liveStatus && (
@@ -1220,17 +1803,6 @@ function ReviewPage({
               {liveStatus === "paused" ? "Capture paused" : "Capturing live"}
             </span>
           )}
-          <Badge>
-            <Clock3 size={13} /> {lecture.duration}
-          </Badge>
-          <Badge>
-            <LayoutDashboard size={13} /> {lecture.slides.length}{" "}
-            {lecture.slides.length === 1 ? "slide" : "slides"}
-          </Badge>
-          <Badge tone="violet">
-            <Bookmark size={13} />{" "}
-            {bookmarks.filter((item) => item.lectureId === lecture.id).length} bookmarks
-          </Badge>
           {lecture.announcement && (
             <Badge tone="yellow">
               <Bell size={13} /> {lecture.announcement}
@@ -1266,10 +1838,7 @@ function ReviewPage({
         <section className="card slide-viewer">
           <div className="card-head">
             <div>
-              <span className="section-kicker">
-                Slide {slide.number} of {lecture.slides.length}
-              </span>
-              <h2>{slide.title}</h2>
+              <h2>{slide.title || `Slide ${slide.number}`}</h2>
             </div>
             <Badge tone="neutral">
               <Clock3 size={13} /> {slide.time}
@@ -1349,7 +1918,7 @@ function ReviewPage({
               <Edit3 size={15} /> My Notes
             </button>
           </div>
-          {tab !== "raw" && <EditorToolbar />}
+          {tab === "personal" && <PersonalNotesToolbar />}
           <div
             className={cx(
               "note-surface",
@@ -1367,15 +1936,20 @@ function ReviewPage({
                       : "No raw captions were captured for this slide."}
                   </p>
                 ) : (
-                  slide.transcript.map((segment) => (
-                    <article className="transcript-segment active-segment" key={segment.id}>
-                      {liveAppearance.timestamps && <time>{segment.time}</time>}
-                      <div>
-                        <strong>{segment.speaker}</strong>
-                        <p>{segment.text}</p>
-                      </div>
-                    </article>
-                  ))
+                  slide.transcript.map((segment) => {
+                    const speakerClean = segment.speaker
+                      ? segment.speaker.replace(/\bperson_add\b/gi, "").replace(/content_copy.*/gi, "").trim() || "You"
+                      : "You";
+                    return (
+                      <article className="transcript-segment" key={segment.id}>
+                        {liveAppearance.timestamps && <time>{segment.time}</time>}
+                        <div>
+                          <strong>{speakerClean}</strong>
+                          <p>{segment.text}</p>
+                        </div>
+                      </article>
+                    );
+                  })
                 )}
               </div>
             ) : (
@@ -1449,10 +2023,7 @@ function ReviewPage({
               <Button
                 variant="ghost"
                 icon={Trash2}
-                onClick={() => {
-                  if (window.confirm("Clear your personal note for this slide?"))
-                    onUpdateSlide({ ...slide, personal: "" });
-                }}
+                onClick={() => setClearPersonalConfirm(true)}
               >
                 Clear
               </Button>
@@ -1460,6 +2031,18 @@ function ReviewPage({
           )}
         </section>
       </div>
+      {clearPersonalConfirm && (
+        <ConfirmModal
+          title="Clear Personal Note"
+          description="Are you sure you want to clear your personal note for this slide?"
+          confirmLabel="Clear Note"
+          onConfirm={() => {
+            onUpdateSlide({ ...slide, personal: "" });
+            toast({ message: "Personal note cleared." });
+          }}
+          onClose={() => setClearPersonalConfirm(false)}
+        />
+      )}
       {appearanceOpen && (
         <AppearanceDrawer
           applied={appearance}
@@ -1577,9 +2160,8 @@ function AppearanceDrawer({
       >
         <div className="appearance-drawer-head">
           <div>
-            <span className="section-kicker">Reading preferences</span>
             <h2>Appearance</h2>
-            <p>Your open notes are the live preview.</p>
+            <p>Reading preferences and typography settings</p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close appearance">
             <X size={18} />
@@ -1751,70 +2333,6 @@ function LinkIcon() {
   );
 }
 
-function EditorToolbar() {
-  const command = (value: string, extra?: string) => document.execCommand(value, false, extra);
-  return (
-    <div className="editor-toolbar" aria-label="Formatting controls">
-      <button
-        aria-label="Bold"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("bold");
-        }}
-      >
-        <Bold size={15} />
-      </button>
-      <button
-        aria-label="Italic"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("italic");
-        }}
-      >
-        <Italic size={15} />
-      </button>
-      <button
-        aria-label="Underline"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("underline");
-        }}
-      >
-        <Underline size={15} />
-      </button>
-      <span />
-      <button
-        aria-label="Violet text"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("foreColor", "#6247F5");
-        }}
-      >
-        <Type size={15} />
-        <i className="violet-line" />
-      </button>
-      <button
-        aria-label="Yellow highlight"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("hiliteColor", "#FFE58A");
-        }}
-      >
-        <Highlighter size={15} />
-      </button>
-      <button
-        aria-label="Bulleted list"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          command("insertUnorderedList");
-        }}
-      >
-        <List size={15} />
-      </button>
-    </div>
-  );
-}
-
 const folderColors = [
   { name: "JotDown Violet", value: "#6247F5" },
   { name: "Midnight Navy", value: "#22265A" },
@@ -1868,6 +2386,9 @@ function LibraryPage({
   const [editor, setEditor] = useState<"create" | "edit" | null>(null);
   const [editingFolder, setEditingFolder] = useState<LibraryFolder | null>(null);
   const [moveLecture, setMoveLecture] = useState<Lecture | null>(null);
+  const [deleteLectureTarget, setDeleteLectureTarget] = useState<Lecture | null>(null);
+  const [renameLectureTarget, setRenameLectureTarget] = useState<Lecture | null>(null);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<LibraryFolder | null>(null);
   const active = lectures.filter((lecture) => !lecture.deleted);
   const orderedFolders = [...folders].sort((a, b) => a.order - b.order);
   const currentFolder = folders.find((folder) => folder.id === openFolderId);
@@ -1966,12 +2487,8 @@ function LibraryPage({
     });
   };
 
-  const deleteFolder = (folder: LibraryFolder) => {
+  const confirmDeleteFolder = (folder: LibraryFolder) => {
     const contents = folderLectures(folder.id);
-    const warning = contents.length
-      ? `“${folder.name}” contains ${contents.length} saved lecture${contents.length === 1 ? "" : "s"}. Delete the folder and safely return its contents to Recordings?`
-      : `Delete empty folder “${folder.name}”?`;
-    if (!window.confirm(warning)) return;
     const previousLectures = lectures;
     onFoldersChange(folders.filter((item) => item.id !== folder.id));
     if (contents.length) {
@@ -1994,17 +2511,14 @@ function LibraryPage({
     });
   };
 
-  const renameLecture = (lecture: Lecture) => {
-    const title = window.prompt("Rename lecture", lecture.title);
-    if (!title?.trim()) return;
+  const saveRenameLecture = (lecture: Lecture, newTitle: string) => {
     onChange(
-      lectures.map((item) => (item.id === lecture.id ? { ...item, title: title.trim() } : item)),
+      lectures.map((item) => (item.id === lecture.id ? { ...item, title: newTitle.trim() } : item)),
     );
     toast({ message: "Lecture renamed." });
   };
 
-  const deleteLecture = (lecture: Lecture) => {
-    if (!window.confirm(`Delete “${lecture.title}”? You can undo this action.`)) return;
+  const confirmDeleteLecture = (lecture: Lecture) => {
     onChange(lectures.map((item) => (item.id === lecture.id ? { ...item, deleted: true } : item)));
     toast({
       message: "Lecture deleted.",
@@ -2017,11 +2531,30 @@ function LibraryPage({
   };
 
   const exportLecture = (lecture: Lecture) => {
-    const body = lecture.slides
-      .map((slide) => `## ${slide.title}\n\n${stripHtml(slide.polished).trim()}`)
-      .join("\n\n");
+    const mdBody = lecture.slides
+      .map((item) => {
+        const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`];
+        const plainPolished = stripHtml(item.polished).trim();
+        const isPlaceholder = /Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plainPolished);
+        if (plainPolished && !isPlaceholder) {
+          sections.push(`### Summary & Key Points\n\n${plainPolished}`);
+        }
+        if (item.transcript && item.transcript.length > 0) {
+          const rawLines = item.transcript
+            .map((seg) => `- **${seg.speaker}** (${seg.time}): ${seg.text}`)
+            .join("\n");
+          sections.push(`### Raw Transcript\n\n${rawLines}`);
+        }
+        const personalText = item.personal ? stripHtml(item.personal).trim() : "";
+        if (personalText) {
+          sections.push(`### My Notes\n\n${personalText}`);
+        }
+        return sections.join("\n\n");
+      })
+      .join("\n\n---\n\n");
+    const content = `# ${lecture.title}\n${formatDate(lecture.date)}\n\n${mdBody}\n`;
     const url = URL.createObjectURL(
-      new Blob([`# ${lecture.title}\n\n${body}`], { type: "text/markdown" }),
+      new Blob([content], { type: "text/markdown;charset=utf-8" }),
     );
     const link = document.createElement("a");
     link.href = url;
@@ -2055,7 +2588,6 @@ function LibraryPage({
               <FolderGlyph name={currentFolder?.icon || "archive"} size={24} />
             </span>
             <div>
-              <div className="eyebrow">Lecture collection</div>
               <h1>{detailName}</h1>
               <p>{detailDescription}</p>
               <span className="folder-detail-count">
@@ -2106,28 +2638,13 @@ function LibraryPage({
                     )}
                   </span>
                 </button>
-                <details className="row-menu document-menu">
-                  <summary aria-label={`Actions for ${lecture.title}`}>
-                    <MoreHorizontal size={19} />
-                  </summary>
-                  <div>
-                    <button onClick={() => onOpenLecture(lecture.id)}>
-                      <ExternalLink size={15} /> Open / Review
-                    </button>
-                    <button onClick={() => renameLecture(lecture)}>
-                      <Edit3 size={15} /> Rename
-                    </button>
-                    <button onClick={() => setMoveLecture(lecture)}>
-                      <Folder size={15} /> Move to folder
-                    </button>
-                    <button onClick={() => exportLecture(lecture)}>
-                      <Download size={15} /> Export
-                    </button>
-                    <button className="danger-text" onClick={() => deleteLecture(lecture)}>
-                      <Trash2 size={15} /> Delete
-                    </button>
-                  </div>
-                </details>
+                <RowActionsDropdown
+                  onReview={() => onOpenLecture(lecture.id)}
+                  onRename={() => setRenameLectureTarget(lecture)}
+                  onMove={() => setMoveLecture(lecture)}
+                  onExport={() => exportLecture(lecture)}
+                  onDelete={() => setDeleteLectureTarget(lecture)}
+                />
               </article>
             ))}
           </div>
@@ -2173,6 +2690,38 @@ function LibraryPage({
             onChange={setEditingFolder}
             onClose={() => setEditor(null)}
             onSave={saveFolder}
+          />
+        )}
+        {deleteLectureTarget && (
+          <ConfirmModal
+            title="Delete Lecture"
+            description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
+            confirmLabel="Delete"
+            confirmTone="danger"
+            onClose={() => setDeleteLectureTarget(null)}
+            onConfirm={() => confirmDeleteLecture(deleteLectureTarget)}
+          />
+        )}
+        {renameLectureTarget && (
+          <RenameModal
+            title="Rename Lecture"
+            initialValue={renameLectureTarget.title}
+            onClose={() => setRenameLectureTarget(null)}
+            onSave={(newTitle) => saveRenameLecture(renameLectureTarget, newTitle)}
+          />
+        )}
+        {deleteFolderTarget && (
+          <ConfirmModal
+            title="Delete Folder"
+            description={
+              folderLectures(deleteFolderTarget.id).length
+                ? `“${deleteFolderTarget.name}” contains ${folderLectures(deleteFolderTarget.id).length} saved lecture(s). Delete the folder and safely return its contents to Recordings?`
+                : `Delete empty folder “${deleteFolderTarget.name}”?`
+            }
+            confirmLabel="Delete"
+            confirmTone="danger"
+            onClose={() => setDeleteFolderTarget(null)}
+            onConfirm={() => confirmDeleteFolder(deleteFolderTarget)}
           />
         )}
       </div>
@@ -2229,10 +2778,6 @@ function LibraryPage({
       />
       {libraryView === "recordings" ? (
         <section className="recordings-view" role="tabpanel">
-          <p className="recordings-count">
-            {unassignedRecordings.length} recording
-            {unassignedRecordings.length === 1 ? "" : "s"}
-          </p>
           {visibleRecordings.length ? (
             <div className="unorganized-list">
               {visibleRecordings.map((lecture) => (
@@ -2252,25 +2797,13 @@ function LibraryPage({
                       <Clock3 size={13} /> {lecture.duration}
                     </span>
                   </button>
-                  <details className="row-menu unorganized-menu">
-                    <summary aria-label={`Actions for ${lecture.title}`}>
-                      <MoreHorizontal size={19} />
-                    </summary>
-                    <div>
-                      <button onClick={() => onOpenLecture(lecture.id)}>
-                        <ExternalLink size={15} /> Review
-                      </button>
-                      <button onClick={() => renameLecture(lecture)}>
-                        <Edit3 size={15} /> Rename
-                      </button>
-                      <button onClick={() => setMoveLecture(lecture)}>
-                        <FolderOpen size={15} /> Move to Folder
-                      </button>
-                      <button className="danger-text" onClick={() => deleteLecture(lecture)}>
-                        <Trash2 size={15} /> Delete
-                      </button>
-                    </div>
-                  </details>
+                  <RowActionsDropdown
+                    onReview={() => onOpenLecture(lecture.id)}
+                    onRename={() => setRenameLectureTarget(lecture)}
+                    onMove={() => setMoveLecture(lecture)}
+                    onExport={() => exportLecture(lecture)}
+                    onDelete={() => setDeleteLectureTarget(lecture)}
+                  />
                 </article>
               ))}
             </div>
@@ -2304,9 +2837,6 @@ function LibraryPage({
                 {folders.length} personalized folders · {active.length} lectures saved locally
               </p>
             </div>
-            <span className="local-collection-note">
-              <HardDrive size={13} /> Stored on this device
-            </span>
           </div>
           <div className="folder-grid">
             {visibleFolders.map((folder) => (
@@ -2320,7 +2850,7 @@ function LibraryPage({
                 }}
                 onEdit={() => startEdit(folder)}
                 onReorder={() => reorderFolder(folder)}
-                onDelete={() => deleteFolder(folder)}
+                onDelete={() => setDeleteFolderTarget(folder)}
               />
             ))}
             <button className="new-folder-tile" onClick={startCreate}>
@@ -2369,6 +2899,38 @@ function LibraryPage({
           }}
         />
       )}
+      {deleteLectureTarget && (
+        <ConfirmModal
+          title="Delete Lecture"
+          description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
+          confirmLabel="Delete"
+          confirmTone="danger"
+          onClose={() => setDeleteLectureTarget(null)}
+          onConfirm={() => confirmDeleteLecture(deleteLectureTarget)}
+        />
+      )}
+      {renameLectureTarget && (
+        <RenameModal
+          title="Rename Lecture"
+          initialValue={renameLectureTarget.title}
+          onClose={() => setRenameLectureTarget(null)}
+          onSave={(newTitle) => saveRenameLecture(renameLectureTarget, newTitle)}
+        />
+      )}
+      {deleteFolderTarget && (
+        <ConfirmModal
+          title="Delete Folder"
+          description={
+            folderLectures(deleteFolderTarget.id).length
+              ? `“${deleteFolderTarget.name}” contains ${folderLectures(deleteFolderTarget.id).length} saved lecture(s). Delete the folder and safely return its contents to Recordings?`
+              : `Delete empty folder “${deleteFolderTarget.name}”?`
+          }
+          confirmLabel="Delete"
+          confirmTone="danger"
+          onClose={() => setDeleteFolderTarget(null)}
+          onConfirm={() => confirmDeleteFolder(deleteFolderTarget)}
+        />
+      )}
     </div>
   );
 }
@@ -2399,14 +2961,17 @@ function LibraryToolbar({
           </button>
         )}
       </label>
-      <label className="sort-control">
-        <SlidersHorizontal size={15} />
-        <select value={sort} onChange={(e) => onSort(e.target.value)} aria-label="Sort library">
-          <option value="name">Name</option>
-          <option value="updated">{lectureMode ? "Newest Lecture" : "Recently Updated"}</option>
-          {!lectureMode && <option value="count">Number of Lectures</option>}
-        </select>
-      </label>
+      <div className="flex items-center gap-1.5">
+        <CustomSelect
+          value={sort}
+          onChange={onSort}
+          options={[
+            { value: "updated", label: lectureMode ? "Newest Lecture" : "Recently Updated" },
+            { value: "name", label: "Name" },
+            ...(!lectureMode ? [{ value: "count", label: "Number of Lectures" }] : []),
+          ]}
+        />
+      </div>
     </div>
   );
 }
@@ -2473,28 +3038,12 @@ function FolderCard({
         </span>
       </button>
       {!preview && !system && (
-        <details className="row-menu folder-menu">
-          <summary aria-label={`Actions for ${folder.name}`}>
-            <MoreHorizontal size={19} />
-          </summary>
-          <div>
-            <button onClick={onOpen}>
-              <FolderOpen size={15} /> Open Folder
-            </button>
-            <button onClick={onEdit}>
-              <Edit3 size={15} /> Rename
-            </button>
-            <button onClick={onEdit}>
-              <Palette size={15} /> Customize Appearance
-            </button>
-            <button onClick={onReorder}>
-              <MoveRight size={15} /> Move Folder / Reorder
-            </button>
-            <button className="danger-text" onClick={onDelete}>
-              <Trash2 size={15} /> Delete Folder
-            </button>
-          </div>
-        </details>
+        <FolderActionsDropdown
+          onOpen={onOpen || (() => {})}
+          onEdit={onEdit || (() => {})}
+          onReorder={onReorder || (() => {})}
+          onDelete={onDelete || (() => {})}
+        />
       )}
     </article>
   );
@@ -2522,9 +3071,6 @@ function FolderEditorModal({
             {mode === "create" ? <Plus size={23} /> : <WandSparkles size={23} />}
           </span>
           <div>
-            <div className="eyebrow">
-              {mode === "create" ? "New collection" : "Personalize folder"}
-            </div>
             <h2>{mode === "create" ? "Create New Folder" : "Customize Appearance"}</h2>
             <p>
               {mode === "create"
@@ -2598,7 +3144,7 @@ function FolderEditorModal({
             </fieldset>
           </div>
           <div className="folder-live-preview">
-            <span className="section-kicker">Live folder preview</span>
+            <p className="preview-label">Live folder preview</p>
             <FolderCard
               folder={folder}
               lectures={[{ id: "p1" } as Lecture, { id: "p2" } as Lecture, { id: "p3" } as Lecture]}
@@ -2662,17 +3208,18 @@ function MoveLectureModal({
         <h2>Move to Folder</h2>
         <p>Move “{lecture.title}” without changing its transcript, slides, notes, or bookmarks.</p>
         {folders.length ? (
-          <label>
-            Destination
-            <select value={destination} onChange={(e) => setDestination(e.target.value)}>
-              {folders.map((folder) => (
-                <option value={folder.id} key={folder.id}>
-                  {folder.name}
-                </option>
-              ))}
-              {!isUnassigned && <option value="recordings">Recordings</option>}
-            </select>
-          </label>
+          <div className="mt-3 text-left">
+            <span className="text-xs font-medium text-slate-700 block mb-1.5">Destination</span>
+            <CustomSelect
+              value={destination}
+              onChange={(val) => setDestination(val)}
+              options={[
+                ...folders.map((folder) => ({ value: folder.id, label: folder.name })),
+                ...(!isUnassigned ? [{ value: "recordings", label: "Recordings" }] : []),
+              ]}
+              className="w-full"
+            />
+          </div>
         ) : (
           <div className="move-empty-note">
             <Folder size={17} />
@@ -2769,7 +3316,7 @@ function SearchPage({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Try “cache”, “user control”, or “authentication”…"
+            placeholder="Search transcripts, slides, or topics…"
           />
           {query && (
             <button onClick={() => setQuery("")} aria-label="Clear search">
@@ -2777,36 +3324,27 @@ function SearchPage({
             </button>
           )}
         </label>
-        <div className="search-mode">
-          <button className={mode === "keyword" ? "active" : ""} onClick={() => setMode("keyword")}>
-            <Search size={15} /> Keyword Search
-          </button>
-          <button className={mode === "smart" ? "active" : ""} onClick={() => setMode("smart")}>
-            <Sparkles size={15} /> Smart Search <Badge tone="violet">Simulated</Badge>
-          </button>
-        </div>
-        {mode === "smart" && (
-          <p className="simulation-note">
-            <Info size={15} /> Uses deterministic concept matching in this prototype; no local model
-            is running.
-          </p>
-        )}
       </div>
       <div className="filter-bar">
-        <select value={subject} onChange={(e) => setSubject(e.target.value)}>
-          <option value="all">All subjects</option>
-          {subjects.map((item) => (
-            <option value={item.id} key={item.id}>
-              {item.code}
-            </option>
-          ))}
-        </select>
-        <select value={instructor} onChange={(e) => setInstructor(e.target.value)}>
-          <option value="all">All instructors</option>
-          {Array.from(new Set(lectures.map((item) => item.instructor))).map((item) => (
-            <option key={item}>{item}</option>
-          ))}
-        </select>
+        <CustomSelect
+          value={subject}
+          onChange={setSubject}
+          options={[
+            { value: "all", label: "All subjects" },
+            ...subjects.map((item) => ({ value: item.id, label: item.code })),
+          ]}
+        />
+        <CustomSelect
+          value={instructor}
+          onChange={setInstructor}
+          options={[
+            { value: "all", label: "All instructors" },
+            ...Array.from(new Set(lectures.map((item) => item.instructor))).map((item) => ({
+              value: item,
+              label: item,
+            })),
+          ]}
+        />
         <label className="checkbox-filter">
           <input
             type="checkbox"
@@ -2815,20 +3353,14 @@ function SearchPage({
           />{" "}
           Bookmarked only
         </label>
-        <select value={sort} onChange={(e) => setSort(e.target.value)}>
-          <option value="relevance">Most relevant</option>
-          <option value="date">Newest lecture</option>
-        </select>
-        <button className="clear-link" onClick={clear}>
-          Clear filters
-        </button>
-      </div>
-      <div className="results-head">
-        <span>
-          <strong>{query ? results.length : "All"}</strong>{" "}
-          {query ? "matching passages" : "searchable passages"}
-        </span>
-        {query && <span>for “{query}”</span>}
+        <CustomSelect
+          value={sort}
+          onChange={setSort}
+          options={[
+            { value: "relevance", label: "Most relevant" },
+            { value: "date", label: "Newest lecture" },
+          ]}
+        />
       </div>
       {results.length ? (
         <div className="search-results">
@@ -2922,9 +3454,7 @@ function BookmarksPage({
           <h1>Bookmarks</h1>
           <p>{bookmarks.length} saved moments across your local library.</p>
         </div>
-        <Badge tone="violet">
-          <Bookmark size={13} /> {filtered.length} shown
-        </Badge>
+      
       </section>
       <div className="pill-filters">
         {["All", "Exam Tips", "Definitions", "Questions"].map((item) => (
@@ -3098,16 +3628,6 @@ function SettingsPage({
               <option value="local">Local Whisper fallback (Phase 4)</option>
             </select>
           </div>
-          <div className="capture-limitation">
-            <Info size={17} />
-            <div>
-              <strong>Local transcription fallback coming next</strong>
-              <p>
-                Whisper-Tiny through WebGPU/WASM is scheduled for Phase 4. Device
-                performance, noise, and browser support may affect transcription speed.
-              </p>
-            </div>
-          </div>
         </div>
       )}
     </div>
@@ -3249,7 +3769,6 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
       <section className="setup-section">
         <div className="section-title">
           <div>
-            <span className="section-kicker">Four simple steps</span>
             <h2>Ready before the lecture begins</h2>
             <p>The demo takes less than a minute and never connects to a real meeting.</p>
           </div>
@@ -3274,7 +3793,6 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
       </section>
       <section className="onboarding-bottom">
         <div className="faq-section">
-          <span className="section-kicker">Before you begin</span>
           <h2>Questions students ask</h2>
           {faqs.map(([question, answer], index) => (
             <div className="faq" key={question}>
@@ -3386,7 +3904,6 @@ function PrivacyPage({
     <div className={cx(embedded && "privacy-embedded")}>
       {!embedded && (
         <section className="page-heading">
-          <div className="eyebrow">Your data, your device</div>
           <h1>Privacy & Storage</h1>
           <p>Review what is stored locally, create backups, and control every lecture record.</p>
         </section>
@@ -3419,8 +3936,8 @@ function PrivacyPage({
         <section className="card storage-overview">
           <div className="card-head">
             <div>
-              <span className="section-kicker">IndexedDB (jotdown-db)</span>
               <h2>Storage Overview</h2>
+              <p className="card-subhead">IndexedDB (jotdown-db)</p>
             </div>
             <HardDrive size={22} />
           </div>
@@ -3448,7 +3965,6 @@ function PrivacyPage({
           <section className="card permission-card">
             <div className="card-head">
               <div>
-                <span className="section-kicker">Capture settings</span>
                 <h2>Permissions & Capture</h2>
               </div>
               <Settings2 size={22} />
@@ -3482,7 +3998,6 @@ function PrivacyPage({
       <section className="card data-controls">
         <div className="card-head">
           <div>
-            <span className="section-kicker">Portable by default</span>
             <h2>Export & Backup</h2>
           </div>
           <Download size={22} />
@@ -3552,7 +4067,6 @@ function PrivacyPage({
       <section className="card danger-zone">
         <div className="card-head">
           <div>
-            <span className="section-kicker">Data controls</span>
             <h2>Delete Local Data</h2>
             <p>Choose records carefully. Back up first if you need them on another device.</p>
           </div>
@@ -3607,16 +4121,6 @@ function PrivacyPage({
           </Button>
         </div>
       </section>
-      <div className="single-device-note">
-        <CloudOff size={22} />
-        <div>
-          <strong>Single-device storage</strong>
-          <p>
-            Browser data clearing may remove saved lectures. JotDown does not automatically sync, so
-            create backups regularly.
-          </p>
-        </div>
-      </div>
     </div>
   );
 }
@@ -3673,7 +4177,6 @@ function CustomizePage({
     <div>
       <section className="page-heading split-heading">
         <div>
-          <div className="eyebrow">Reading preferences</div>
           <h1>Customize Notes</h1>
           <p>
             Adjust only your note content. Navigation, controls, and slide images stay unchanged.
@@ -3718,7 +4221,6 @@ function CustomizePage({
         <section className="card controls-panel">
           <div className="card-head">
             <div>
-              <span className="section-kicker">Reading & appearance</span>
               <h2>Note Display</h2>
             </div>
             <SlidersHorizontal size={21} />
@@ -3841,7 +4343,6 @@ function CustomizePage({
         <section className="preview-sticky">
           <div className="preview-label">
             <div>
-              <span className="section-kicker">Updates immediately</span>
               <h2>Live Preview</h2>
             </div>
             <Badge tone="teal">

@@ -305,289 +305,228 @@ export default function Popup() {
     ? isPaused
       ? "bg-amber-500"
       : "bg-red-500 animate-pulse"
-    : "bg-emerald-500";
-  const statusLabel = isCapturing ? (isPaused ? "Paused" : "Capturing") : "Ready";
+    : isMeetTab
+      ? "bg-emerald-500"
+      : "bg-slate-400";
+  const statusLabel = isCapturing
+    ? isPaused
+      ? "Paused"
+      : "Recording"
+    : isMeetTab
+      ? "Meet connected"
+      : "Standby";
 
   return (
-    <div className="w-[360px] min-h-[460px] bg-[#f8fafc] text-[#0f172a] font-sans antialiased p-4 flex flex-col justify-between select-none">
-      {/* VIEW: READY STATE (S2 Wireframe) or ACTIVE CAPTURE */}
+    <div className="w-[360px] min-h-[400px] bg-white text-slate-900 font-sans antialiased p-4 flex flex-col justify-between select-none">
+      {/* VIEW: READY STATE or ACTIVE RECORDING */}
       {view !== "consent" && (
         <div className="flex-1 flex flex-col">
           {/* Header */}
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2.5">
               <img
                 src="/logo.png"
-                alt="JotDown logo"
-                className="w-8 h-8 rounded-lg object-cover shadow-sm"
+                alt="JotDown"
+                className="w-7 h-7 rounded-lg object-cover shadow-xs"
               />
               <div>
-                <h1 className="text-sm font-semibold tracking-tight leading-none text-slate-900">
+                <h1 className="text-sm font-semibold tracking-tight text-slate-900 leading-none">
                   JotDown
                 </h1>
-                <p className="text-[11px] text-slate-500 mt-0.5 leading-none">
-                  Local First Note Taker
+                <p className="text-[10px] text-slate-400 mt-0.5 font-medium leading-none">
+                  Lecture Companion
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 border border-slate-200">
-              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
-              <span className="text-slate-700">{statusLabel}</span>
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-50 border border-slate-200/80">
+              <span className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
+              <span className="text-slate-600 font-medium">{statusLabel}</span>
             </div>
           </div>
 
-          {/* Active Tab Card */}
-          <div className="mt-3.5 bg-white border border-slate-200 rounded-lg p-3 shadow-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                Active Tab
-              </span>
-              <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
-                LOCAL ONLY
-              </span>
-            </div>
-            <p className="text-xs font-semibold text-slate-800 mt-1 truncate">
-              {activeTabTitle}
-            </p>
-
-            <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-              <span className="text-slate-500 text-[11px]">Subject (suggested)</span>
-              {isEditingSubject ? (
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  onBlur={commitSubject}
-                  onKeyDown={(e) => e.key === "Enter" && commitSubject()}
-                  autoFocus
-                  className="text-xs font-semibold text-slate-800 border-b border-indigo-500 outline-none px-1 py-0.5 w-32"
-                />
-              ) : (
-                <div className="flex items-center gap-1.5">
-                  <span className="font-semibold text-slate-800">{subject}</span>
-                  <button
-                    onClick={() => setIsEditingSubject(true)}
-                    className="text-[11px] text-indigo-600 hover:text-indigo-800 cursor-pointer font-medium"
-                  >
-                    Edit
-                  </button>
+          {!isCapturing ? (
+            /* IDLE / READY STATE: FOCUSED WORKBENCH CONTROLS */
+            <div className="mt-4 flex-1 flex flex-col justify-between">
+              <div className="space-y-3">
+                {/* Active Tab Target */}
+                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
+                  <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
+                    Target Meeting
+                  </span>
+                  <p className="text-xs font-medium text-slate-800 mt-1 truncate">
+                    {activeTabTitle}
+                  </p>
                 </div>
-              )}
-            </div>
-          </div>
 
-          {/* Value Badges Row */}
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            <div className="bg-slate-100/90 border border-slate-200 rounded-md py-1.5 px-2 text-center">
-              <span className="text-[11px] font-medium text-slate-700 flex items-center justify-center gap-1">
-                <Check className="w-3 h-3 text-emerald-600" /> No bot
-              </span>
-            </div>
-            <div className="bg-slate-100/90 border border-slate-200 rounded-md py-1.5 px-2 text-center">
-              <span className="text-[11px] font-medium text-slate-700 flex items-center justify-center gap-1">
-                <Laptop className="w-3 h-3 text-indigo-600" /> On-device
-              </span>
-            </div>
-            <div className="bg-slate-100/90 border border-slate-200 rounded-md py-1.5 px-2 text-center">
-              <span className="text-[11px] font-medium text-slate-700 flex items-center justify-center gap-1">
-                <Check className="w-3 h-3 text-emerald-600" /> Free
-              </span>
-            </div>
-          </div>
+                {/* Subject / Course Name Input */}
+                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
+                  <label htmlFor="subject-input" className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
+                    Course / Subject
+                  </label>
+                  <input
+                    id="subject-input"
+                    type="text"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    onBlur={commitSubject}
+                    onKeyDown={(e) => e.key === "Enter" && commitSubject()}
+                    placeholder="e.g. CS 101, Web Systems..."
+                    className="mt-1 w-full text-xs font-semibold text-slate-900 bg-transparent border-b border-slate-300 focus:border-indigo-600 outline-none py-1 transition-colors"
+                  />
+                </div>
 
-          {/* Non-Meet Tab Warning */}
-          {!isCapturing && !isMeetTab && (
-            <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span className="leading-snug">{MEET_REQUIRED_WARNING}</span>
+                {/* Non-Meet Tab Warning */}
+                {!isMeetTab && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span className="leading-snug">{MEET_REQUIRED_WARNING}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Primary Action Button */}
+              <div className="mt-4 pt-2">
+                <button
+                  disabled={!isMeetTab}
+                  onClick={handleStartConsent}
+                  className={`w-full py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
+                    isMeetTab
+                      ? "bg-slate-900 hover:bg-slate-800 text-white cursor-pointer shadow-xs active:scale-[0.99]"
+                      : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
+                  }`}
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Start Lecture Capture
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* ACTIVE CAPTURE HUD: REAL-TIME METRICS & CONTROLS */
+            <div className="mt-4 flex-1 flex flex-col justify-between">
+              <div className="space-y-3">
+                {/* Live Session Status Card */}
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-500">Subject</span>
+                    <span className="text-xs font-semibold text-slate-900">{subject}</span>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-500">Status</span>
+                    <span className="text-xs font-semibold text-red-600 flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                      Capturing in background
+                    </span>
+                  </div>
+                </div>
+
+                {/* Real-Time Live Stats Grid */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-white border border-slate-200/80 rounded-lg p-3 shadow-2xs">
+                    <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
+                      Slides Captured
+                    </span>
+                    <p className="text-xl font-bold text-slate-900 mt-0.5">
+                      {slideCount}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200/80 rounded-lg p-3 shadow-2xs">
+                    <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
+                      Words Transcribed
+                    </span>
+                    <p className="text-xl font-bold text-slate-900 mt-0.5">
+                      {wordCount.toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Stop & Review Button */}
+              <div className="mt-4 pt-2">
+                <button
+                  disabled={isBusy}
+                  onClick={handleStopCapture}
+                  className="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-all active:scale-[0.99]"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  Stop & Review Lecture
+                </button>
+              </div>
             </div>
           )}
-
-          {/* Main Action Button */}
-          <div className="mt-4">
-            {!isCapturing ? (
-              <button
-                disabled={!isMeetTab}
-                onClick={handleStartConsent}
-                className={`w-full py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 transition-all ${
-                  isMeetTab
-                    ? "bg-[#1e293b] hover:bg-[#0f172a] text-white cursor-pointer shadow-sm active:scale-[0.99]"
-                    : "bg-slate-200 text-slate-500 cursor-not-allowed"
-                }`}
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                Start Lecture Capture
-              </button>
-            ) : (
-              <button
-                disabled={isBusy}
-                onClick={handleStopCapture}
-                className="w-full bg-slate-800 hover:bg-slate-900 text-white py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-all active:scale-[0.99]"
-              >
-                <Square className="w-3.5 h-3.5 fill-current text-red-400" />
-                Stop & Review
-              </button>
-            )}
-          </div>
-
-          {/* Stats Metrics (Wireframe: Slides & Words) */}
-          <div className="mt-4 grid grid-cols-2 gap-2.5">
-            <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-2xs">
-              <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                Slides
-              </span>
-              <p className="text-xl font-bold text-slate-900 mt-0.5">
-                {isCapturing ? slideCount : 0}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-2xs">
-              <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                Words
-              </span>
-              <p className="text-xl font-bold text-slate-900 mt-0.5">
-                {isCapturing ? wordCount.toLocaleString() : 0}
-              </p>
-            </div>
-          </div>
         </div>
       )}
 
-      {/* VIEW: CONSENT DIALOG (S3 Wireframe - "Ready to capture your lecture?") */}
+      {/* VIEW: MINIMALIST PERMISSION CONFIRMATION */}
       {view === "consent" && (
-        <div className="flex-1 flex flex-col">
-          <div className="pb-2 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-slate-900">
-              Ready to capture your lecture?
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              JotDown captures lecture content.
-            </p>
-          </div>
+        <div className="flex-1 flex flex-col justify-between">
+          <div>
+            <div className="pb-3 border-b border-slate-100">
+              <h2 className="text-sm font-bold text-slate-900">
+                Confirm Lecture Permission
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Capture slides and captions on this device for study.
+              </p>
+            </div>
 
-          {/* What will be captured */}
-          <div className="mt-3">
-            <h3 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide">
-              What will be captured
-            </h3>
-            <div className="mt-2 space-y-2">
-              <div className="flex items-start gap-2.5">
-                <MessageSquareText className="w-4 h-4 text-slate-600 mt-0.5 shrink-0" />
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block leading-tight">
-                    Live captions
-                  </strong>
-                  <span className="text-[11px] text-slate-500 block leading-tight">
-                    Available captions from the meeting
-                  </span>
-                </div>
+            {/* Clean Checkbox Confirmation */}
+            <div className="mt-4 p-3 bg-slate-50/80 border border-slate-200/80 rounded-lg">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={consentChecked}
+                  onChange={(e) => setConsentChecked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                />
+                <span className="text-xs font-medium text-slate-700 leading-snug">
+                  The instructor has allowed capture for personal study notes.
+                </span>
+              </label>
+            </div>
+
+            {/* Inline Error Banner */}
+            {errorMessage && (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="leading-snug">{errorMessage}</span>
               </div>
-              <div className="flex items-start gap-2.5">
-                <MonitorPlay className="w-4 h-4 text-slate-600 mt-0.5 shrink-0" />
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block leading-tight">
-                    Shared slides
-                  </strong>
-                  <span className="text-[11px] text-slate-500 block leading-tight">
-                    Detected presentation content
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <Laptop className="w-4 h-4 text-slate-600 mt-0.5 shrink-0" />
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block leading-tight">
-                    Local storage
-                  </strong>
-                  <span className="text-[11px] text-slate-500 block leading-tight">
-                    Captured data stays on this device.
-                  </span>
-                </div>
-              </div>
-            </div>
+            )}
           </div>
-
-          {/* Consent Checkbox */}
-          <div className="mt-3.5 pt-2.5 border-t border-slate-200">
-            <p className="text-[11px] text-slate-600 mb-2">
-              Let other participants know when required.
-            </p>
-            <label className="flex items-start gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={consentChecked}
-                onChange={(e) => setConsentChecked(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-              />
-              <span className="text-xs font-medium text-slate-800 leading-tight">
-                The instructor has allowed capture for personal study.
-              </span>
-            </label>
-          </div>
-
-          {/* Notice to share box */}
-          <div className="mt-3 bg-white border border-slate-200 rounded-lg p-2.5">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold text-slate-700">
-                Notice to share when required
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-600 italic leading-snug">
-              "I'm capturing captions and shared slides with JotDown for personal study. The capture
-              stays on my device."
-            </p>
-            <div className="mt-1.5 flex justify-end">
-              <button
-                onClick={copyNoticeText}
-                className="text-[11px] text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1 cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-                {copiedNotice ? "Copied!" : "Copy notice"}
-              </button>
-            </div>
-          </div>
-
-          {/* Inline Error Banner (e.g., restricted chrome:// page) */}
-          {errorMessage && (
-            <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span className="leading-snug">{errorMessage}</span>
-            </div>
-          )}
 
           {/* Action Buttons */}
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2">
             <button
               onClick={() => {
                 setErrorMessage(null);
                 setView("ready");
               }}
-              className="flex-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 py-2 rounded-lg font-medium text-xs cursor-pointer text-center"
+              className="flex-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 py-2 rounded-lg font-medium text-xs cursor-pointer text-center transition-colors"
             >
               Cancel
             </button>
             <button
               disabled={!consentChecked || isBusy || !isMeetTab}
               onClick={handleConfirmStart}
-              className={`flex-1 py-2 rounded-lg font-medium text-xs text-center transition-all ${
+              className={`flex-1 py-2 rounded-lg font-semibold text-xs text-center transition-all ${
                 consentChecked && !isBusy && isMeetTab
-                  ? "bg-[#1e293b] hover:bg-[#0f172a] text-white cursor-pointer shadow-sm"
-                  : "bg-slate-300 text-slate-500 cursor-not-allowed"
+                  ? "bg-slate-900 hover:bg-slate-800 text-white cursor-pointer shadow-xs"
+                  : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
               }`}
             >
-              {isBusy ? "Opening..." : "Start Lecture Capture"}
+              {isBusy ? "Opening..." : "Start Capture"}
             </button>
           </div>
         </div>
       )}
 
       {/* Persistent Footer: Open Lecture Dashboard Link */}
-      <div className="mt-4 pt-3 border-t border-slate-200 text-center">
+      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-center">
         <button
           onClick={openDashboard}
-          className="text-xs text-slate-600 hover:text-indigo-600 font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+          className="text-xs text-slate-500 hover:text-slate-900 font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
         >
           <span>Open Lecture Dashboard</span>
-          <ExternalLink className="w-3 h-3" />
+          <ExternalLink className="w-3 h-3 text-slate-400" />
         </button>
       </div>
     </div>
