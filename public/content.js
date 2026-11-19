@@ -66,6 +66,7 @@
   let captionHintTimeout = null;
   let hasDetectedCaptions = false;
   let showCaptionsHint = false;
+  let audioFallbackActive = false;
   let captionSeq = 0;
   const captionNodeState = new WeakMap();
   const pendingCaptionFlushes = new Map();
@@ -934,6 +935,18 @@
           font-size: 11px;
           font-weight: 600;
           white-space: nowrap;
+          cursor: pointer;
+          transition: all 0.15s ease;
+        }
+
+        .caption-hint:hover {
+          background: #fde68a;
+        }
+
+        .caption-hint.fallback-active {
+          background: #ecfdf5;
+          color: #065f46;
+          border-color: #a7f3d0;
         }
 
         .divider {
@@ -1382,10 +1395,10 @@
 
         <span
           id="jotdown-caption-hint"
-          class="caption-hint"
-          title="Turn on Live Captions (CC) in Google Meet to capture speech"
-          style="display: ${showCaptionsHint && !isPaused ? "inline-flex" : "none"};"
-        >Captions off?</span>
+          class="caption-hint ${audioFallbackActive ? "fallback-active" : ""}"
+          title="${audioFallbackActive ? "Local Whisper audio fallback active. Click to stop." : "Google Meet captions off? Click to start Whisper audio fallback."}"
+          style="display: ${(showCaptionsHint || audioFallbackActive) && !isPaused ? "inline-flex" : "none"};"
+        >${audioFallbackActive ? "● Audio Fallback Active" : "Captions off? Use Audio Fallback"}</span>
 
         <div class="divider"></div>
 
@@ -1430,6 +1443,24 @@
       };
     }
 
+    const hintEl = shadowRoot.getElementById("jotdown-caption-hint");
+    if (hintEl) {
+      hintEl.onclick = async (e) => {
+        e.stopPropagation();
+        if (audioFallbackActive) {
+          await sendBgMessage({ action: "STOP_AUDIO_FALLBACK" });
+          audioFallbackActive = false;
+          renderPill();
+        } else {
+          const res = await sendBgMessage({ action: "START_AUDIO_FALLBACK", tabId: myTabId });
+          if (res?.status === "active") {
+            audioFallbackActive = true;
+            renderPill();
+          }
+        }
+      };
+    }
+
     const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
     if (pauseBtn) {
       pauseBtn.onclick = (e) => {
@@ -1437,6 +1468,9 @@
         isPaused = !isPaused;
         if (isPaused) {
           flushAllPendingCaptions();
+          sendBgMessage({ action: "PAUSE_CAPTURE" }).catch(() => {});
+        } else {
+          sendBgMessage({ action: "RESUME_CAPTURE" }).catch(() => {});
         }
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set({ isPaused });
@@ -1728,11 +1762,13 @@
             "activeSlideId",
             "slideCount",
             "startTime",
+            "audioFallbackActive",
           ],
           (result) => {
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               isCapturing = true;
               isPaused = Boolean(result.isPaused);
+              audioFallbackActive = Boolean(result.audioFallbackActive);
               activeLectureId = result.activeLectureId;
               activeSlideId = result.activeSlideId || null;
               slideCount = result.slideCount || 0;
@@ -1764,6 +1800,9 @@
           cleanupSession();
         } else if (changes.isPaused && isCapturing) {
           isPaused = Boolean(changes.isPaused.newValue);
+          renderPill();
+        } else if (changes.audioFallbackActive && isCapturing) {
+          audioFallbackActive = Boolean(changes.audioFallbackActive.newValue);
           renderPill();
         }
       });

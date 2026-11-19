@@ -11,7 +11,46 @@ const DEFAULT_STATE = {
   slideCount: 0,
   wordCount: 0,
   subject: "Computer science",
+  audioFallbackActive: false,
 };
+
+async function hasOffscreenDocument() {
+  if ("offscreen" in chrome && typeof chrome.offscreen?.hasDocument === "function") {
+    return await chrome.offscreen.hasDocument();
+  }
+  if ("clients" in self && typeof clients.matchAll === "function") {
+    const matched = await clients.matchAll();
+    return matched.some((c) => c.url.includes("offscreen.html"));
+  }
+  return false;
+}
+
+async function ensureOffscreenDocument() {
+  if (await hasOffscreenDocument()) return;
+  if (!chrome.offscreen?.createDocument) return;
+
+  await chrome.offscreen.createDocument({
+    url: "offscreen.html",
+    reasons: [
+      chrome.offscreen.Reason?.USER_MEDIA || "USER_MEDIA",
+      chrome.offscreen.Reason?.AUDIO_PLAYBACK || "AUDIO_PLAYBACK",
+    ],
+    justification: "Transcribe lecture tab audio locally via Whisper fallback when live captions are absent",
+  });
+}
+
+async function stopOffscreenDocument() {
+  try {
+    chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }).catch(() => {});
+  } catch {}
+  if (await hasOffscreenDocument()) {
+    try {
+      await chrome.offscreen.closeDocument();
+    } catch {}
+  }
+  await chrome.storage.local.set({ audioFallbackActive: false });
+  JotDownDB.broadcastSync("audio-fallback-stopped");
+}
 
 // Sequential IndexedDB write queue to prevent read-modify-write races
 let writeQueue = Promise.resolve();
@@ -200,6 +239,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         activeSlideId: slideId,
       });
       JotDownDB.broadcastSync("slide-captured");
+      chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId }).catch(() => {});
       return { status: "saved", slideId, slideNumber };
     })
       .then((res) => sendResponse(res))
@@ -321,6 +361,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "STOP_CAPTURE_SESSION") {
     const { lectureId, duration } = message;
     enqueueDbWrite(async () => {
+      await stopOffscreenDocument();
       const stored = await chrome.storage.local.get(["activeLectureId"]);
       const finalId = lectureId || stored.activeLectureId || null;
 
@@ -349,6 +390,66 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "START_AUDIO_FALLBACK") {
+    chrome.storage.local.get(
+      ["isCapturing", "capturingTabId", "activeLectureId", "activeSlideId", "startTime"],
+      async (st) => {
+        const targetTabId = message.tabId || st.capturingTabId || sender.tab?.id;
+        if (!targetTabId || !st.activeLectureId) {
+          sendResponse({ status: "error", error: "No active capture session or tab found" });
+          return;
+        }
+
+        try {
+          chrome.tabCapture.getMediaStreamId({ targetTabId }, async (streamId) => {
+            if (chrome.runtime.lastError || !streamId) {
+              const err = chrome.runtime.lastError?.message || "Failed to acquire media stream ID";
+              console.warn("[Background] tabCapture.getMediaStreamId error:", err);
+              sendResponse({ status: "error", error: err });
+              return;
+            }
+
+            await ensureOffscreenDocument();
+            setTimeout(() => {
+              chrome.runtime.sendMessage({
+                action: "OFFSCREEN_START_CAPTURE",
+                streamId,
+                lectureId: st.activeLectureId,
+                activeSlideId: st.activeSlideId,
+                startTime: st.startTime,
+              }).catch(() => {});
+            }, 250);
+
+            await chrome.storage.local.set({ audioFallbackActive: true });
+            JotDownDB.broadcastSync("audio-fallback-started");
+            sendResponse({ status: "active" });
+          });
+        } catch (err) {
+          console.error("[Background] startAudioFallback failed:", err);
+          sendResponse({ status: "error", error: String(err) });
+        }
+      }
+    );
+    return true;
+  }
+
+  if (message.action === "STOP_AUDIO_FALLBACK") {
+    stopOffscreenDocument().then(() => sendResponse({ status: "stopped" }));
+    return true;
+  }
+
+  if (message.action === "PAUSE_CAPTURE") {
+    chrome.runtime.sendMessage({ action: "OFFSCREEN_PAUSE" }).catch(() => {});
+    sendResponse({ status: "paused" });
+    return false;
+  }
+
+  if (message.action === "RESUME_CAPTURE") {
+    chrome.runtime.sendMessage({ action: "OFFSCREEN_RESUME" }).catch(() => {});
+    sendResponse({ status: "resumed" });
+    return false;
+  }
+
   if (message.action === "OPEN_DASHBOARD") {
     const afterCapture = Boolean(message.afterCapture);
     const getTargetLectureId = async () => {
@@ -370,6 +471,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.tabs.onRemoved.addListener((closedTabId) => {
   chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId"], (result) => {
     if (result.isCapturing && result.capturingTabId === closedTabId) {
+      stopOffscreenDocument().catch(() => {});
       chrome.storage.local.set({
         isCapturing: false,
         isPaused: false,

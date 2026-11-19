@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
         input: {
           main: path.resolve(__dirname, 'index.html'),
           popup: path.resolve(__dirname, 'popup.html'),
+          offscreen: path.resolve(__dirname, 'offscreen.html'),
         },
       },
     },
@@ -463,7 +464,11 @@ function figmaLinkedPackageSourcemaps(): Plugin {
 
 function copyOnnxRuntimeAssets(): Plugin {
   const ortSrcDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist')
-  const ortFiles = ['ort-wasm-simd-threaded.asyncify.mjs']
+  const ortFiles = [
+    'ort-wasm-simd-threaded.asyncify.mjs',
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+  ]
 
   return {
     name: 'jotdown-copy-ort-wasm',

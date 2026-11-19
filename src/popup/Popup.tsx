@@ -39,12 +39,13 @@ export default function Popup() {
   const [wordCount, setWordCount] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [audioFallbackActive, setAudioFallbackActive] = useState(false);
 
   // Sync state with chrome.storage.local (live) or localStorage
   useEffect(() => {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(
-        ["isCapturing", "isPaused", "capturingTabId", "slideCount", "wordCount", "subject"],
+        ["isCapturing", "isPaused", "capturingTabId", "slideCount", "wordCount", "subject", "audioFallbackActive"],
         (result: Record<string, any>) => {
           if (result.isCapturing) {
             setIsCapturing(true);
@@ -55,6 +56,7 @@ export default function Popup() {
             setView("active");
             setSlideCount(typeof result.slideCount === "number" ? result.slideCount : 0);
             setWordCount(typeof result.wordCount === "number" ? result.wordCount : 0);
+            setAudioFallbackActive(Boolean(result.audioFallbackActive));
           }
           if (result.subject) setSubject(result.subject);
         }
@@ -97,6 +99,9 @@ export default function Popup() {
         }
         if (changes.wordCount && typeof changes.wordCount.newValue === "number") {
           setWordCount(changes.wordCount.newValue);
+        }
+        if (changes.audioFallbackActive) {
+          setAudioFallbackActive(Boolean(changes.audioFallbackActive.newValue));
         }
       };
 
@@ -438,6 +443,43 @@ export default function Popup() {
                     </p>
                   </div>
                 </div>
+
+                {/* Audio Fallback State or Trigger */}
+                {audioFallbackActive ? (
+                  <div className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    <span className="flex items-center gap-1.5 font-medium text-[11px]">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Whisper Audio Fallback Active
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => chrome.runtime.sendMessage({ action: "STOP_AUDIO_FALLBACK" })}
+                      className="text-[10px] text-emerald-700 hover:text-emerald-900 underline font-semibold cursor-pointer"
+                    >
+                      Turn Off
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      chrome.tabs.query({ active: true, currentWindow: true }, (tabs: Array<{ id?: number }>) => {
+                        const tabId = capturingTabId ?? tabs[0]?.id;
+                        if (tabId) {
+                          chrome.runtime.sendMessage({ action: "START_AUDIO_FALLBACK", tabId });
+                        }
+                      });
+                    }}
+                    className="w-full text-left flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-700 transition-colors cursor-pointer"
+                  >
+                    <span className="text-[11px] font-medium text-slate-600">
+                      Meet captions off?
+                    </span>
+                    <span className="text-[11px] text-indigo-600 font-semibold hover:text-indigo-800">
+                      Use Audio Fallback →
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Stop & Review Button */}
