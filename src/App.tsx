@@ -164,7 +164,7 @@ import {
   syncLectures,
   type LocalAiModelId,
 } from "./db/jotdownDb";
-import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "./ai/localPolisher";
+import { cancelLocalPolish, polishSlideLocally, prewarmLocalAiIfCached, type PolishProgress } from "./ai/localPolisher";
 
 type Page = "review" | "library" | "search" | "bookmarks" | "settings";
 type Toast = { message: string; action?: string; onAction?: () => void };
@@ -951,6 +951,37 @@ function App() {
       window.history.replaceState({}, "", window.location.pathname);
     }
   }, [arrivedFromCapture]);
+
+  // Silently pre-warm the cached Local AI model in the Web Worker so polishing feels instant
+  useEffect(() => {
+    prewarmLocalAiIfCached(aiModel);
+  }, [aiModel]);
+
+  // Open newly captured lecture without reloading the tab (keeps Local AI Web Worker hot in GPU memory)
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
+    const onMsg = (msg: any) => {
+      if (msg?.action === "OPEN_CAPTURED_LECTURE") {
+        readFullSnapshot()
+          .then((snapshot) => {
+            lastSyncedLectures.current = snapshot.lectures;
+            setLectures(snapshot.lectures);
+            const targetId = msg.lectureId || snapshot.lectures[0]?.id;
+            if (targetId) {
+              const target = snapshot.lectures.find((l) => l.id === targetId);
+              setLectureId(targetId);
+              if (target?.slides[0]) setSlideId(target.slides[0].id);
+              setReviewOrigin("library");
+              setPage("review");
+              setToast({ message: "Lecture saved locally and ready to review." });
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMsg);
+    return () => chrome.runtime.onMessage.removeListener(onMsg);
+  }, []);
 
   // Sync live capture state from Chrome Extension storage (or localStorage dev fallback)
   useEffect(() => {

@@ -6,19 +6,21 @@
   window.__JOTDOWN_CONTENT_SCRIPT_LOADED__ = true;
 
   // --- Detection & Scraping Constants ---
-  const SAMPLE_INTERVAL_MS = 1500;
+  const SAMPLE_INTERVAL_MS = 600;
   const DIFF_MEAN_THRESHOLD = 0.06; // >6% mean grayscale delta
   const DIFF_PIXEL_DELTA = 18; // >=18/255 (~7%) per-block luminance shift (ignores video noise)
-  const DIFF_CHANGED_RATIO = 0.14; // >14% of 32x32 blocks changed (catches same-background slides)
+  const DIFF_CHANGED_RATIO = 0.16; // >16% of 32x32 blocks changed (ignores cursor/progress bar jitter)
   const STABLE_MEAN_DELTA = 0.04; // <=4% self-diff for dwell stability
   const STABLE_CHANGED_RATIO = 0.1; // <=10% changed blocks for dwell stability
-  const DWELL_TIME_MS = 2500; // >=2.5s persistence before committing new slide
+  const DWELL_TIME_MS = 800; // >=0.8s persistence before committing new slide (~1s total sync)
   const MAX_SNAPSHOT_WIDTH = 1280;
-  const CAPTION_DEBOUNCE_MS = 850;
+  const CAPTION_DEBOUNCE_MS = 650;
   const CAPTION_MISSING_HINT_MS = 10000;
 
   const IGNORED_CAPTION_STRINGS = new Set([
     "jump to bottom",
+    "arrow_downwardjump to bottom",
+    "arrow_downward jump to bottom",
     "turn off captions",
     "turn on captions",
     "caption settings",
@@ -32,6 +34,8 @@
     "format_size",
     "arrow_downward",
     "closed_caption",
+    "circle",
+    "more_vert",
   ]);
 
   // --- Runtime State ---
@@ -343,8 +347,9 @@
     isSamplingFrame = true;
     try {
       const frame = await sampleCurrentFrame();
-      const dataUrl = frame ? frame.getDataUrl() : null;
-      await commitSlide(dataUrl, frame ? frame.luma : null);
+      if (frame && frame.luma) {
+        await commitSlide(frame.getDataUrl(), frame.luma);
+      }
     } finally {
       isSamplingFrame = false;
     }
@@ -410,9 +415,10 @@
   // =========================================================================
 
   function isIgnoredUiText(text) {
-    const clean = text.trim().toLowerCase();
+    const clean = (text || "").trim().toLowerCase().replace(/\s+/g, " ");
     if (!clean || clean.length < 2) return true;
     if (IGNORED_CAPTION_STRINGS.has(clean)) return true;
+    if (clean.includes("arrow_downward") || clean.includes("jump to bottom")) return true;
     return false;
   }
 
@@ -540,27 +546,120 @@
     return entries;
   }
 
-  function findSplitOffset(prevFull, nextFull) {
-    if (!prevFull) return 0;
-    if (nextFull.startsWith(prevFull)) return prevFull.length;
+  function normalizeWord(w) {
+    return (w || "").toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+  }
 
-    const cleanPrev = prevFull.trimEnd();
-    for (const len of [40, 24, 14]) {
-      if (cleanPrev.length >= len) {
-        const anchor = cleanPrev.slice(-len);
-        const idx = nextFull.lastIndexOf(anchor);
-        if (idx !== -1) return idx + anchor.length;
-      }
-    }
-
-    let i = 0;
-    const max = Math.min(prevFull.length, nextFull.length);
-    while (i < max && prevFull[i] === nextFull[i]) i++;
-    return i;
+  function wordsMatch(a, b) {
+    const na = normalizeWord(a);
+    const nb = normalizeWord(b);
+    return Boolean(na && nb && na === nb);
   }
 
   function cleanCaptionSlice(raw) {
     return (raw || "").replace(/^[\s.,;:!?–—-]+/, "").trim();
+  }
+
+  // Extract ONLY newly spoken whole words between prevFull and nextFull (never cuts mid-word)
+  function extractWordDelta(prevFull, nextFull) {
+    const nextWords = (nextFull || "").trim().split(/\s+/).filter(Boolean);
+    if (nextWords.length === 0) return "";
+    const prevWords = (prevFull || "").trim().split(/\s+/).filter(Boolean);
+    if (prevWords.length === 0) return cleanCaptionSlice(nextWords.join(" "));
+
+    // 1. Check longest suffix of prevWords matching a prefix of nextWords (tolerating up to 2 tail ASR edits)
+    for (let trim = 0; trim <= Math.min(2, prevWords.length - 1); trim++) {
+      const pLen = prevWords.length - trim;
+      const maxK = Math.min(pLen, nextWords.length);
+      for (let k = maxK; k >= 2; k--) {
+        let ok = true;
+        for (let i = 0; i < k; i++) {
+          if (!wordsMatch(prevWords[pLen - k + i], nextWords[i])) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          return cleanCaptionSlice(nextWords.slice(k).join(" "));
+        }
+      }
+    }
+
+    // 2. Check if the tail anchor (4 -> 2 words) of prevWords appears anywhere inside nextWords
+    for (let trim = 0; trim <= Math.min(2, prevWords.length - 1); trim++) {
+      const pLen = prevWords.length - trim;
+      for (const anchorLen of [4, 3, 2]) {
+        if (pLen < anchorLen || nextWords.length < anchorLen) continue;
+        for (let pos = nextWords.length - anchorLen; pos >= 0; pos--) {
+          let ok = true;
+          for (let i = 0; i < anchorLen; i++) {
+            if (!wordsMatch(prevWords[pLen - anchorLen + i], nextWords[pos + i])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            return cleanCaptionSlice(nextWords.slice(pos + anchorLen).join(" "));
+          }
+        }
+      }
+    }
+
+    // 3. Common prefix check (in case prevWords was very short, e.g. 1 word)
+    let lcp = 0;
+    const minLen = Math.min(prevWords.length, nextWords.length);
+    while (lcp < minLen && wordsMatch(prevWords[lcp], nextWords[lcp])) lcp++;
+    if (lcp > 0) {
+      return cleanCaptionSlice(nextWords.slice(lcp).join(" "));
+    }
+
+    // 4. Completely fresh text block -> keep all of nextWords
+    return cleanCaptionSlice(nextWords.join(" "));
+  }
+
+  // Append-only rolling caption merger for the same slide: never erases earlier sentences when Meet scrolls
+  function mergeRollingCaption(accumulated, prevFull, nextFull) {
+    const cleanNext = cleanCaptionSlice(nextFull);
+    if (!cleanNext) return accumulated || "";
+    if (!accumulated) return cleanNext;
+
+    const accWords = accumulated.trim().split(/\s+/).filter(Boolean);
+    const nextWords = cleanNext.split(/\s+/).filter(Boolean);
+    if (nextWords.length === 0) return accumulated;
+
+    // 1. If nextWords is a direct continuation of accWords (allowing up to 2 live tail word revisions)
+    let lcp = 0;
+    const minLen = Math.min(accWords.length, nextWords.length);
+    while (lcp < minLen && wordsMatch(accWords[lcp], nextWords[lcp])) lcp++;
+    if (lcp >= Math.max(1, accWords.length - 2) && nextWords.length >= accWords.length - 1) {
+      return cleanCaptionSlice(nextWords.join(" "));
+    }
+
+    // 2. Suffix-prefix overlap: Meet rolled old words off the front while adding new words at the end
+    for (let trim = 0; trim <= Math.min(2, accWords.length - 1); trim++) {
+      const aLen = accWords.length - trim;
+      const maxK = Math.min(aLen, nextWords.length);
+      const minK = nextWords.length <= 3 ? 1 : 2;
+      for (let k = maxK; k >= minK; k--) {
+        let ok = true;
+        for (let i = 0; i < k; i++) {
+          if (!wordsMatch(accWords[aLen - k + i], nextWords[i])) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          const merged = [...accWords.slice(0, aLen - k), ...nextWords];
+          return cleanCaptionSlice(merged.join(" "));
+        }
+      }
+    }
+
+    // 3. Fallback: extract only new delta relative to prevFull and append safely
+    const delta = extractWordDelta(prevFull, nextFull);
+    if (!delta) return accumulated;
+    if (accumulated.toLowerCase().endsWith(delta.toLowerCase())) return accumulated;
+    return `${accumulated} ${delta}`.trim();
   }
 
   function flushCaptionRecord(record) {
@@ -621,8 +720,6 @@
             segmentId: `cap-${Date.now()}-${captionSeq}`,
             slideId: activeSlideId,
             speaker,
-            baseOffset: 0,
-            anchorPrefix: "",
             lastFullText: fullText,
             text: initialSlice,
             lastSentText: "",
@@ -631,7 +728,7 @@
           captionNodeState.set(node, record);
         } else if (record.slideId !== activeSlideId) {
           // Slide changed while this speaker's DOM node stayed mounted:
-          // split cleanly so all new speech belongs ONLY to the new slide
+          // extract only newly spoken whole words for the new slide (never cuts mid-word)
           if (record.segmentId) {
             const stale = pendingCaptionFlushes.get(record.segmentId);
             if (stale) {
@@ -640,17 +737,14 @@
             }
           }
 
-          const splitOffset = findSplitOffset(record.lastFullText, fullText);
+          const deltaSlice = extractWordDelta(record.lastFullText, fullText);
           record.slideId = activeSlideId;
-          record.baseOffset = splitOffset;
-          record.anchorPrefix = fullText.slice(0, Math.min(splitOffset, 32));
           record.lastFullText = fullText;
           record.speaker = speaker;
           record.segmentId = null;
           record.text = "";
           record.lastSentText = "";
 
-          const deltaSlice = cleanCaptionSlice(fullText.slice(splitOffset));
           if (!deltaSlice || isIgnoredUiText(deltaSlice)) continue;
 
           captionSeq++;
@@ -660,35 +754,24 @@
         } else {
           if (record.lastFullText === fullText && record.speaker === speaker) continue;
 
-          // If Google Meet rolled old text off the top of this continuous node, re-anchor safely
-          if (
-            record.baseOffset > 0 &&
-            record.anchorPrefix &&
-            !fullText.startsWith(record.anchorPrefix)
-          ) {
-            if (record.text) {
-              const probe = record.text.slice(0, Math.min(record.text.length, 24));
-              const idx = fullText.indexOf(probe);
-              record.baseOffset = idx !== -1 ? idx : 0;
-            } else {
-              record.baseOffset = findSplitOffset(record.lastFullText, fullText);
-            }
-            record.anchorPrefix = fullText.slice(0, Math.min(record.baseOffset, 32));
-          }
-
+          const prevFull = record.lastFullText;
           record.lastFullText = fullText;
           record.speaker = speaker;
 
-          const currentSlice = cleanCaptionSlice(fullText.slice(record.baseOffset));
-          if (!currentSlice || isIgnoredUiText(currentSlice)) continue;
-          if (currentSlice === record.text) continue;
+          // Append-only rolling merge: preserves all earlier sentences even when Meet trims the top of the caption box
+          const mergedText = record.text
+            ? mergeRollingCaption(record.text, prevFull, fullText)
+            : extractWordDelta(prevFull, fullText);
+
+          if (!mergedText || isIgnoredUiText(mergedText)) continue;
+          if (mergedText === record.text) continue;
 
           if (!record.segmentId) {
             captionSeq++;
             record.segmentId = `cap-${Date.now()}-${captionSeq}`;
             record.time = formatTime(seconds);
           }
-          record.text = currentSlice;
+          record.text = mergedText;
         }
 
         // Schedule debounced flush (or flush immediately if text grew substantially)

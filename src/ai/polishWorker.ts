@@ -22,19 +22,35 @@ if (env.backends?.onnx?.wasm) {
   }
 }
 
-type PolishRequest = {
-  type: "POLISH_SLIDE";
-  requestId: string;
-  modelId: LocalAiModelId;
-  slideNumber: number;
-  slideTitle: string;
-  rawTranscript: string;
-  previousSummary?: string;
-};
+type PolishRequest =
+  | {
+      type: "POLISH_SLIDE";
+      requestId: string;
+      modelId: LocalAiModelId;
+      slideNumber: number;
+      slideTitle: string;
+      rawTranscript: string;
+      previousSummary?: string;
+    }
+  | {
+      type: "PREWARM_MODEL";
+      modelId: LocalAiModelId;
+    };
 
 let loadedModelId: LocalAiModelId | null = null;
 let loadedDevice: "webgpu" | "wasm" = "wasm";
 let generatorPromise: Promise<any> | null = null;
+
+async function isModelCached(repoId: string): Promise<boolean> {
+  try {
+    if (typeof caches === "undefined") return false;
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    return keys.some((req) => req.url.includes(repoId) && req.url.includes(".onnx"));
+  } catch {
+    return false;
+  }
+}
 
 async function detectDevice(): Promise<"webgpu" | "wasm"> {
   try {
@@ -59,33 +75,42 @@ async function getGenerator(modelId: LocalAiModelId, requestId: string) {
   loadedModelId = modelId;
   const repoId = MODEL_REPOS[modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
   const preferredDevice = await detectDevice();
+  const cachedLocally = await isModelCached(repoId);
 
   const loadWith = async (device: "webgpu" | "wasm", dtype: "q4" | "q8") => {
     loadedDevice = device;
-    self.postMessage({
-      type: "PROGRESS",
-      requestId,
-      stage: "loading",
-      modelId,
-      device,
-      progress: 0,
-      message: `Loading ${modelId} (${device.toUpperCase()})…`,
-    });
+    if (requestId !== "prewarm") {
+      self.postMessage({
+        type: "PROGRESS",
+        requestId,
+        stage: "loading",
+        modelId,
+        device,
+        progress: 0,
+        message: cachedLocally
+          ? `Loading cached ${modelId} (${device.toUpperCase()})…`
+          : `Downloading ${modelId} (${device.toUpperCase()})…`,
+      });
+    }
 
     return pipeline("text-generation", repoId, {
       device,
       dtype,
       progress_callback: (info: any) => {
+        if (requestId === "prewarm") return;
         if (info?.status === "progress" && typeof info.progress === "number") {
+          const pct = Math.round(info.progress);
           self.postMessage({
             type: "PROGRESS",
             requestId,
             stage: "loading",
             modelId,
             device,
-            progress: Math.round(info.progress),
+            progress: pct,
             file: info.file || "",
-            message: `Downloading ${modelId} (${device.toUpperCase()}) — ${Math.round(info.progress)}%`,
+            message: cachedLocally
+              ? `Loading cached ${modelId} (${device.toUpperCase()}) — ${pct}%`
+              : `Downloading ${modelId} (${device.toUpperCase()}) — ${pct}%`,
           });
         } else if (info?.status === "ready") {
           self.postMessage({
@@ -125,7 +150,7 @@ async function getGenerator(modelId: LocalAiModelId, requestId: string) {
   return generatorPromise;
 }
 
-function buildMessages(req: PolishRequest) {
+function buildMessages(req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>) {
   const trimmedTranscript = req.rawTranscript.trim().slice(0, 2200);
   const contextLine = req.previousSummary
     ? `Previous slide context (for continuity only, do not repeat): ${req.previousSummary}\n\n`
@@ -135,7 +160,7 @@ function buildMessages(req: PolishRequest) {
     {
       role: "system",
       content:
-        "You are a concise lecture note assistant for college students. Clean up the raw lecture transcript for this single slide into structured study notes. Fix speech-to-text typos and smooth Taglish phrasing into clear English while preserving technical terms exactly. Never invent facts that are not in the transcript. Format using a short '### Heading', one concise summary sentence, and 2-4 bullet points ('- ').",
+        "You are a concise lecture note assistant for college students. Clean up the raw speech-to-text transcript for this single slide into clear, structured study notes. Repair obvious phonetic speech-to-text mishearings (e.g., garbled English/Taglish words or misheard technical terms) using the surrounding sentence context, and smooth Taglish phrasing into clear English while preserving real technical terms and names. Never invent new facts not implied by the transcript. Format using a short '### Heading', one concise summary sentence, and 2-4 bullet points ('- ').",
     },
     {
       role: "user",
@@ -157,7 +182,17 @@ function extractGeneratedText(output: any): string {
 
 self.onmessage = async (event: MessageEvent<PolishRequest>) => {
   const req = event.data;
-  if (!req || req.type !== "POLISH_SLIDE") return;
+  if (!req) return;
+
+  if (req.type === "PREWARM_MODEL") {
+    const repoId = MODEL_REPOS[req.modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
+    if (await isModelCached(repoId)) {
+      getGenerator(req.modelId, "prewarm").catch(() => {});
+    }
+    return;
+  }
+
+  if (req.type !== "POLISH_SLIDE") return;
 
   try {
     const generator = await getGenerator(req.modelId, req.requestId);

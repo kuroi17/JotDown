@@ -183,12 +183,15 @@ async function openOrFocusDashboard(afterCapture = false, lectureId = null) {
   const existing = tabs.find((tab) => tab.url && tab.url.startsWith(baseUrl));
 
   if (existing && existing.id !== undefined) {
-    await chrome.tabs.update(
-      existing.id,
-      afterCapture ? { active: true, url: targetUrl } : { active: true }
-    );
+    // Keep existing dashboard tab alive (no URL reload!) so the Local AI Web Worker stays hot in GPU memory
+    await chrome.tabs.update(existing.id, { active: true });
     if (existing.windowId !== undefined) {
       await chrome.windows.update(existing.windowId, { focused: true });
+    }
+    if (afterCapture) {
+      chrome.tabs
+        .sendMessage(existing.id, { action: "OPEN_CAPTURED_LECTURE", lectureId })
+        .catch(() => {});
     }
     return;
   }
@@ -348,10 +351,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const existingIdx = targetSlide.transcript.findIndex((t) => t.id === segment.id);
       if (existingIdx >= 0) {
         const existing = targetSlide.transcript[existingIdx];
-        const nextText =
+        let nextText =
           typeof existing._splitOffset === "number" && segment.text.length > existing._splitOffset
             ? segment.text.slice(existing._splitOffset).replace(/^[\s.,;:!?–—-]+/, "").trim() || existing.text
             : segment.text;
+        // Append-only protection: never shrink an already-captured slide caption due to Meet DOM rolling window
+        if (nextText.length + 12 < (existing.text || "").length && !existing.text.endsWith(nextText)) {
+          nextText = existing.text;
+        }
         targetSlide.transcript[existingIdx] = {
           ...existing,
           speaker: segment.speaker || existing.speaker,

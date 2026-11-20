@@ -104,6 +104,15 @@ function getWorker(): Worker {
   return worker;
 }
 
+export function prewarmLocalAiIfCached(modelId: LocalAiModelId): void {
+  try {
+    const w = getWorker();
+    w.postMessage({ type: "PREWARM_MODEL", modelId });
+  } catch {
+    // Ignore if worker unavailable
+  }
+}
+
 export function cancelLocalPolish(): void {
   if (worker) {
     worker.terminate();
