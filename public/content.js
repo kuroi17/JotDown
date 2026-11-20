@@ -111,11 +111,29 @@
   }
 
   function getActiveDocuments() {
-    const docs = [document];
+    const docs = [];
+    const seen = new Set();
+    const collect = (doc) => {
+      if (!doc || seen.has(doc)) return;
+      seen.add(doc);
+      docs.push(doc);
+      try {
+        doc.querySelectorAll("iframe").forEach((frame) => {
+          try {
+            if (frame.contentDocument && frame.contentDocument.body) {
+              collect(frame.contentDocument);
+            }
+          } catch {
+            // Cross-origin iframe
+          }
+        });
+      } catch {
+        // Ignore
+      }
+    };
+    collect(document);
     const pipDoc = getPipDocument();
-    if (pipDoc && pipDoc !== document) {
-      docs.push(pipDoc);
-    }
+    if (pipDoc) collect(pipDoc);
     return docs;
   }
 
@@ -404,6 +422,7 @@
 
     for (const doc of docs) {
       const isPip = doc !== document;
+      const isHidden = Boolean(doc.hidden);
       const winHeight = doc.defaultView?.innerHeight || window.innerHeight;
       let docMatches = 0;
 
@@ -415,24 +434,32 @@
         }
       });
 
-      // Secondary: polite aria-live regions with caption blocks (works in main Meet + compact PiP)
-      if (docMatches === 0) {
-        doc.querySelectorAll('[aria-live="polite"]').forEach((el) => {
-          if (el.closest("#jotdown-overlay-root")) return;
-          const rect = el.getBoundingClientRect();
-          const minWidth = isPip ? 120 : 180;
-          const inLowerHalf = isPip || rect.bottom > winHeight * 0.4;
-          if (rect.width >= minWidth && rect.height >= 20 && inLowerHalf) {
+      // Always include known Meet caption structural containers (main window, background tab, & PiP)
+      if (isMeetPage()) {
+        doc.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7, [jsname="YSxPC"]').forEach((el) => {
+          if (!el.closest("#jotdown-overlay-root")) {
             found.add(el);
             docMatches++;
           }
         });
       }
 
-      // Fallback: known Meet caption structural containers (main window & PiP)
-      if (docMatches === 0 && isMeetPage()) {
-        doc.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7, [jsname="YSxPC"]').forEach((el) => {
-          if (!el.closest("#jotdown-overlay-root")) found.add(el);
+      // Secondary: polite aria-live regions with caption blocks (bypass rect bounds when hidden or in PiP)
+      if (docMatches === 0) {
+        doc.querySelectorAll('[aria-live="polite"]').forEach((el) => {
+          if (el.closest("#jotdown-overlay-root")) return;
+          if (isHidden || isPip) {
+            if ((el.textContent || "").trim().length >= 2) {
+              found.add(el);
+              docMatches++;
+            }
+            return;
+          }
+          const rect = el.getBoundingClientRect();
+          if (rect.width >= 180 && rect.height >= 20 && rect.bottom > winHeight * 0.4) {
+            found.add(el);
+            docMatches++;
+          }
         });
       }
     }
@@ -1519,11 +1546,7 @@
       slot.innerHTML = `
         <div id="onboarding-backdrop" class="modal-backdrop">
           <div class="onboarding-card">
-            <div class="onboarding-header">
-              <div class="onboarding-brand">
-                <span>●</span>
-                <span>JotDown</span>
-              </div>
+            <div class="onboarding-header" style="justify-content: flex-end;">
               <button id="btn-onboarding-close" class="btn-close-modal" title="Cancel & Close">
                 ✕
               </button>

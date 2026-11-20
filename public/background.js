@@ -84,6 +84,65 @@ function inferSubjectId(subject) {
   return "it314";
 }
 
+function parseTimeToSec(timeStr) {
+  if (!timeStr || typeof timeStr !== "string") return 0;
+  const parts = timeStr.split(":").map((n) => Number(n) || 0);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+function splitCaptionSentences(text) {
+  const cleaned = (text || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  const parts = cleaned.split(/(?<=[.!?])\s+/).filter(Boolean);
+  return parts.length > 1 ? parts : [cleaned];
+}
+
+function toggleMeetBackgroundKeepAlive(tabId, enabled) {
+  if (!tabId || !chrome.scripting?.executeScript) return;
+  chrome.scripting
+    .executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [Boolean(enabled)],
+      func: (isActive) => {
+        window.__JOTDOWN_KEEPALIVE__ = isActive;
+        if (window.__JOTDOWN_RAF_PATCHED__) return;
+        window.__JOTDOWN_RAF_PATCHED__ = true;
+        const origRAF = window.requestAnimationFrame.bind(window);
+        const origCAF = window.cancelAnimationFrame.bind(window);
+        const timerIds = new Map();
+        let fakeId = 900000000;
+
+        window.requestAnimationFrame = function (cb) {
+          if (window.__JOTDOWN_KEEPALIVE__ && document.hidden) {
+            const id = ++fakeId;
+            const tid = window.setTimeout(() => {
+              timerIds.delete(id);
+              try {
+                cb(performance.now());
+              } catch {}
+            }, 60);
+            timerIds.set(id, tid);
+            return id;
+          }
+          return origRAF(cb);
+        };
+
+        window.cancelAnimationFrame = function (id) {
+          if (timerIds.has(id)) {
+            window.clearTimeout(timerIds.get(id));
+            timerIds.delete(id);
+            return;
+          }
+          return origCAF(id);
+        };
+      },
+    })
+    .catch(() => {});
+}
+
 function countLectureWords(lecture) {
   if (!lecture || !Array.isArray(lecture.slides)) return 0;
   let total = 0;
@@ -164,6 +223,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     enqueueDbWrite(async () => {
       await JotDownDB.putLecture(newLecture);
+      toggleMeetBackgroundKeepAlive(tabId, true);
       await chrome.storage.local.set({
         isCapturing: true,
         isPaused: false,
@@ -278,24 +338,108 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         lecture.slideCount = 1;
       }
 
-      const targetSlide =
-        (slideId && lecture.slides.find((s) => s.id === slideId)) ||
-        lecture.slides[lecture.slides.length - 1];
+      const targetIdx =
+        slideId
+          ? lecture.slides.findIndex((s) => s.id === slideId)
+          : lecture.slides.length - 1;
+      const resolvedIdx = targetIdx >= 0 ? targetIdx : lecture.slides.length - 1;
+      const targetSlide = lecture.slides[resolvedIdx];
 
       const existingIdx = targetSlide.transcript.findIndex((t) => t.id === segment.id);
       if (existingIdx >= 0) {
+        const existing = targetSlide.transcript[existingIdx];
+        const nextText =
+          typeof existing._splitOffset === "number" && segment.text.length > existing._splitOffset
+            ? segment.text.slice(existing._splitOffset).replace(/^[\s.,;:!?–—-]+/, "").trim() || existing.text
+            : segment.text;
         targetSlide.transcript[existingIdx] = {
-          ...targetSlide.transcript[existingIdx],
-          speaker: segment.speaker || targetSlide.transcript[existingIdx].speaker,
-          text: segment.text,
+          ...existing,
+          speaker: segment.speaker || existing.speaker,
+          text: nextText,
         };
       } else {
-        targetSlide.transcript.push({
-          id: segment.id,
-          time: segment.time || "00:00",
-          speaker: segment.speaker || "Speaker",
-          text: segment.text,
-        });
+        // Safety fallback: if a delayed multi-sentence caption batch arrived after intermediate slides
+        // had 0 captions (e.g., browser background throttling), distribute sentences proportionally
+        // across the empty slides + targetSlide using each slide's active duration.
+        let firstEmptyIdx = resolvedIdx;
+        while (
+          firstEmptyIdx > 0 &&
+          Array.isArray(lecture.slides[firstEmptyIdx - 1].transcript) &&
+          lecture.slides[firstEmptyIdx - 1].transcript.length === 0
+        ) {
+          firstEmptyIdx--;
+        }
+
+        const sentences = splitCaptionSentences(segment.text);
+        const spanSlides = lecture.slides.slice(firstEmptyIdx, resolvedIdx + 1);
+        const shouldDistribute =
+          spanSlides.length >= 2 &&
+          sentences.length >= 2 &&
+          segment.text.length >= 120 &&
+          targetSlide.transcript.length === 0;
+
+        if (shouldDistribute) {
+          const endSec = Math.max(
+            parseTimeToSec(segment.time),
+            parseTimeToSec(targetSlide.time) + 5,
+          );
+          const weights = spanSlides.map((s, idx) => {
+            const startS = parseTimeToSec(s.time);
+            const nextS =
+              idx < spanSlides.length - 1
+                ? parseTimeToSec(spanSlides[idx + 1].time)
+                : endSec;
+            return Math.max(4, nextS - startS);
+          });
+          const totalWeight = weights.reduce((a, b) => a + b, 0) || spanSlides.length;
+
+          let cursor = 0;
+          let distributedCharLen = 0;
+          spanSlides.forEach((s, idx) => {
+            const isLast = idx === spanSlides.length - 1;
+            const remainingSlides = spanSlides.length - idx;
+            const remainingSentences = sentences.length - cursor;
+            if (remainingSentences <= 0) return;
+
+            let take = isLast
+              ? remainingSentences
+              : Math.max(1, Math.round((weights[idx] / totalWeight) * sentences.length));
+            if (remainingSentences > remainingSlides) {
+              take = Math.min(take, remainingSentences - (remainingSlides - 1));
+            } else {
+              take = 1;
+            }
+
+            const chunkText = sentences.slice(cursor, cursor + take).join(" ").trim();
+            cursor += take;
+            if (chunkText) {
+              if (isLast) {
+                s.transcript.push({
+                  id: segment.id,
+                  time: s.time || segment.time || "00:00",
+                  speaker: segment.speaker || "Speaker",
+                  text: chunkText,
+                  _splitOffset: distributedCharLen,
+                });
+              } else {
+                s.transcript.push({
+                  id: `${segment.id}-p${idx + 1}`,
+                  time: s.time || segment.time || "00:00",
+                  speaker: segment.speaker || "Speaker",
+                  text: chunkText,
+                });
+                distributedCharLen += chunkText.length + 1;
+              }
+            }
+          });
+        } else {
+          targetSlide.transcript.push({
+            id: segment.id,
+            time: segment.time || "00:00",
+            speaker: segment.speaker || "Speaker",
+            text: segment.text,
+          });
+        }
       }
 
       if (
@@ -362,7 +506,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const { lectureId, duration } = message;
     enqueueDbWrite(async () => {
       await stopOffscreenDocument();
-      const stored = await chrome.storage.local.get(["activeLectureId"]);
+      const stored = await chrome.storage.local.get(["activeLectureId", "capturingTabId"]);
+      if (stored.capturingTabId) {
+        toggleMeetBackgroundKeepAlive(stored.capturingTabId, false);
+      }
       const finalId = lectureId || stored.activeLectureId || null;
 
       if (finalId) {

@@ -581,19 +581,24 @@
   display: grid;
   grid-template-columns: minmax(0, 1.06fr) minmax(390px, 0.94fr);
   gap: 20px;
-  align-items: stretch;
+  align-items: start;
 }
 .slide-viewer,
 .notes-panel {
   padding: 20px;
-  min-height: 680px;
   background: white;
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+.notes-panel {
+  min-height: 680px;
+}
 .slide-viewer {
   display: flex;
   flex-direction: column;
+  position: sticky;
+  top: 20px;
+  height: fit-content;
 }
 .slide-art {
   aspect-ratio: 16 / 9;
@@ -703,7 +708,7 @@
   gap: 9px;
   overflow-x: auto;
   padding: 13px 2px 6px;
-  margin-top: auto;
+  margin-top: 14px;
   scrollbar-width: thin;
 }
 .slide-thumb {
@@ -1571,7 +1576,6 @@ select {
 .unorganized-recording:hover {
   z-index: 2;
   background: #faf9ff;
-  box-shadow: inset 3px 0 0 #8d79ef;
 }
 .unorganized-main {
   width: 100%;
@@ -1629,8 +1633,9 @@ select {
 .unorganized-menu {
   position: absolute;
   z-index: 5;
-  top: 12px;
-  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  right: 12px;
 }
 .unorganized-menu summary {
   width: 36px;
@@ -5390,6 +5395,9 @@ select {
 @media (max-width: 1150px) {
   .review-grid {
     grid-template-columns: 1fr;
+  }
+  .slide-viewer {
+    position: static;
   }
   .notes-panel {
     min-height: 640px;

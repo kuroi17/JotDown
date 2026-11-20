@@ -33,7 +33,7 @@ export type Lecture = {
   subjectId: string;
   folderId: string | null;
   title: string;
-  instructor: string;
+  instructor?: string;
   date: string;
   duration: string;
   slideCount: number;
@@ -273,7 +273,7 @@ export function makePrimarySlides(): Slide[] {
       time,
       kicker: topic.kicker,
       points: topic.points,
-      transcript: [{ id: `t-${index + 1}`, time, speaker: "Engr. R. Santos", text }],
+      transcript: [{ id: `t-${index + 1}`, time, speaker: "", text }],
       polished: topic.polished,
       originalPolished: topic.polished,
       personal:
@@ -287,7 +287,7 @@ function simpleSlides(
   lectureId: string,
   title: string,
   terms: string[],
-  instructor: string,
+  _instructor?: string,
 ): Slide[] {
   return terms.map((term, index) => {
     const time = `0${index * 4}:${index % 2 ? "20" : "05"}`;
@@ -303,7 +303,7 @@ function simpleSlides(
         "Connect theory to a practical example",
         "Identify one limitation",
       ],
-      transcript: [{ id: `${lectureId}-t${index + 1}`, time, speaker: instructor, text: sentence }],
+      transcript: [{ id: `${lectureId}-t${index + 1}`, time, speaker: "", text: sentence }],
       polished: `<h3>${term}</h3><p>${sentence}</p>`,
       originalPolished: `<h3>${term}</h3><p>${sentence}</p>`,
       personal: "",
@@ -318,7 +318,7 @@ export const sampleRecordings: Lecture[] = [
     subjectId: "it314",
     folderId: null,
     title: "Client–Server Architecture",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-11-18",
     duration: "42:15",
     slideCount: 24,
@@ -329,7 +329,7 @@ export const sampleRecordings: Lecture[] = [
     subjectId: "it314",
     folderId: null,
     title: "CSS Flexbox and Grid",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-11-17",
     duration: "38:40",
     slideCount: 5,
@@ -337,7 +337,7 @@ export const sampleRecordings: Lecture[] = [
       "sample-css",
       "CSS Flexbox and Grid",
       ["Flex containers", "Main and cross axes", "Grid tracks", "Responsive layouts", "Alignment"],
-      "Engr. R. Santos",
+      "",
     ),
   },
   {
@@ -345,7 +345,7 @@ export const sampleRecordings: Lecture[] = [
     subjectId: "it321",
     folderId: null,
     title: "Usability Testing Methods",
-    instructor: "Prof. M. Dela Cruz",
+    instructor: "",
     date: "2026-11-16",
     duration: "51:12",
     slideCount: 5,
@@ -353,7 +353,7 @@ export const sampleRecordings: Lecture[] = [
       "sample-usability",
       "Usability Testing Methods",
       ["Test planning", "Task scenarios", "Think aloud", "Observation notes", "Finding severity"],
-      "Prof. M. Dela Cruz",
+      "",
     ),
   },
   {
@@ -361,7 +361,7 @@ export const sampleRecordings: Lecture[] = [
     subjectId: "cs311",
     folderId: null,
     title: "SQL Joins and Relationships",
-    instructor: "Dr. A. Reyes",
+    instructor: "",
     date: "2026-11-15",
     duration: "44:26",
     slideCount: 5,
@@ -375,7 +375,7 @@ export const sampleRecordings: Lecture[] = [
         "Many-to-many data",
         "Join queries",
       ],
-      "Dr. A. Reyes",
+      "",
     ),
   },
 ];
@@ -386,7 +386,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it314",
     folderId: "it314",
     title: "Lecture 4: Client–Server Architecture",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-11-12",
     duration: "42:15",
     slideCount: 24,
@@ -398,7 +398,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it314",
     folderId: "it314",
     title: "Lecture 5: Local-First Applications",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-11-19",
     duration: "48:06",
     slideCount: 18,
@@ -412,7 +412,7 @@ export const seedLectures: Lecture[] = [
         "Data ownership",
         "Browser persistence",
       ],
-      "Engr. R. Santos",
+      "",
     ),
   },
   {
@@ -420,7 +420,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it314",
     folderId: "it314",
     title: "Lecture 3: Web Security Fundamentals",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-11-05",
     duration: "44:30",
     slideCount: 21,
@@ -434,7 +434,7 @@ export const seedLectures: Lecture[] = [
         "Cross-site scripting",
         "Secure cookies",
       ],
-      "Engr. R. Santos",
+      "",
     ),
   },
   {
@@ -442,7 +442,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it314",
     folderId: "it314",
     title: "Lecture 2: REST and Web APIs",
-    instructor: "Engr. R. Santos",
+    instructor: "",
     date: "2026-10-29",
     duration: "39:42",
     slideCount: 19,
@@ -450,7 +450,7 @@ export const seedLectures: Lecture[] = [
       "l4",
       "REST and Web APIs",
       ["Resources", "HTTP methods", "Status codes", "Idempotency", "API versioning"],
-      "Engr. R. Santos",
+      "",
     ),
   },
   {
@@ -458,7 +458,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it321",
     folderId: "it321",
     title: "Lecture 6: Usability Heuristics",
-    instructor: "Prof. M. Dela Cruz",
+    instructor: "",
     date: "2026-11-14",
     duration: "51:20",
     slideCount: 22,
@@ -472,7 +472,7 @@ export const seedLectures: Lecture[] = [
         "Error prevention",
         "Recognition over recall",
       ],
-      "Prof. M. Dela Cruz",
+      "",
     ),
   },
   {
@@ -480,7 +480,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it321",
     folderId: "it321",
     title: "Lecture 5: Accessible Interaction",
-    instructor: "Prof. M. Dela Cruz",
+    instructor: "",
     date: "2026-11-07",
     duration: "46:10",
     slideCount: 20,
@@ -488,7 +488,7 @@ export const seedLectures: Lecture[] = [
       "l6",
       "Accessible Interaction",
       ["Keyboard access", "Color contrast", "Focus indicators", "Semantic controls", "Larger text"],
-      "Prof. M. Dela Cruz",
+      "",
     ),
   },
   {
@@ -496,7 +496,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "it321",
     folderId: "it321",
     title: "Lecture 4: Usability Testing",
-    instructor: "Prof. M. Dela Cruz",
+    instructor: "",
     date: "2026-10-31",
     duration: "50:12",
     slideCount: 23,
@@ -504,7 +504,7 @@ export const seedLectures: Lecture[] = [
       "l7",
       "Usability Testing",
       ["Task scenarios", "Think aloud", "Success metrics", "Severity ratings", "Iteration"],
-      "Prof. M. Dela Cruz",
+      "",
     ),
   },
   {
@@ -512,7 +512,7 @@ export const seedLectures: Lecture[] = [
     subjectId: "cs311",
     folderId: "cs311",
     title: "Lecture 7: Database Normalization",
-    instructor: "Dr. A. Reyes",
+    instructor: "",
     date: "2026-11-10",
     duration: "54:35",
     slideCount: 26,
@@ -526,7 +526,7 @@ export const seedLectures: Lecture[] = [
         "Third normal form",
         "Update anomalies",
       ],
-      "Dr. A. Reyes",
+      "",
     ),
   },
   ...sampleRecordings,

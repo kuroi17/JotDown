@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Check,
   MessageSquareText,
+  ShieldCheck,
 } from "lucide-react";
 
 type PopupView = "ready" | "consent" | "active";
@@ -396,7 +397,7 @@ export default function Popup() {
                   onClick={handleStartConsent}
                   className={`w-full py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
                     isMeetTab
-                      ? "bg-slate-900 hover:bg-slate-800 text-white cursor-pointer shadow-xs active:scale-[0.99]"
+                      ? "bg-[#5f45db] hover:bg-[#5037cc] text-white cursor-pointer shadow-xs active:scale-[0.99]"
                       : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
                   }`}
                 >
@@ -498,30 +499,63 @@ export default function Popup() {
         </div>
       )}
 
-      {/* VIEW: MINIMALIST PERMISSION CONFIRMATION */}
+      {/* VIEW: PERMISSION CONFIRMATION MODAL */}
       {view === "consent" && (
         <div className="flex-1 flex flex-col justify-between">
           <div>
             <div className="pb-3 border-b border-slate-100">
               <h2 className="text-sm font-bold text-slate-900">
-                Confirm Lecture Permission
+                Ready to capture your lecture?
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Capture slides and captions on this device for study.
+                JotDown runs locally to capture your class notes.
               </p>
             </div>
 
+            {/* What will be captured */}
+            <div className="mt-3.5 space-y-2">
+              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#faf9ff] border border-[#ece8ff]">
+                <div className="w-6 h-6 rounded-md bg-[#ede9fe] text-[#5f45db] flex items-center justify-center shrink-0 mt-0.5">
+                  <MessageSquareText className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <strong className="text-xs font-semibold text-slate-800 block">Live captions</strong>
+                  <span className="text-[11px] text-slate-500 leading-snug block">Available captions from the meeting</span>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#faf9ff] border border-[#ece8ff]">
+                <div className="w-6 h-6 rounded-md bg-[#ede9fe] text-[#5f45db] flex items-center justify-center shrink-0 mt-0.5">
+                  <MonitorPlay className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <strong className="text-xs font-semibold text-slate-800 block">Shared slides</strong>
+                  <span className="text-[11px] text-slate-500 leading-snug block">Detected presentation content</span>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#f0fdf9] border border-[#ccfbf1]">
+                <div className="w-6 h-6 rounded-md bg-[#ccfbf1] text-teal-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <strong className="text-xs font-semibold text-slate-800 block">Local storage</strong>
+                  <span className="text-[11px] text-slate-500 leading-snug block">Captured data stays on this device</span>
+                </div>
+              </div>
+            </div>
+
             {/* Clean Checkbox Confirmation */}
-            <div className="mt-4 p-3 bg-slate-50/80 border border-slate-200/80 rounded-lg">
+            <div className="mt-3 p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-lg">
               <label className="flex items-start gap-2.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={consentChecked}
                   onChange={(e) => setConsentChecked(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#5f45db] focus:ring-[#7054f0] cursor-pointer"
                 />
                 <span className="text-xs font-medium text-slate-700 leading-snug">
-                  The instructor has allowed capture for personal study notes.
+                  The instructor has allowed capture for personal study.
                 </span>
               </label>
             </div>
@@ -551,11 +585,11 @@ export default function Popup() {
               onClick={handleConfirmStart}
               className={`flex-1 py-2 rounded-lg font-semibold text-xs text-center transition-all ${
                 consentChecked && !isBusy && isMeetTab
-                  ? "bg-slate-900 hover:bg-slate-800 text-white cursor-pointer shadow-xs"
+                  ? "bg-[#5f45db] hover:bg-[#5037cc] text-white cursor-pointer shadow-xs"
                   : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
               }`}
             >
-              {isBusy ? "Opening..." : "Start Capture"}
+              {isBusy ? "Opening..." : "Start Lecture Capture"}
             </button>
           </div>
         </div>

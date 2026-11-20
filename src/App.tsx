@@ -423,16 +423,21 @@ function CustomSelect({
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer shadow-2xs"
+        className={cx(
+          "inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-700 transition-all cursor-pointer shadow-2xs",
+          open
+            ? "border-[#7054f0] ring-2 ring-[#7054f0]/20 text-[#5f45db]"
+            : "border-slate-200/90 hover:border-[#cfc8f3] hover:bg-[#faf9ff] hover:text-[#5f45db]"
+        )}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
         <span className="truncate">{selectedOption?.label || "Select..."}</span>
-        <ChevronDown size={13} className="text-slate-400 shrink-0" />
+        <ChevronDown size={13} className={cx("shrink-0 transition-transform", open ? "rotate-180 text-[#5f45db]" : "text-slate-400")} />
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1 min-w-[140px] max-h-60 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50">
+        <div className="absolute left-0 top-full mt-1 min-w-[150px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50">
           {options.map((opt) => (
             <button
               key={opt.value}
@@ -444,12 +449,12 @@ function CustomSelect({
               className={cx(
                 "w-full text-left px-3 py-1.5 flex items-center justify-between text-xs transition-colors cursor-pointer",
                 opt.value === value
-                  ? "bg-slate-50 font-semibold text-slate-900"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  ? "bg-[#f0edff] font-semibold text-[#5f45db]"
+                  : "text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db]"
               )}
             >
               <span>{opt.label}</span>
-              {opt.value === value && <Check size={12} className="text-indigo-600 shrink-0" />}
+              {opt.value === value && <Check size={12} className="text-[#5f45db] shrink-0" />}
             </button>
           ))}
         </div>
@@ -464,12 +469,14 @@ function RowActionsDropdown({
   onMove,
   onExport,
   onDelete,
+  className,
 }: {
   onReview: () => void;
   onRename: () => void;
   onMove?: () => void;
   onExport?: () => void;
   onDelete: () => void;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -487,14 +494,19 @@ function RowActionsDropdown({
   }, [open]);
 
   return (
-    <div className="relative inline-block text-left" ref={containerRef}>
+    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+        className={cx(
+          "w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
+          open
+            ? "bg-[#f0edff] text-[#5f45db]"
+            : "text-slate-500 hover:text-[#5f45db] hover:bg-[#f0edff]"
+        )}
         aria-label="Actions"
         aria-expanded={open}
       >
@@ -503,7 +515,7 @@ function RowActionsDropdown({
 
       {open && (
         <div
-          className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50"
+          className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -512,10 +524,10 @@ function RowActionsDropdown({
               setOpen(false);
               onReview();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
-            <ExternalLink size={14} className="text-slate-400" />
-            <span>Review</span>
+            <ExternalLink size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+            <span className="font-medium">Review</span>
           </button>
           <button
             type="button"
@@ -523,10 +535,10 @@ function RowActionsDropdown({
               setOpen(false);
               onRename();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
-            <Edit3 size={14} className="text-slate-400" />
-            <span>Rename</span>
+            <Edit3 size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+            <span className="font-medium">Rename</span>
           </button>
           {onMove && (
             <button
@@ -535,10 +547,10 @@ function RowActionsDropdown({
                 setOpen(false);
                 onMove();
               }}
-              className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
             >
-              <Folder size={14} className="text-slate-400" />
-              <span>Move to Folder</span>
+              <Folder size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+              <span className="font-medium">Move to Folder</span>
             </button>
           )}
           {onExport && (
@@ -548,23 +560,23 @@ function RowActionsDropdown({
                 setOpen(false);
                 onExport();
               }}
-              className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
             >
-              <Download size={14} className="text-slate-400" />
-              <span>Export</span>
+              <Download size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+              <span className="font-medium">Export</span>
             </button>
           )}
-          <div className="my-1 border-t border-slate-100" />
+          <div className="my-1 border-t border-[#f0edff]" />
           <button
             type="button"
             onClick={() => {
               setOpen(false);
               onDelete();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-red-600 hover:bg-red-50 hover:text-red-700 transition-colors cursor-pointer group"
           >
-            <Trash2 size={14} className="text-red-500" />
-            <span>Delete</span>
+            <Trash2 size={14} className="text-red-400 group-hover:text-red-600 transition-colors" />
+            <span className="font-medium">Delete</span>
           </button>
         </div>
       )}
@@ -577,11 +589,13 @@ function FolderActionsDropdown({
   onEdit,
   onReorder,
   onDelete,
+  className,
 }: {
   onOpen: () => void;
   onEdit: () => void;
   onReorder: () => void;
   onDelete: () => void;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -599,14 +613,19 @@ function FolderActionsDropdown({
   }, [open]);
 
   return (
-    <div className="relative inline-block text-left" ref={containerRef}>
+    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+        className={cx(
+          "w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
+          open
+            ? "bg-[#f0edff] text-[#5f45db]"
+            : "text-slate-500 hover:text-[#5f45db] hover:bg-[#f0edff]"
+        )}
         aria-label="Folder actions"
         aria-expanded={open}
       >
@@ -615,7 +634,7 @@ function FolderActionsDropdown({
 
       {open && (
         <div
-          className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg ring-1 ring-black/5 z-50"
+          className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -624,10 +643,10 @@ function FolderActionsDropdown({
               setOpen(false);
               onOpen();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
-            <FolderOpen size={14} className="text-slate-400" />
-            <span>Open Folder</span>
+            <FolderOpen size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+            <span className="font-medium">Open Folder</span>
           </button>
           <button
             type="button"
@@ -635,10 +654,10 @@ function FolderActionsDropdown({
               setOpen(false);
               onEdit();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
-            <Edit3 size={14} className="text-slate-400" />
-            <span>Rename / Edit</span>
+            <Edit3 size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+            <span className="font-medium">Rename / Edit</span>
           </button>
           <button
             type="button"
@@ -646,22 +665,22 @@ function FolderActionsDropdown({
               setOpen(false);
               onReorder();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
-            <MoveRight size={14} className="text-slate-400" />
-            <span>Move / Reorder</span>
+            <MoveRight size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+            <span className="font-medium">Move / Reorder</span>
           </button>
-          <div className="my-1 border-t border-slate-100" />
+          <div className="my-1 border-t border-[#f0edff]" />
           <button
             type="button"
             onClick={() => {
               setOpen(false);
               onDelete();
             }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 cursor-pointer"
+            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-red-600 hover:bg-red-50 hover:text-red-700 transition-colors cursor-pointer group"
           >
-            <Trash2 size={14} className="text-red-500" />
-            <span>Delete</span>
+            <Trash2 size={14} className="text-red-400 group-hover:text-red-600 transition-colors" />
+            <span className="font-medium">Delete</span>
           </button>
         </div>
       )}
@@ -1355,6 +1374,7 @@ function ReviewPage({
   );
   const polishAbortRef = useRef(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const thumbStripRef = useRef<HTMLDivElement>(null);
   const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
   const slide = lecture.slides[index] || lecture.slides[0];
 
@@ -1362,6 +1382,39 @@ function ReviewPage({
     const nextIndex = lecture.slides.findIndex((item) => item.id === initialSlideId);
     if (nextIndex >= 0) setIndex(nextIndex);
   }, [initialSlideId, lecture.id, lecture.slides]);
+
+  useEffect(() => {
+    const activeThumb = thumbStripRef.current?.querySelector(".slide-thumb-active");
+    if (activeThumb instanceof HTMLElement) {
+      activeThumb.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    }
+  }, [index, lecture.id]);
+
+  useEffect(() => {
+    const onKeyNav = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (appearanceOpen || clearPersonalConfirm) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const delta = e.key === "ArrowLeft" ? -1 : 1;
+      const bounded = Math.max(0, Math.min(lecture.slides.length - 1, index + delta));
+      if (bounded !== index) {
+        setIndex(bounded);
+        onSlideChange(lecture.slides[bounded].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyNav);
+    return () => window.removeEventListener("keydown", onKeyNav);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm]);
 
   useEffect(() => {
     if (!appearanceOpen) setAppearanceDraft(appearance);
@@ -1423,7 +1476,7 @@ function ReviewPage({
         }
         if (item.transcript && item.transcript.length > 0) {
           const rawLines = item.transcript
-            .map((seg) => `- **${seg.speaker}** (${seg.time}): ${seg.text}`)
+            .map((seg) => `- (${seg.time}): ${seg.text}`)
             .join("\n");
           sections.push(`### Raw Transcript\n\n${rawLines}`);
         }
@@ -1474,7 +1527,7 @@ function ReviewPage({
             ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
                 .map(
                   (seg) =>
-                    `<p class="raw-line"><strong>${escapeHtml(seg.speaker)}</strong> <span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
+                    `<p class="raw-line"><span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
                 )
                 .join("")}</div>`
             : "";
@@ -1637,7 +1690,7 @@ function ReviewPage({
 
   const getSlideRawText = (targetSlide: Slide) =>
     targetSlide.transcript
-      .map((seg) => `${seg.speaker}: ${seg.text}`)
+      .map((seg) => `(${seg.time}) ${seg.text}`)
       .join("\n")
       .trim();
 
@@ -1869,7 +1922,7 @@ function ReviewPage({
               Next <ChevronRight size={16} />
             </Button>
           </div>
-          <div className="thumbnail-strip" aria-label="Lecture slides">
+          <div className="thumbnail-strip" ref={thumbStripRef} aria-label="Lecture slides">
             {lecture.slides.map((item, itemIndex) => (
               <button
                 key={item.id}
@@ -1936,20 +1989,12 @@ function ReviewPage({
                       : "No raw captions were captured for this slide."}
                   </p>
                 ) : (
-                  slide.transcript.map((segment) => {
-                    const speakerClean = segment.speaker
-                      ? segment.speaker.replace(/\bperson_add\b/gi, "").replace(/content_copy.*/gi, "").trim() || "You"
-                      : "You";
-                    return (
-                      <article className="transcript-segment" key={segment.id}>
-                        {liveAppearance.timestamps && <time>{segment.time}</time>}
-                        <div>
-                          <strong>{speakerClean}</strong>
-                          <p>{segment.text}</p>
-                        </div>
-                      </article>
-                    );
-                  })
+                  slide.transcript.map((segment) => (
+                    <article className="transcript-segment" key={segment.id}>
+                      {liveAppearance.timestamps && <time>{segment.time}</time>}
+                      <p>{segment.text}</p>
+                    </article>
+                  ))
                 )}
               </div>
             ) : (
@@ -2168,27 +2213,21 @@ function AppearanceDrawer({
           </button>
         </div>
         <div className="appearance-scroll">
-          <label className="drawer-field">
+          <div className="drawer-field">
             <span>Preset</span>
-            <select
+            <CustomSelect
               value={
                 Object.entries(presets).find(
                   ([, value]) => JSON.stringify(value) === JSON.stringify(draft),
                 )?.[0] || ""
               }
-              onChange={(event) => {
-                const preset = presets[event.target.value];
+              onChange={(val) => {
+                const preset = presets[val];
                 if (preset) onChange(preset);
               }}
-            >
-              <option value="" disabled>
-                Custom
-              </option>
-              {Object.keys(presets).map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </label>
+              options={Object.keys(presets).map((name) => ({ value: name, label: name }))}
+            />
+          </div>
           <ControlGroup title="Text size">
             <div className="drawer-segmented four">
               {([12, 14, 18, 22] as const).map((value) => (
@@ -2203,28 +2242,26 @@ function AppearanceDrawer({
             </div>
           </ControlGroup>
           <div className="drawer-field-pair">
-            <label className="drawer-field">
+            <div className="drawer-field">
               <span>Font family</span>
-              <select
+              <CustomSelect
                 value={draft.font}
-                onChange={(event) => set("font", event.target.value as Appearance["font"])}
-              >
-                {["DM Sans", "Arial", "Georgia"].map((font) => (
-                  <option key={font}>{font}</option>
-                ))}
-              </select>
-            </label>
-            <label className="drawer-field">
+                onChange={(val) => set("font", val as Appearance["font"])}
+                options={["DM Sans", "Arial", "Georgia"].map((font) => ({ value: font, label: font }))}
+              />
+            </div>
+            <div className="drawer-field">
               <span>Line spacing</span>
-              <select
-                value={draft.line}
-                onChange={(event) => set("line", Number(event.target.value) as Appearance["line"])}
-              >
-                <option value={1.2}>Compact</option>
-                <option value={1.6}>Normal</option>
-                <option value={1.8}>Comfortable</option>
-              </select>
-            </label>
+              <CustomSelect
+                value={String(draft.line)}
+                onChange={(val) => set("line", Number(val) as Appearance["line"])}
+                options={[
+                  { value: "1.2", label: "Compact (1.2)" },
+                  { value: "1.6", label: "Normal (1.6)" },
+                  { value: "1.8", label: "Comfortable (1.8)" },
+                ]}
+              />
+            </div>
           </div>
           <ControlGroup title="Text color">
             <div className="drawer-color-row">
@@ -2381,7 +2418,7 @@ function LibraryPage({
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("updated");
-  const [libraryView, setLibraryView] = useState<"recordings" | "folders">("recordings");
+  const [libraryView, setLibraryView] = useState<"folders" | "recordings">("folders");
   const [openFolderId, setOpenFolderId] = useState<string | null>(null);
   const [editor, setEditor] = useState<"create" | "edit" | null>(null);
   const [editingFolder, setEditingFolder] = useState<LibraryFolder | null>(null);
@@ -2397,7 +2434,7 @@ function LibraryPage({
   );
   const visibleRecordings = unassignedRecordings
     .filter((lecture) =>
-      `${lecture.title} ${lecture.instructor}`.toLowerCase().includes(query.toLowerCase()),
+      lecture.title.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) =>
       sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
@@ -2426,7 +2463,7 @@ function LibraryPage({
 
   const visibleLectures = folderLectures(openFolderId || "")
     .filter((lecture) =>
-      `${lecture.title} ${lecture.instructor}`.toLowerCase().includes(query.toLowerCase()),
+      lecture.title.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) =>
       sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
@@ -2541,7 +2578,7 @@ function LibraryPage({
         }
         if (item.transcript && item.transcript.length > 0) {
           const rawLines = item.transcript
-            .map((seg) => `- **${seg.speaker}** (${seg.time}): ${seg.text}`)
+            .map((seg) => `- (${seg.time}): ${seg.text}`)
             .join("\n");
           sections.push(`### Raw Transcript\n\n${rawLines}`);
         }
@@ -2628,7 +2665,6 @@ function LibraryPage({
                     <span>{formatDate(lecture.date)}</span>
                     <small>
                       <Clock3 size={12} /> {lecture.duration}
-                      <i>•</i> {lecture.instructor}
                     </small>
                     {bookmarks.some((item) => item.lectureId === lecture.id) && (
                       <em>
@@ -2639,6 +2675,7 @@ function LibraryPage({
                   </span>
                 </button>
                 <RowActionsDropdown
+                  className="document-menu"
                   onReview={() => onOpenLecture(lecture.id)}
                   onRename={() => setRenameLectureTarget(lecture)}
                   onMove={() => setMoveLecture(lecture)}
@@ -2654,7 +2691,7 @@ function LibraryPage({
             title={query ? "No lectures match your search" : "This folder is empty"}
             text={
               query
-                ? "Try a different lecture title or instructor."
+                ? "Try a different lecture title."
                 : "Move a saved lecture here or capture a new one."
             }
             action={
@@ -2738,19 +2775,6 @@ function LibraryPage({
       </section>
       <div className="library-view-switch" role="tablist" aria-label="Library view">
         <button
-          className={libraryView === "recordings" ? "active" : ""}
-          onClick={() => {
-            setLibraryView("recordings");
-            setQuery("");
-          }}
-          role="tab"
-          aria-selected={libraryView === "recordings"}
-        >
-          <FileText size={16} />
-          Recordings
-          <span>{unassignedRecordings.length}</span>
-        </button>
-        <button
           className={libraryView === "folders" ? "active" : ""}
           onClick={() => {
             setLibraryView("folders");
@@ -2762,6 +2786,19 @@ function LibraryPage({
           <FolderOpen size={16} />
           Folders
           <span>{folders.length}</span>
+        </button>
+        <button
+          className={libraryView === "recordings" ? "active" : ""}
+          onClick={() => {
+            setLibraryView("recordings");
+            setQuery("");
+          }}
+          role="tab"
+          aria-selected={libraryView === "recordings"}
+        >
+          <FileText size={16} />
+          Recordings
+          <span>{unassignedRecordings.length}</span>
         </button>
       </div>
       <LibraryToolbar
@@ -2776,59 +2813,7 @@ function LibraryPage({
         }
         lectureMode={libraryView === "recordings"}
       />
-      {libraryView === "recordings" ? (
-        <section className="recordings-view" role="tabpanel">
-          {visibleRecordings.length ? (
-            <div className="unorganized-list">
-              {visibleRecordings.map((lecture) => (
-                <article className="unorganized-recording" key={lecture.id}>
-                  <button className="unorganized-main" onClick={() => onOpenLecture(lecture.id)}>
-                    <span className="recording-icon">
-                      <FileText size={19} />
-                    </span>
-                    <span className="recording-copy">
-                      <strong>{lecture.title}</strong>
-                      <small>{lecture.instructor}</small>
-                    </span>
-                    <span className="recording-date">
-                      <CalendarDays size={13} /> {formatDate(lecture.date)}
-                    </span>
-                    <span className="recording-duration">
-                      <Clock3 size={13} /> {lecture.duration}
-                    </span>
-                  </button>
-                  <RowActionsDropdown
-                    onReview={() => onOpenLecture(lecture.id)}
-                    onRename={() => setRenameLectureTarget(lecture)}
-                    onMove={() => setMoveLecture(lecture)}
-                    onExport={() => exportLecture(lecture)}
-                    onDelete={() => setDeleteLectureTarget(lecture)}
-                  />
-                </article>
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={FileText}
-              title={query ? "No unfiled recordings match" : "No unfiled recordings"}
-              text={
-                query
-                  ? "Try another title or clear the recordings search."
-                  : "New lecture captures will appear here automatically."
-              }
-              action={
-                query ? (
-                  <Button variant="secondary" onClick={() => setQuery("")}>
-                    Clear search
-                  </Button>
-                ) : (
-                  <Button onClick={onCapture}>Capture Lecture</Button>
-                )
-              }
-            />
-          )}
-        </section>
-      ) : (
+      {libraryView === "folders" ? (
         <section role="tabpanel">
           <div className="collection-heading">
             <div>
@@ -2870,6 +2855,58 @@ function LibraryPage({
                 <Button variant="secondary" onClick={() => setQuery("")}>
                   Clear search
                 </Button>
+              }
+            />
+          )}
+        </section>
+      ) : (
+        <section className="recordings-view" role="tabpanel">
+          {visibleRecordings.length ? (
+            <div className="unorganized-list">
+              {visibleRecordings.map((lecture) => (
+                <article className="unorganized-recording" key={lecture.id}>
+                  <button className="unorganized-main" onClick={() => onOpenLecture(lecture.id)}>
+                    <span className="recording-icon">
+                      <FileText size={19} />
+                    </span>
+                    <span className="recording-copy">
+                      <strong>{lecture.title}</strong>
+                    </span>
+                    <span className="recording-date">
+                      <CalendarDays size={13} /> {formatDate(lecture.date)}
+                    </span>
+                    <span className="recording-duration">
+                      <Clock3 size={13} /> {lecture.duration}
+                    </span>
+                  </button>
+                  <RowActionsDropdown
+                    className="unorganized-menu"
+                    onReview={() => onOpenLecture(lecture.id)}
+                    onRename={() => setRenameLectureTarget(lecture)}
+                    onMove={() => setMoveLecture(lecture)}
+                    onExport={() => exportLecture(lecture)}
+                    onDelete={() => setDeleteLectureTarget(lecture)}
+                  />
+                </article>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={FileText}
+              title={query ? "No unfiled recordings match" : "No unfiled recordings"}
+              text={
+                query
+                  ? "Try another title or clear the recordings search."
+                  : "New lecture captures will appear here automatically."
+              }
+              action={
+                query ? (
+                  <Button variant="secondary" onClick={() => setQuery("")}>
+                    Clear search
+                  </Button>
+                ) : (
+                  <Button onClick={onCapture}>Capture Lecture</Button>
+                )
               }
             />
           )}
@@ -3039,6 +3076,7 @@ function FolderCard({
       </button>
       {!preview && !system && (
         <FolderActionsDropdown
+          className="folder-menu"
           onOpen={onOpen || (() => {})}
           onEdit={onEdit || (() => {})}
           onReorder={onReorder || (() => {})}
@@ -3254,7 +3292,6 @@ function SearchPage({
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"keyword" | "smart">("keyword");
   const [subject, setSubject] = useState("all");
-  const [instructor, setInstructor] = useState("all");
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [sort, setSort] = useState("relevance");
   const smartTerms: Record<string, string[]> = {
@@ -3286,7 +3323,6 @@ function SearchPage({
       ({ lecture, slide, haystack }) =>
         (!query || terms.some((term) => haystack.toLowerCase().includes(term.toLowerCase()))) &&
         (subject === "all" || lecture.subjectId === subject) &&
-        (instructor === "all" || lecture.instructor === instructor) &&
         (!bookmarkedOnly ||
           bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id)),
     )
@@ -3298,7 +3334,6 @@ function SearchPage({
   const clear = () => {
     setQuery("");
     setSubject("all");
-    setInstructor("all");
     setBookmarkedOnly(false);
   };
 
@@ -3332,17 +3367,6 @@ function SearchPage({
           options={[
             { value: "all", label: "All subjects" },
             ...subjects.map((item) => ({ value: item.id, label: item.code })),
-          ]}
-        />
-        <CustomSelect
-          value={instructor}
-          onChange={setInstructor}
-          options={[
-            { value: "all", label: "All instructors" },
-            ...Array.from(new Set(lectures.map((item) => item.instructor))).map((item) => ({
-              value: item,
-              label: item,
-            })),
           ]}
         />
         <label className="checkbox-filter">
@@ -3381,7 +3405,7 @@ function SearchPage({
                   </div>
                   <h3>{slide.title}</h3>
                   <p className="result-lecture">
-                    {lecture.title} <span>•</span> {lecture.instructor}
+                    {lecture.title}
                   </p>
                   <p>{highlight(slide.transcript[0]?.text || stripHtml(slide.polished), terms)}</p>
                 </div>
@@ -3452,7 +3476,7 @@ function BookmarksPage({
       <section className="page-heading split-heading">
         <div>
           <h1>Bookmarks</h1>
-          <p>{bookmarks.length} saved moments across your local library.</p>
+          <p>{bookmarks.length} saved moments</p>
         </div>
       
       </section>
@@ -3602,31 +3626,28 @@ function SettingsPage({
               <strong>Local AI polishing model</strong>
               <p>Runs fully on-device via WebGPU (with automatic WASM CPU fallback).</p>
             </div>
-            <select
-              aria-label="Local AI polishing model"
+            <CustomSelect
               value={aiModel}
-              onChange={(event) => onAiModelChange(event.target.value as LocalAiModelId)}
-            >
-              <option value="Qwen2.5-0.5B-Instruct">
-                Qwen2.5-0.5B-Instruct (Default · ~350MB, Taglish)
-              </option>
-              <option value="SmolLM2-360M-Instruct">
-                SmolLM2-360M-Instruct (Lightweight · ~220MB)
-              </option>
-            </select>
+              onChange={(val) => onAiModelChange(val as LocalAiModelId)}
+              options={[
+                { value: "Qwen2.5-0.5B-Instruct", label: "Qwen2.5-0.5B-Instruct (Default · ~350MB, Taglish)" },
+                { value: "SmolLM2-360M-Instruct", label: "SmolLM2-360M-Instruct (Lightweight · ~220MB)" },
+              ]}
+            />
           </div>
           <div className="settings-row">
             <div>
               <strong>Caption source</strong>
               <p>Visible Meet captions are the primary source.</p>
             </div>
-            <select
+            <CustomSelect
               value={captionSource}
-              onChange={(event) => setCaptionSource(event.target.value as "meet" | "local")}
-            >
-              <option value="meet">Google Meet captions</option>
-              <option value="local">Local Whisper fallback (Phase 4)</option>
-            </select>
+              onChange={(val) => setCaptionSource(val as "meet" | "local")}
+              options={[
+                { value: "meet", label: "Google Meet captions" },
+                { value: "local", label: "Local Whisper fallback (Phase 4)" },
+              ]}
+            />
           </div>
         </div>
       )}
@@ -3648,7 +3669,7 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
       MonitorPlay,
     ],
     [
-      "Confirm instructor permission",
+      "Confirm capture permission",
       "JotDown reminds you, but it cannot independently verify consent.",
       ShieldCheck,
     ],
@@ -3878,7 +3899,7 @@ function PrivacyPage({
   const markdown = active
     .map(
       (lecture) =>
-        `# ${lecture.title}\n\n${lecture.instructor} · ${formatDate(lecture.date)}\n\n${lecture.slides.map((slide) => `## Slide ${slide.number}: ${slide.title}\n\n${stripHtml(slide.polished)}\n\n> ${slide.transcript.map((item) => item.text).join(" ")}`).join("\n\n")}`,
+        `# ${lecture.title}\n\n${formatDate(lecture.date)}\n\n${lecture.slides.map((slide) => `## Slide ${slide.number}: ${slide.title}\n\n${stripHtml(slide.polished)}\n\n> ${slide.transcript.map((item) => item.text).join(" ")}`).join("\n\n")}`,
     )
     .join("\n\n---\n\n");
   const removeSelected = () => {
@@ -3969,13 +3990,17 @@ function PrivacyPage({
               </div>
               <Settings2 size={22} />
             </div>
-            <label>
-              Caption source preference
-              <select defaultValue="meet">
-                <option value="meet">Google Meet live captions</option>
-                <option value="local">Proposed local fallback</option>
-              </select>
-            </label>
+            <div className="drawer-field">
+              <span>Caption source preference</span>
+              <CustomSelect
+                value="meet"
+                onChange={() => {}}
+                options={[
+                  { value: "meet", label: "Google Meet live captions" },
+                  { value: "local", label: "Local Whisper fallback (Phase 4)" },
+                ]}
+              />
+            </div>
             <div className="setting-row">
               <span>
                 <strong>Session consent reminder</strong>
@@ -3988,8 +4013,7 @@ function PrivacyPage({
             <div className="info-callout">
               <Info size={16} />
               <p>
-                JotDown cannot independently verify instructor permission. The local fallback is
-                proposed and simulated.
+                Captures and AI notes are stored and processed locally for personal study.
               </p>
             </div>
           </section>
@@ -4249,24 +4273,23 @@ function CustomizePage({
           </ControlGroup>
           <div className="control-pair">
             <ControlGroup title="Font Family">
-              <select
+              <CustomSelect
                 value={draft.font}
-                onChange={(e) => set("font", e.target.value as Appearance["font"])}
-              >
-                {["DM Sans", "Arial", "Georgia"].map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
+                onChange={(val) => set("font", val as Appearance["font"])}
+                options={["DM Sans", "Arial", "Georgia"].map((item) => ({ value: item, label: item }))}
+              />
             </ControlGroup>
             <ControlGroup title="Line Spacing">
-              <select
-                value={draft.line}
-                onChange={(e) => set("line", Number(e.target.value) as Appearance["line"])}
-              >
-                {[1.2, 1.4, 1.6, 1.8].map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
+              <CustomSelect
+                value={String(draft.line)}
+                onChange={(val) => set("line", Number(val) as Appearance["line"])}
+                options={[
+                  { value: "1.2", label: "1.2" },
+                  { value: "1.4", label: "1.4" },
+                  { value: "1.6", label: "1.6" },
+                  { value: "1.8", label: "1.8" },
+                ]}
+              />
             </ControlGroup>
           </div>
           <ControlGroup title="Paragraph Spacing" description={`${draft.paragraph}px`}>
@@ -4354,7 +4377,7 @@ function CustomizePage({
               <span>
                 <b>IT 314</b> Lecture 4
               </span>
-              <small>Client–Server Architecture · Engr. R. Santos</small>
+              <small>Client–Server Architecture</small>
             </div>
             <div className="tabs preview-tabs">
               <button
@@ -4401,7 +4424,7 @@ function CustomizePage({
                     <LockKeyhole size={15} /> Read-only source
                   </div>
                   <p>
-                    <strong>Engr. R. Santos:</strong> “For the exam, I may give you an interaction
+                    “For the exam, I may give you an interaction
                     and ask you to trace it from browser to server, then back.”
                   </p>
                 </>
