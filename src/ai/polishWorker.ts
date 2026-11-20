@@ -150,23 +150,40 @@ async function getGenerator(modelId: LocalAiModelId, requestId: string) {
   return generatorPromise;
 }
 
+function stripTimestamps(raw: string): string {
+  return raw.replace(/\(\d{1,2}:\d{2}(?::\d{2})?\)\s*/g, "").replace(/\s+/g, " ").trim();
+}
+
 function buildMessages(req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>) {
-  const trimmedTranscript = req.rawTranscript.trim().slice(0, 2200);
-  const contextLine = req.previousSummary
-    ? `Previous slide context (for continuity only, do not repeat): ${req.previousSummary}\n\n`
-    : "";
+  const cleanTranscript = stripTimestamps(req.rawTranscript).slice(0, 1800);
 
   return [
     {
       role: "system",
       content:
-        "You are a concise lecture note assistant for college students. Clean up the raw speech-to-text transcript for this single slide into clear, structured study notes. Repair obvious phonetic speech-to-text mishearings (e.g., garbled English/Taglish words or misheard technical terms) using the surrounding sentence context, and smooth Taglish phrasing into clear English while preserving real technical terms and names. Never invent new facts not implied by the transcript. Format using a short '### Heading', one concise summary sentence, and 2-4 bullet points ('- ').",
+        "You are a strict lecture note cleaner. Rewrite ONLY the ideas stated in the transcript below into concise study notes. Fix obvious speech-to-text typos using context, but NEVER add outside facts, history, or references. Do NOT write Conclusion, Next Steps, or References. Output EXACTLY:\n### <Short 3-7 word topic title>\n<One short summary sentence.>\n- <Key point 1>\n- <Key point 2>\n- <Key point 3>",
     },
     {
       role: "user",
-      content: `${contextLine}Slide ${req.slideNumber}: ${req.slideTitle}\nRaw transcript:\n${trimmedTranscript}\n\nWrite clean, concise study notes:`,
+      content: `Transcript:\n${cleanTranscript}\n\nClean study notes:`,
     },
   ];
+}
+
+function trimIncompleteTail(markdown: string): string {
+  const lines = markdown.trim().split("\n");
+  if (lines.length <= 1) return markdown.trim();
+  const last = lines[lines.length - 1].trim();
+  // If the last line was cut off mid-word/phrase (no terminal punctuation and not a short heading)
+  if (last && !/^#{1,4}\s/.test(last) && !/[.!?)"']$/.test(last)) {
+    const lastPunct = Math.max(last.lastIndexOf("."), last.lastIndexOf("!"), last.lastIndexOf("?"));
+    if (lastPunct > 15) {
+      lines[lines.length - 1] = last.slice(0, lastPunct + 1);
+    } else {
+      lines.pop();
+    }
+  }
+  return lines.join("\n").trim();
 }
 
 function extractGeneratedText(output: any): string {
@@ -195,6 +212,20 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
   if (req.type !== "POLISH_SLIDE") return;
 
   try {
+    // Skip LLM on tiny transcripts (< 6 words) so tiny models never hallucinate essays out of 1-5 words
+    const plainWords = stripTimestamps(req.rawTranscript).split(/\s+/).filter(Boolean);
+    if (plainWords.length < 6) {
+      const cleanLine = stripTimestamps(req.rawTranscript);
+      self.postMessage({
+        type: "RESULT",
+        requestId: req.requestId,
+        markdown: `### ${req.slideTitle || `Slide ${req.slideNumber}`}\n${cleanLine}`,
+        device: loadedDevice,
+        modelId: req.modelId,
+      });
+      return;
+    }
+
     const generator = await getGenerator(req.modelId, req.requestId);
 
     self.postMessage({
@@ -209,12 +240,13 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
 
     const messages = buildMessages(req);
     const output = await generator(messages, {
-      max_new_tokens: 220,
+      max_new_tokens: 140,
       do_sample: false,
       return_full_text: false,
     });
 
-    const markdown = extractGeneratedText(output);
+    const rawMarkdown = extractGeneratedText(output);
+    const markdown = trimIncompleteTail(rawMarkdown);
     if (!markdown) {
       throw new Error("Model returned an empty response.");
     }

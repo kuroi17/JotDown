@@ -55,7 +55,13 @@ export function markdownToSafeHtml(markdown: string, fallbackHeading: string): s
     const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
     if (headingMatch) {
       closeList();
-      parts.push(`<h3>${formatInline(headingMatch[1])}</h3>`);
+      const headingText = headingMatch[1].trim();
+      // Only render concise titles as <h3>; prevent full paragraphs prefixed with ### from turning into giant bold text
+      if (headingText.length <= 75) {
+        parts.push(`<h3>${formatInline(headingText)}</h3>`);
+      } else {
+        parts.push(`<p>${formatInline(headingText)}</p>`);
+      }
       continue;
     }
 

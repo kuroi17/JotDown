@@ -136,12 +136,23 @@ export function normalizeAppearance(raw?: Partial<Appearance>): Appearance {
   return merged;
 }
 
+async function upsertStore<T>(storeName: StoreName, items: T[]): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(storeName, "readwrite");
+  const store = tx.objectStore(storeName);
+  for (const item of items) {
+    store.put(item);
+  }
+  await txDone(tx);
+}
+
 // --- Lectures ---
 export const getAllLectures = () => getAllFromStore<Lecture>("lectures");
 export const getLecture = (id: string) => getByKey<Lecture>("lectures", id);
 export const putLecture = (lecture: Lecture) => putOne("lectures", lecture);
 export const deleteLecture = (id: string) => deleteOne("lectures", id);
-export const syncLectures = (lectures: Lecture[]) => replaceStore("lectures", lectures);
+// Non-destructive upsert: never calls store.clear(), so background-captured recordings are never wiped
+export const syncLectures = (lectures: Lecture[]) => upsertStore("lectures", lectures);
 
 // --- Bookmarks ---
 export const getAllBookmarks = () => getAllFromStore<Bookmark>("bookmarks");

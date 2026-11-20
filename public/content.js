@@ -556,6 +556,54 @@
     return Boolean(na && nb && na === nb);
   }
 
+  // Find the word index in nextWords where prevWords ended (for clean slide boundaries)
+  function findSlideStartWordIndex(prevWords, nextWords) {
+    if (prevWords.length === 0 || nextWords.length === 0) return 0;
+
+    // 1. Check if the tail anchor (4 -> 2 words) of prevWords appears inside nextWords
+    for (let trim = 0; trim <= Math.min(2, prevWords.length - 1); trim++) {
+      const pLen = prevWords.length - trim;
+      for (const anchorLen of [4, 3, 2]) {
+        if (pLen < anchorLen || nextWords.length < anchorLen) continue;
+        for (let pos = nextWords.length - anchorLen; pos >= 0; pos--) {
+          let ok = true;
+          for (let i = 0; i < anchorLen; i++) {
+            if (!wordsMatch(prevWords[pLen - anchorLen + i], nextWords[pos + i])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) return pos + anchorLen;
+        }
+      }
+    }
+
+    // 2. Common prefix fallback
+    let lcp = 0;
+    const minLen = Math.min(prevWords.length, nextWords.length);
+    while (lcp < minLen && wordsMatch(prevWords[lcp], nextWords[lcp])) lcp++;
+    if (lcp > 0) return lcp;
+
+    // 3. Brand new caption block (no overlap)
+    return 0;
+  }
+
+  // Locate a previously saved 2-4 word boundary anchor inside nextWords (in case Meet trimmed the front)
+  function locateAnchorEnd(anchorWords, nextWords) {
+    if (!anchorWords || anchorWords.length < 2 || nextWords.length < anchorWords.length) return -1;
+    for (let pos = nextWords.length - anchorWords.length; pos >= 0; pos--) {
+      let ok = true;
+      for (let i = 0; i < anchorWords.length; i++) {
+        if (!wordsMatch(anchorWords[i], nextWords[pos + i])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return pos + anchorWords.length;
+    }
+    return -1;
+  }
+
   function cleanCaptionSlice(raw) {
     return (raw || "").replace(/^[\s.,;:!?–—-]+/, "").trim();
   }
@@ -720,6 +768,8 @@
             segmentId: `cap-${Date.now()}-${captionSeq}`,
             slideId: activeSlideId,
             speaker,
+            slideStartWordIndex: 0,
+            slideAnchorWords: [],
             lastFullText: fullText,
             text: initialSlice,
             lastSentText: "",
@@ -728,7 +778,7 @@
           captionNodeState.set(node, record);
         } else if (record.slideId !== activeSlideId) {
           // Slide changed while this speaker's DOM node stayed mounted:
-          // extract only newly spoken whole words for the new slide (never cuts mid-word)
+          // anchor the exact word boundary in Meet's full text so this slide gets ONLY new speech
           if (record.segmentId) {
             const stale = pendingCaptionFlushes.get(record.segmentId);
             if (stale) {
@@ -737,14 +787,21 @@
             }
           }
 
-          const deltaSlice = extractWordDelta(record.lastFullText, fullText);
+          const prevWords = (record.lastFullText || "").trim().split(/\s+/).filter(Boolean);
+          const nextWords = (fullText || "").trim().split(/\s+/).filter(Boolean);
+          const startIdx = findSlideStartWordIndex(prevWords, nextWords);
+          const anchorWords = nextWords.slice(Math.max(0, startIdx - 4), startIdx);
+
           record.slideId = activeSlideId;
+          record.slideStartWordIndex = startIdx;
+          record.slideAnchorWords = anchorWords;
           record.lastFullText = fullText;
           record.speaker = speaker;
           record.segmentId = null;
           record.text = "";
           record.lastSentText = "";
 
+          const deltaSlice = cleanCaptionSlice(nextWords.slice(startIdx).join(" "));
           if (!deltaSlice || isIgnoredUiText(deltaSlice)) continue;
 
           captionSeq++;
@@ -755,23 +812,44 @@
           if (record.lastFullText === fullText && record.speaker === speaker) continue;
 
           const prevFull = record.lastFullText;
+          const prevWords = (prevFull || "").trim().split(/\s+/).filter(Boolean);
+          const nextWords = (fullText || "").trim().split(/\s+/).filter(Boolean);
           record.lastFullText = fullText;
           record.speaker = speaker;
 
-          // Append-only rolling merge: preserves all earlier sentences even when Meet trims the top of the caption box
-          const mergedText = record.text
-            ? mergeRollingCaption(record.text, prevFull, fullText)
-            : extractWordDelta(prevFull, fullText);
+          // Prefer slicing directly from Meet's latest finalized fullText at this slide's start anchor
+          // so interim guesses ("commun.") are cleanly replaced by Meet's final word ("communication") with zero stutters.
+          let nextSlice = "";
+          if (record.slideStartWordIndex === 0) {
+            // Check if Meet kept the full text intact (same start or grew) vs rolled off the front
+            const keptStart =
+              nextWords.length >= Math.max(1, prevWords.length - 2) &&
+              (prevWords.length === 0 || wordsMatch(prevWords[0], nextWords[0]));
+            nextSlice = keptStart
+              ? cleanCaptionSlice(nextWords.join(" "))
+              : mergeRollingCaption(record.text, prevFull, fullText);
+          } else {
+            const relocated = locateAnchorEnd(record.slideAnchorWords, nextWords);
+            if (relocated !== -1) {
+              record.slideStartWordIndex = relocated;
+              nextSlice = cleanCaptionSlice(nextWords.slice(relocated).join(" "));
+            } else if (nextWords.length >= record.slideStartWordIndex) {
+              nextSlice = cleanCaptionSlice(nextWords.slice(record.slideStartWordIndex).join(" "));
+            } else {
+              // Meet trimmed past this slide's start anchor -> fall back to append-only merge
+              nextSlice = mergeRollingCaption(record.text, prevFull, fullText);
+            }
+          }
 
-          if (!mergedText || isIgnoredUiText(mergedText)) continue;
-          if (mergedText === record.text) continue;
+          if (!nextSlice || isIgnoredUiText(nextSlice)) continue;
+          if (nextSlice === record.text) continue;
 
           if (!record.segmentId) {
             captionSeq++;
             record.segmentId = `cap-${Date.now()}-${captionSeq}`;
             record.time = formatTime(seconds);
           }
-          record.text = mergedText;
+          record.text = nextSlice;
         }
 
         // Schedule debounced flush (or flush immediately if text grew substantially)

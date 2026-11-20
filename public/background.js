@@ -355,8 +355,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           typeof existing._splitOffset === "number" && segment.text.length > existing._splitOffset
             ? segment.text.slice(existing._splitOffset).replace(/^[\s.,;:!?–—-]+/, "").trim() || existing.text
             : segment.text;
-        // Append-only protection: never shrink an already-captured slide caption due to Meet DOM rolling window
-        if (nextText.length + 12 < (existing.text || "").length && !existing.text.endsWith(nextText)) {
+        // Protect against catastrophic overwrite while allowing normal Meet interim->final word refinements
+        if (nextText.length < (existing.text || "").length * 0.5 && !existing.text.endsWith(nextText)) {
           nextText = existing.text;
         }
         targetSlide.transcript[existingIdx] = {

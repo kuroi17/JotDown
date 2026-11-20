@@ -1741,9 +1741,6 @@ function ReviewPage({
     }
 
     polishAbortRef.current = false;
-    const prevSlide = index > 0 ? lecture.slides[index - 1] : null;
-    const prevSummary = prevSlide ? stripHtml(prevSlide.polished).slice(0, 160) : undefined;
-
     setPolishStatus({ message: `Starting ${aiModel}…`, progress: 5 });
 
     try {
@@ -1753,7 +1750,6 @@ function ReviewPage({
           slideNumber: slide.number,
           slideTitle: slide.title,
           rawTranscript: rawText,
-          previousSummary: prevSummary,
         },
         (p: PolishProgress) => {
           if (!polishAbortRef.current) {
@@ -1788,7 +1784,6 @@ function ReviewPage({
     }
 
     polishAbortRef.current = false;
-    let previousSummary: string | undefined;
     let completed = 0;
 
     try {
@@ -1806,7 +1801,6 @@ function ReviewPage({
             slideNumber: target.number,
             slideTitle: target.title,
             rawTranscript: getSlideRawText(target),
-            previousSummary,
           },
           (p: PolishProgress) => {
             if (polishAbortRef.current) return;
@@ -1826,7 +1820,6 @@ function ReviewPage({
 
         if (polishAbortRef.current) return;
         onUpdateSlide({ ...target, polished: result.html });
-        previousSummary = result.summary;
         completed++;
       }
 
