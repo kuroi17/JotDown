@@ -1602,8 +1602,8 @@ function ReviewPage({
     }
     header {
       border-bottom: 1px solid #e2e8f0;
-      padding-bottom: 12px;
-      margin-bottom: 20px;
+      padding-bottom: 8px;
+      margin-bottom: 14px;
     }
     h1 {
       font-size: 22px;
@@ -1615,8 +1615,6 @@ function ReviewPage({
       color: #64748b;
     }
     .slide {
-      break-inside: avoid;
-      page-break-inside: avoid;
       margin-bottom: 20px;
       padding-bottom: 16px;
       border-bottom: 1px solid #e2e8f0;
@@ -1626,6 +1624,12 @@ function ReviewPage({
       justify-content: space-between;
       align-items: baseline;
       margin-bottom: 8px;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    .slide-head, .slide-shot {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .slide-head h2 {
       font-size: 15px;
@@ -1744,12 +1748,21 @@ function ReviewPage({
     setPolishStatus({ message: `Starting ${aiModel}…`, progress: 5 });
 
     try {
+      const prevIdx = lecture.slides.findIndex((s) => s.id === slide.id) - 1;
+      const prevSlide = prevIdx >= 0 ? lecture.slides[prevIdx] : undefined;
+      const prevSummary =
+        prevSlide && !isPlaceholderPolished(prevSlide.polished)
+          ? stripHtml(prevSlide.polished).slice(0, 180)
+          : undefined;
+
       const result = await polishSlideLocally(
         {
           modelId: aiModel,
           slideNumber: slide.number,
           slideTitle: slide.title,
+          lectureTitle: lecture.title,
           rawTranscript: rawText,
+          previousSummary: prevSummary,
         },
         (p: PolishProgress) => {
           if (!polishAbortRef.current) {
@@ -1785,6 +1798,7 @@ function ReviewPage({
 
     polishAbortRef.current = false;
     let completed = 0;
+    let carryOverSummary: string | undefined;
 
     try {
       for (const target of candidates) {
@@ -1800,7 +1814,9 @@ function ReviewPage({
             modelId: aiModel,
             slideNumber: target.number,
             slideTitle: target.title,
+            lectureTitle: lecture.title,
             rawTranscript: getSlideRawText(target),
+            previousSummary: carryOverSummary,
           },
           (p: PolishProgress) => {
             if (polishAbortRef.current) return;
@@ -1819,6 +1835,7 @@ function ReviewPage({
         );
 
         if (polishAbortRef.current) return;
+        carryOverSummary = result.summary || carryOverSummary;
         onUpdateSlide({ ...target, polished: result.html });
         completed++;
       }

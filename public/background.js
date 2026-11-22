@@ -440,12 +440,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
           });
         } else {
-          targetSlide.transcript.push({
-            id: segment.id,
-            time: segment.time || "00:00",
-            speaker: segment.speaker || "Speaker",
-            text: segment.text,
-          });
+          // Deduplicate against recent segment if identical or extending text
+          const lastSeg = targetSlide.transcript[targetSlide.transcript.length - 1];
+          if (
+            lastSeg &&
+            lastSeg.speaker === (segment.speaker || "Speaker") &&
+            (lastSeg.text === segment.text ||
+              lastSeg.text.endsWith(segment.text) ||
+              segment.text.startsWith(lastSeg.text))
+          ) {
+            lastSeg.text = segment.text.length > lastSeg.text.length ? segment.text : lastSeg.text;
+          } else {
+            targetSlide.transcript.push({
+              id: segment.id,
+              time: segment.time || "00:00",
+              speaker: segment.speaker || "Speaker",
+              text: segment.text,
+            });
+          }
         }
       }
 

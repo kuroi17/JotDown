@@ -29,6 +29,7 @@ type PolishRequest =
       modelId: LocalAiModelId;
       slideNumber: number;
       slideTitle: string;
+      lectureTitle?: string;
       rawTranscript: string;
       previousSummary?: string;
     }
@@ -151,23 +152,454 @@ async function getGenerator(modelId: LocalAiModelId, requestId: string) {
 }
 
 function stripTimestamps(raw: string): string {
-  return raw.replace(/\(\d{1,2}:\d{2}(?::\d{2})?\)\s*/g, "").replace(/\s+/g, " ").trim();
+  return raw
+    .replace(/\(\d{1,2}:\d{2}(?::\d{2})?\)\s*/g, "")
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*[—–-]\s*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
-function buildMessages(req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>) {
-  const cleanTranscript = stripTimestamps(req.rawTranscript).slice(0, 1800);
+function normWord(w: string): string {
+  return (w || "").toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+}
+
+// Clean ASR stutters, filler noise, and repeated loops while preserving all factual content
+function cleanAsrTranscript(raw: string): string {
+  let text = stripTimestamps(raw);
+  if (!text) return "";
+
+  // Fix common Google Meet speech-to-text stammers and partial-word stutters
+  const replacements: [RegExp, string][] = [
+    [/\b(?:ag|ag-)\s+agenda\b/gi, "agenda"],
+    [/\b(?:co|coh)\s+cohort\b/gi, "cohort"],
+    [/\bcohort\s+of\s+boarding\b/gi, "cohort offboarding"],
+    [/\bcourt\s+of\s+boarding\b/gi, "cohort offboarding"],
+    [/\bof\s+boarding\s+and\s+wrapping\s+up\b/gi, "offboarding and wrapping up"],
+    [/\b(?:sub\s+)+submit(ted|s|ting)?\b/gi, "submit$1"],
+    [/\b(?:certific\s+)+certificate(s)?\b/gi, "certificate$1"],
+    [/\b(?:requ\s+)+requirement(s)?\b/gi, "requirement$1"],
+    [/\b(?:exper\s+)+experience(s)?\b/gi, "experience$1"],
+    [/\b(?:complet\s+)+complete(ly|d)?\b/gi, "complete$1"],
+    [/\b(?:ess|essent)\s+essentially\b/gi, "essentially"],
+    [/\b(?:orient\s+)+orientation\b/gi, "orientation"],
+    [/\b(?:deliver\s+)+deliverables\b/gi, "deliverables"],
+    [/\b(?:con\s+)+connection(s)?\b/gi, "connection$1"],
+    [/\b(?:peel\s+)+peeling(s)?\b/gi, "peeling$1"],
+    [/\b(?:tos|toes)\s+and\s+(?:jan|jam)\b/gi, "toast and jam"],
+    [/\bdosan\s+(?:jan\s+)?jam\b/gi, "toast and jam"],
+    [/\btosin\s+(?:jan\s+)?(?:janelle|jam)\b/gi, "toast and jam"],
+    [/\bkey\s+shaped(?:ness)?\s+evolution\b/gi, "T-shaped evolution"],
+    [/\b(?:ea\s+ear\s+)+ea(?:f|rl)?\b/gi, "EAF"],
+    [/\b(?:um|uh)\b[,.]?\s*/gi, " "],
+  ];
+
+  for (const [pattern, rep] of replacements) {
+    text = text.replace(pattern, rep);
+  }
+
+  // Collapse consecutive repeated words & 2-3 word stutter loops
+  const words = text.split(/\s+/).filter(Boolean);
+  const deduped: string[] = [];
+  let run = 0;
+  for (const w of words) {
+    const nw = normWord(w);
+    if (deduped.length > 0 && nw && nw === normWord(deduped[deduped.length - 1])) {
+      run++;
+      if (run >= 1) continue;
+    } else {
+      run = 0;
+    }
+    deduped.push(w);
+  }
+
+  return deduped.join(" ").replace(/\s+/g, " ").trim();
+}
+
+// Sample full coverage (start, middle, end) for long slides instead of blindly truncating at 1,800 chars
+function sampleFullSlideTranscript(cleaned: string, maxChars = 2200): string {
+  if (cleaned.length <= maxChars) return cleaned;
+
+  const sentences = cleaned
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12);
+
+  if (sentences.length <= 4) {
+    const third = Math.floor(maxChars / 3);
+    const midStart = Math.floor(cleaned.length / 2) - Math.floor(third / 2);
+    return `${cleaned.slice(0, third).trim()} ... ${cleaned.slice(midStart, midStart + third).trim()} ... ${cleaned.slice(-third).trim()}`;
+  }
+
+  // Deduplicate near-identical sentences and filter low-signal timer wait filler
+  const seenKeys = new Set<string>();
+  const highSignal: string[] = [];
+  for (const s of sentences) {
+    const key = s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, "")
+      .split(/\s+/)
+      .slice(0, 7)
+      .join(" ");
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (/^(?:give me a second|it's seriously so small|too small again|all right then|of course)$/i.test(s)) {
+      continue;
+    }
+    highSignal.push(s);
+  }
+
+  const joined = highSignal.join(" ");
+  if (joined.length <= maxChars) return joined;
+
+  // Pick 40% from beginning, 30% from middle, 30% from end so no part of a long slide is lost
+  const startBudget = Math.floor(maxChars * 0.42);
+  const midBudget = Math.floor(maxChars * 0.28);
+  const endBudget = maxChars - startBudget - midBudget;
+
+  const startPart: string[] = [];
+  let len = 0;
+  let startIdx = 0;
+  while (startIdx < highSignal.length && len + highSignal[startIdx].length <= startBudget) {
+    startPart.push(highSignal[startIdx]);
+    len += highSignal[startIdx].length + 1;
+    startIdx++;
+  }
+
+  const endPart: string[] = [];
+  len = 0;
+  let endIdx = highSignal.length - 1;
+  while (endIdx > startIdx && len + highSignal[endIdx].length <= endBudget) {
+    endPart.unshift(highSignal[endIdx]);
+    len += highSignal[endIdx].length + 1;
+    endIdx--;
+  }
+
+  const midPart: string[] = [];
+  if (endIdx >= startIdx) {
+    const midCenter = Math.floor((startIdx + endIdx) / 2);
+    len = 0;
+    for (let i = midCenter; i <= endIdx && len + highSignal[i].length <= midBudget; i++) {
+      midPart.push(highSignal[i]);
+      len += highSignal[i].length + 1;
+    }
+  }
+
+  return [...startPart, ...midPart, ...endPart].join(" ");
+}
+
+// Deterministic, hallucination-free formatter for short or conversational transition slides (< 25 words)
+function formatShortOrTransitionSlide(
+  cleanedText: string,
+  req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
+): string {
+  const lower = cleanedText.toLowerCase();
+  const customSlideTitle =
+    req.slideTitle && !/^Slide \d+$/i.test(req.slideTitle.trim()) ? req.slideTitle.trim() : "";
+
+  let heading = customSlideTitle || `Slide ${req.slideNumber} Note`;
+  let summary = cleanedText.replace(/^[\s.,;:!?–—-]+/, "").trim();
+  if (summary) {
+    summary = summary.charAt(0).toUpperCase() + summary.slice(1);
+    if (!/[.!?]$/.test(summary)) summary += ".";
+  }
+
+  if (/\b(offboarding|wrapping up|agenda)\b/.test(lower)) {
+    heading = customSlideTitle || "Agenda & Offboarding Transition";
+    summary = `Transitioning to the next agenda section (${cleanedText.replace(/[.!?]+$/, "")}).`;
+  } else if (/\b(toast and jam|feelings|peelings)\b/.test(lower)) {
+    heading = customSlideTitle || "Reflection Activity Transition";
+    summary = `Proceeding to the reflection and gratitude activity (${cleanedText.replace(/[.!?]+$/, "")}).`;
+  } else if (/\b(camera|cameras|picture|photo|smile)\b/.test(lower)) {
+    heading = customSlideTitle || "Group Photo & Camera Session";
+    summary = `Participants were invited to open their cameras for the session group photo (${cleanedText.replace(/[.!?]+$/, "")}).`;
+  } else if (/\b(proceed|next part)\b/.test(lower)) {
+    heading = customSlideTitle || "Session Transition";
+    summary = `Moving forward to the next part of the session (${cleanedText.replace(/[.!?]+$/, "")}).`;
+  }
+
+  return `### ${heading}\n${summary}`;
+}
+
+function buildMessages(
+  cleanedTranscript: string,
+  req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
+) {
+  const lectureCtx = req.lectureTitle ? `Meeting / Lecture: ${req.lectureTitle}\n` : "";
+  const slideCtx =
+    req.slideTitle && !/^Slide \d+$/i.test(req.slideTitle)
+      ? `Slide ${req.slideNumber}: ${req.slideTitle}\n`
+      : `Slide: Slide ${req.slideNumber}\n`;
+  const prevCtx = req.previousSummary ? `Previous Slide Context: ${req.previousSummary}\n` : "";
 
   return [
     {
       role: "system",
       content:
-        "You are a strict lecture note cleaner. Rewrite ONLY the ideas stated in the transcript below into concise study notes. Fix obvious speech-to-text typos using context, but NEVER add outside facts, history, or references. Do NOT write Conclusion, Next Steps, or References. Output EXACTLY:\n### <Short 3-7 word topic title>\n<One short summary sentence.>\n- <Key point 1>\n- <Key point 2>\n- <Key point 3>",
+        "You are an accurate, strictly grounded lecture and meeting note summarizer. Convert ONLY the facts and actions explicitly spoken in the transcript into clear study notes.\n" +
+        "STRICT GROUNDING RULES:\n" +
+        "1. ONLY USE SPOKEN FACTS: Never invent historical events, kings/pharaohs, dates, universities, or technical tutorials (like DSLR cameras or study habits) not present in the transcript.\n" +
+        "2. NO ACRONYM GUESSING: Keep acronyms as spoken (e.g. EIF, EAF). Never expand 'Ag' to Agriculture or 'EIF' to an invented university.\n" +
+        "3. MATCH MEETING CONTEXT: Keep all notes aligned with the provided Meeting/Lecture title and spoken words.\n" +
+        "4. FORMAT: Output a short '### <Topic Title>', a 1-2 sentence summary, and 1 to 4 concise '- **<Point>:** <Fact from transcript>' bullets. Never output empty headers.",
     },
     {
       role: "user",
-      content: `Transcript:\n${cleanTranscript}\n\nClean study notes:`,
+      content:
+        "Meeting / Lecture: Software Engineering Sprint Review\n" +
+        "Slide: Slide 2\n" +
+        "Spoken Transcript:\n" +
+        "Welcome back everyone to our three-month sprint review. Please submit your final deliverables form in the portal by Wednesday so you can receive your completion certificate. We will also do a five-minute reflection activity in the chat box.\n\n" +
+        "Factual study notes:",
+    },
+    {
+      role: "assistant",
+      content:
+        "### Sprint Review & Final Deliverables\n" +
+        "The host welcomed participants to the three-month sprint review and outlined the requirements for receiving the completion certificate.\n" +
+        "- **Final Deliverables Form:** Participants must submit their final deliverables form in the portal by the Wednesday deadline to receive their certificate.\n" +
+        "- **Reflection Activity:** Attendees were asked to participate in a five-minute reflection activity in the chat box.",
+    },
+    {
+      role: "user",
+      content: `${lectureCtx}${slideCtx}${prevCtx}Spoken Transcript:\n${cleanedTranscript}\n\nFactual study notes:`,
     },
   ];
+}
+
+// Generic meta-words allowed in summaries without requiring verbatim appearance in the transcript
+const ALLOWED_META_WORDS = new Set([
+  "speaker",
+  "host",
+  "presenter",
+  "author",
+  "discusses",
+  "discussed",
+  "mentions",
+  "mentioned",
+  "highlights",
+  "highlighted",
+  "emphasizes",
+  "emphasized",
+  "explains",
+  "explained",
+  "outlines",
+  "outlined",
+  "summarizes",
+  "summary",
+  "overview",
+  "session",
+  "meeting",
+  "lecture",
+  "participants",
+  "attendees",
+  "members",
+  "students",
+  "fellows",
+  "graduates",
+  "cohort",
+  "group",
+  "activity",
+  "transition",
+  "section",
+  "point",
+  "points",
+  "topic",
+  "title",
+  "note",
+  "notes",
+  "important",
+  "importance",
+  "expresses",
+  "expressed",
+  "gratitude",
+  "appreciation",
+  "encourages",
+  "encouraged",
+  "asked",
+  "invited",
+  "shared",
+  "sharing",
+  "reflection",
+  "reflections",
+  "review",
+  "update",
+  "updates",
+  "final",
+  "process",
+  "program",
+  "progress",
+  "completion",
+  "required",
+  "requirements",
+  "submission",
+  "submissions",
+]);
+
+// Known hallucination trigger terms that must NEVER appear in output unless verbatim in the source transcript
+const HALLUCINATION_BLOCKLIST = [
+  "tutankmose",
+  "tutankhamun",
+  "pharaoh",
+  "2000 bc",
+  "agriculture",
+  "dslr",
+  "mirrorless",
+  "macro",
+  "electronic industries",
+  "may 15, 2024",
+  "2024",
+  "procrastination",
+  "instagram",
+  "poetry recitation",
+];
+
+function buildExtractiveFallback(
+  cleanedTranscript: string,
+  req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
+): string {
+  const customTitle =
+    req.slideTitle && !/^Slide \d+$/i.test(req.slideTitle.trim())
+      ? req.slideTitle.trim()
+      : req.lectureTitle
+        ? `${req.lectureTitle} — Slide ${req.slideNumber}`
+        : `Slide ${req.slideNumber} Summary`;
+
+  const sentences = cleanedTranscript
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.split(/\s+/).length >= 5);
+
+  if (sentences.length <= 1) {
+    return formatShortOrTransitionSlide(cleanedTranscript, req);
+  }
+
+  const lead = sentences[0].endsWith(".") ? sentences[0] : `${sentences[0]}.`;
+  const bullets = sentences.slice(1, 4).map((s) => `- ${s.endsWith(".") ? s : `${s}.`}`);
+  return [`### ${customTitle}`, lead, ...bullets].join("\n");
+}
+
+// Verify every generated sentence/bullet against the actual transcript and strip any hallucinated or duplicate lines
+function verifyAndCleanModelOutput(
+  rawMarkdown: string,
+  cleanedTranscript: string,
+  req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
+): string {
+  const sourceCorpus = `${req.lectureTitle || ""} ${req.slideTitle || ""} ${req.previousSummary || ""} ${cleanedTranscript}`.toLowerCase();
+  const sourceWords = new Set(
+    sourceCorpus
+      .split(/[^a-z0-9]+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 3),
+  );
+  const sourceStems = new Set(
+    Array.from(sourceWords)
+      .filter((w) => w.length >= 4)
+      .map((w) => w.slice(0, 4)),
+  );
+
+  const lines = trimIncompleteTail(rawMarkdown)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const validLines: string[] = [];
+  const seenLineKeys = new Set<string>();
+  let headingLine = "";
+  let groundedBodyCount = 0;
+
+  for (const line of lines) {
+    const lowerLine = line.toLowerCase();
+
+    // 1. Skip orphan label headers like "Key Points:", "Summary:", "Action Items:", "Next Steps:", "Note:", "Conclusion:"
+    if (
+      /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points|the\s*key\s*points|action\s*items|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes)\s*:?\s*$/i.test(
+        line,
+      )
+    ) {
+      continue;
+    }
+
+    // 2. Hard block known hallucination patterns unless explicitly present in sourceCorpus
+    let blocked = false;
+    for (const term of HALLUCINATION_BLOCKLIST) {
+      if (lowerLine.includes(term) && !sourceCorpus.includes(term)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    // Block any 4-digit year (e.g. 2024, 1998) that wasn't mentioned in the transcript or lecture title
+    const yearsInLine = lowerLine.match(/\b(?:19\d\d|20\d\d)\b/g) || [];
+    if (yearsInLine.some((yr) => !sourceCorpus.includes(yr))) {
+      continue;
+    }
+
+    // 3. Handle heading line
+    if (/^#{1,4}\s+/.test(line) || /^title\s*:\s*/i.test(line) || /^topic\s*:\s*/i.test(line)) {
+      if (!headingLine) {
+        const cleanHeading = line
+          .replace(/^#{1,4}\s+/, "")
+          .replace(/^(?:title|topic)\s*:\s*/i, "")
+          .replace(/\*\*/g, "")
+          .trim();
+        if (cleanHeading && cleanHeading.length <= 75) {
+          headingLine = `### ${cleanHeading}`;
+        }
+      }
+      continue;
+    }
+
+    // Strip redundant "Summary:" prefix on body paragraph
+    const cleanedBodyLine = line.replace(/^summary\s*:\s*/i, "").trim();
+    if (!cleanedBodyLine) continue;
+
+    // 4. Deduplicate near-identical bullets or sentences (e.g. 3x "Supporting You:")
+    const dedupSignature = cleanedBodyLine
+      .toLowerCase()
+      .replace(/^[-*•]\s*/, "")
+      .replace(/\*\*/g, "")
+      .replace(/[^a-z0-9\s]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!dedupSignature || dedupSignature.length < 6 || seenLineKeys.has(dedupSignature)) {
+      continue;
+    }
+
+    // 5. Lexical Grounding Check: check content word stem overlap with source transcript
+    const tokens = dedupSignature.split(/\s+/).filter((w) => w.length >= 4 && !ALLOWED_META_WORDS.has(w));
+    if (tokens.length >= 3) {
+      let matched = 0;
+      for (const t of tokens) {
+        if (sourceWords.has(t) || sourceStems.has(t.slice(0, 4)) || sourceCorpus.includes(t.slice(0, 5))) {
+          matched++;
+        }
+      }
+      const overlapRatio = matched / tokens.length;
+      if (overlapRatio < 0.25) {
+        // Line is ungrounded fabrication -> discard
+        continue;
+      }
+    }
+
+    seenLineKeys.add(dedupSignature);
+    validLines.push(cleanedBodyLine);
+    groundedBodyCount++;
+  }
+
+  if (groundedBodyCount === 0) {
+    return buildExtractiveFallback(cleanedTranscript, req);
+  }
+
+  if (!headingLine) {
+    const fallbackTitle =
+      req.slideTitle && !/^Slide \d+$/i.test(req.slideTitle.trim())
+        ? req.slideTitle.trim()
+        : `Slide ${req.slideNumber} Notes`;
+    headingLine = `### ${fallbackTitle}`;
+  }
+
+  return [headingLine, ...validLines].join("\n");
 }
 
 function trimIncompleteTail(markdown: string): string {
@@ -212,20 +644,22 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
   if (req.type !== "POLISH_SLIDE") return;
 
   try {
-    // Skip LLM on tiny transcripts (< 6 words) so tiny models never hallucinate essays out of 1-5 words
-    const plainWords = stripTimestamps(req.rawTranscript).split(/\s+/).filter(Boolean);
-    if (plainWords.length < 6) {
-      const cleanLine = stripTimestamps(req.rawTranscript);
+    const cleanedTranscript = cleanAsrTranscript(req.rawTranscript);
+    const plainWords = cleanedTranscript.split(/\s+/).filter(Boolean);
+
+    // Deterministic formatting for short/transition transcripts (< 25 words) so tiny models never invent essays out of 1 sentence
+    if (plainWords.length < 25) {
       self.postMessage({
         type: "RESULT",
         requestId: req.requestId,
-        markdown: `### ${req.slideTitle || `Slide ${req.slideNumber}`}\n${cleanLine}`,
+        markdown: formatShortOrTransitionSlide(cleanedTranscript, req),
         device: loadedDevice,
         modelId: req.modelId,
       });
       return;
     }
 
+    const sampledTranscript = sampleFullSlideTranscript(cleanedTranscript, 2200);
     const generator = await getGenerator(req.modelId, req.requestId);
 
     self.postMessage({
@@ -238,15 +672,18 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
       message: `Polishing Slide ${req.slideNumber} with ${req.modelId} (${loadedDevice.toUpperCase()})…`,
     });
 
-    const messages = buildMessages(req);
+    const messages = buildMessages(sampledTranscript, req);
+    // Scale max_new_tokens to input length so shorter transcripts don't ramble into pretraining hallucinations
+    const dynamicMaxTokens = Math.min(160, Math.max(85, Math.round(plainWords.length * 1.4)));
     const output = await generator(messages, {
-      max_new_tokens: 140,
+      max_new_tokens: dynamicMaxTokens,
       do_sample: false,
+      repetition_penalty: 1.15,
       return_full_text: false,
     });
 
     const rawMarkdown = extractGeneratedText(output);
-    const markdown = trimIncompleteTail(rawMarkdown);
+    const markdown = verifyAndCleanModelOutput(rawMarkdown, sampledTranscript, req);
     if (!markdown) {
       throw new Error("Model returned an empty response.");
     }

@@ -136,6 +136,7 @@ export function polishSlideLocally(
     modelId: LocalAiModelId;
     slideNumber: number;
     slideTitle: string;
+    lectureTitle?: string;
     rawTranscript: string;
     previousSummary?: string;
   },
@@ -192,6 +193,7 @@ export function polishSlideLocally(
       modelId: params.modelId,
       slideNumber: params.slideNumber,
       slideTitle: params.slideTitle,
+      lectureTitle: params.lectureTitle,
       rawTranscript: params.rawTranscript,
       previousSummary: params.previousSummary,
     });
