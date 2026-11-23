@@ -415,7 +415,7 @@
 .page-heading > div > p,
 .page-heading > p {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 15px;
   margin-top: 7px;
 }
 .page-heading p span {
@@ -455,10 +455,10 @@
   align-items: center;
   gap: 5px;
   border-radius: 6px;
-  padding: 3px 8px;
+  padding: 7px 11px;
   background: #f1f5f9;
   color: #475569;
-  font-size: 11px;
+  font-size: 17px;
   line-height: 1;
   font-weight: 600;
   white-space: nowrap;
@@ -498,7 +498,7 @@
   justify-content: center;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   transition: all 0.15s ease;
   white-space: nowrap;
@@ -633,7 +633,7 @@
   z-index: 1;
   text-transform: uppercase;
   letter-spacing: 1px;
-  font-size: 9px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--muted);
 }
@@ -697,7 +697,7 @@
   align-items: center;
   gap: 7px;
   color: #66677a;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 700;
 }
 .bookmark-slide.bookmarked {
@@ -760,8 +760,8 @@
   gap: 3px;
 }
 .slide-art-compact h3 {
-  font-size: 5px;
-  letter-spacing: -0.1px;
+  font-size: 12px;
+  letter-spacing: 0px;
   margin: 0;
 }
 .slide-thumb > span {
@@ -775,7 +775,7 @@
   display: grid;
   place-items: center;
   border-radius: 5px;
-  font-size: 8px;
+  font-size: 10px;
   font-weight: 700;
 }
 .notes-panel {
@@ -913,7 +913,7 @@
   gap: 10px;
   padding: 8px 10px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
   border-left: none;
   background: transparent;
@@ -1027,7 +1027,7 @@
   border-radius: 8px;
   color: var(--navy);
   background: white;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
 }
 .review-context-bar > span {
@@ -1077,9 +1077,9 @@
   letter-spacing: -0.45px;
 }
 .appearance-drawer-head p {
-  margin-top: 4px;
+  margin-top: 0px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 .appearance-scroll {
   flex: 1;
@@ -1094,7 +1094,7 @@
   display: grid;
   gap: 7px;
   color: #55576a;
-  font-size: 9px;
+  font-size: 15px;
   font-weight: 700;
 }
 .drawer-field select {
@@ -1133,7 +1133,7 @@
   border-radius: 7px;
   color: #737588;
   background: transparent;
-  font-size: 8px;
+  font-size: 13px;
   font-weight: 700;
 }
 .drawer-segmented button.active {
@@ -1156,7 +1156,7 @@
   border-radius: 8px;
   color: #77798a;
   background: white;
-  font-size: 7px;
+  font-size: 12px;
 }
 .drawer-color-row button.active {
   color: var(--violet);
@@ -1182,7 +1182,7 @@
   color: var(--violet);
   cursor: pointer;
   list-style: none;
-  font-size: 9px;
+  font-size: 14px;
   font-weight: 700;
 }
 .appearance-advanced summary::-webkit-details-marker {
@@ -1202,7 +1202,7 @@
   align-items: center;
   justify-content: space-between;
   color: #5f6173;
-  font-size: 9px;
+  font-size: 14px;
   font-weight: 600;
 }
 .drawer-check input {
@@ -1218,8 +1218,8 @@
 }
 .appearance-actions .btn {
   min-height: 35px;
-  padding-inline: 9px;
-  font-size: 8px;
+  padding-inline: 4px;
+  font-size: 12px;
 }
 .appearance-actions > span {
   margin-right: auto;
@@ -1227,7 +1227,7 @@
   align-items: center;
   gap: 5px;
   color: #88899a;
-  font-size: 7.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .appearance-actions > span i {
@@ -1402,7 +1402,7 @@ select {
   border-radius: 9px;
   color: #747589;
   background: transparent;
-  font-size: 10px;
+  font-size: 14px;
   font-weight: 700;
   transition: 0.18s ease;
 }
@@ -1423,7 +1423,7 @@ select {
   border-radius: 10px;
   color: #77798c;
   background: rgba(255, 255, 255, 0.76);
-  font-size: 8px;
+  font-size: 12px;
 }
 .library-view-switch button.active span {
   color: var(--violet);
@@ -1684,7 +1684,7 @@ select {
 .collection-heading p {
   margin-top: 5px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 14px;
 }
 .local-collection-note {
   display: inline-flex;
@@ -1847,7 +1847,7 @@ select {
 }
 .folder-copy strong {
   padding-right: 30px;
-  font-size: 16px;
+  font-size: 25px;
   line-height: 1.25;
   letter-spacing: -0.2px;
   overflow: hidden;
@@ -1857,7 +1857,7 @@ select {
 .folder-copy span {
   margin-top: 4px;
   color: #55586e;
-  font-size: 10px;
+  font-size: 16px;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1866,7 +1866,7 @@ select {
 .folder-copy small {
   margin-top: 9px;
   color: #737588;
-  font-size: 8.5px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 .folder-menu {
@@ -1916,12 +1916,12 @@ select {
   background: #ebe7ff;
 }
 .new-folder-tile strong {
-  font-size: 13px;
+  font-size: 20px;
 }
 .new-folder-tile small {
   margin-top: 5px;
   color: #898a9a;
-  font-size: 9px;
+  font-size: 14.5px;
 }
 .library-breadcrumb {
   display: flex;
@@ -1932,7 +1932,7 @@ select {
   border: 0;
   color: #77798b;
   background: transparent;
-  font-size: 10px;
+  font-size: 18px;
   font-weight: 600;
 }
 .library-breadcrumb span {
@@ -1967,20 +1967,20 @@ select {
   background: color-mix(in srgb, var(--folder-color) 17%, white);
 }
 .folder-detail-heading h1 {
-  margin-top: 3px;
+  margin-top: 0px;
   font-size: 24px;
   letter-spacing: -0.65px;
 }
 .folder-detail-heading p {
-  margin-top: 4px;
+  margin-top: 0px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 14px;
 }
 .folder-detail-count {
   display: inline-block;
-  margin-top: 8px;
+  margin-top: 2px;
   color: var(--teal);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
 }
 .document-collection {
@@ -2032,7 +2032,7 @@ select {
   border-radius: 6px;
   color: white;
   background: rgba(20, 21, 63, 0.8);
-  font-size: 7px;
+  font-size: 10px;
   font-style: normal;
   font-weight: 700;
 }
@@ -2043,23 +2043,23 @@ select {
 .document-copy strong {
   display: block;
   padding-right: 28px;
-  font-size: 11px;
+  font-size: 15px;
   line-height: 1.35;
 }
 .document-copy > span {
   display: block;
   margin-top: 5px;
   color: #7b7d8e;
-  font-size: 8.5px;
+  font-size: 11px;
 }
 .document-copy small,
 .document-copy em {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 7px;
+  margin-top: 2px;
   color: #696b7d;
-  font-size: 8px;
+  font-size: 13px;
   font-style: normal;
 }
 .document-copy em {
@@ -2621,7 +2621,7 @@ select {
   gap: 9px;
 }
 .group-title span {
-  font-size: 9px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--violet);
   background: #ebe7ff;
@@ -2629,11 +2629,11 @@ select {
   padding: 5px 7px;
 }
 .group-title h2 {
-  font-size: 15px;
+  font-size: 18px;
 }
 .group-title small {
   color: #838493;
-  font-size: 9px;
+  font-size: 13px;
 }
 .bookmark-list {
   display: grid;
@@ -2653,7 +2653,7 @@ select {
 }
 .bookmark-copy > div > span {
   color: #8a8b99;
-  font-size: 9px;
+  font-size: 12px;
 }
 .bookmark-copy h3 {
   font-size: 13px;
@@ -3738,7 +3738,7 @@ select {
   border-radius: 8px;
   color: #737588;
   background: transparent;
-  font-size: 9px;
+  font-size: 14px;
   font-weight: 700;
 }
 .settings-tabs button.active {
@@ -4767,7 +4767,7 @@ select {
   gap: 6px;
   align-items: center;
   color: #476c67;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 .privacy-points svg {
@@ -4810,7 +4810,7 @@ select {
 }
 .storage-overview > p {
   color: #8d8e9d;
-  font-size: 8px;
+  font-size: 13px;
   margin-top: 6px;
 }
 .storage-stats {
@@ -4824,12 +4824,12 @@ select {
   display: flex;
   flex-direction: column;
   color: #898a99;
-  font-size: 8px;
+  font-size: 15px;
 }
 .storage-stats b {
   color: var(--navy);
-  font-size: 11px;
-  margin-bottom: 3px;
+  font-size: 20px;
+  margin-bottom: -3px;
 }
 .permission-card > label {
   display: grid;
@@ -4930,20 +4930,20 @@ select {
   display: block;
 }
 .control-grid strong {
-  font-size: 10px;
+  font-size: 15px;
 }
 .control-grid small {
   color: #898a99;
-  font-size: 8px;
-  margin-top: 4px;
+  font-size: 11px;
+  margin-top: 1px;
 }
 .danger-zone {
   margin-top: 15px;
 }
 .danger-zone .card-head p {
   color: #7e7f8e;
-  font-size: 9px;
-  margin-top: 4px;
+  font-size: 12px;
+  margin-top: -4px;
 }
 .delete-list {
   max-height: 260px;
@@ -4972,15 +4972,15 @@ select {
   display: block;
 }
 .delete-list strong {
-  font-size: 10px;
+  font-size: 14px;
 }
 .delete-list small {
   color: #8a8b98;
-  font-size: 8px;
-  margin-top: 3px;
+  font-size: 12px;
+  margin-top: -3px;
 }
 .delete-list b {
-  font-size: 8px;
+  font-size: 15px;
   color: #7e7f8d;
 }
 .danger-actions {
@@ -5096,14 +5096,14 @@ select {
   margin-bottom: 10px;
 }
 .control-title strong {
-  font-size: 10px;
+  font-size: 15px;
 }
 .control-title span {
   color: var(--violet);
   background: #eeeaff;
   border-radius: 5px;
-  padding: 4px 6px;
-  font-size: 8px;
+  padding: 1px 7px;
+  font-size: 13px;
   font-weight: 700;
 }
 .segmented {
