@@ -29,12 +29,22 @@ JotDown solves this by operating as a local-first browser extension:
 - **In-Call Actions:** Quick pause/resume toggling, single-click slide bookmarking with instant feedback toast, and safe stop controls.
 - **Confirmation Guardrails:** Stop and review confirmation dialog preventing accidental session terminations and confirming data retention.
 
+### Adaptive Visual Capture Engine
+- **Presentation Mode:** Detects active presentation `<video>` streams in Google Meet using a 32×32 grayscale luminance differential engine (>12% delta with 3.0s dwell filter) to cleanly capture PowerPoint, Google Slides, and screen-shares.
+- **Discussion Mode:** When no presentation is shared (oral lectures, camera grids, consultations), captures the active meeting stage for Slide 1 and automatically creates clean 5-minute discussion chapters to prevent monolithic unorganized notes and eliminate webcam flicker spam.
+
+### Hybrid Speech-to-Text & In-Call Transcription
+- **Real-Time Meet Caption Scraping:** Captures live captions directly from the DOM with 0% CPU/GPU overhead during the call, including complete speaker name extraction and avatar photo/initials attribution.
+- **Local Audio Fallback:** Seamlessly switches to an on-device `Whisper-Tiny` model in an MV3 Offscreen Document if Google Meet live captions are disabled.
+- **Taglish & Tech Normalizer:** Pre-cleans spoken transcripts in `polishWorker.ts`, automatically mapping phonetically garbled speech (e.g. *upper Tower* $\rightarrow$ `AppBar`, *opposel* $\rightarrow$ `proposal`, *platter* $\rightarrow$ `Flutter`, `Scaffold`, `BottomNavigationBar`, `SDG`) before local AI polishing.
+
 ### Lecture Review Dashboard
 - **Slide Carousel & Timeline:** Interactive slide viewer mapping each lecture slide to its corresponding timestamp and discussion segment.
-- **Slide-Linked Content Tabs:** Seamless switching between AI-polished lecture notes, raw verbatim transcripts, and personal student notes.
+- **Slide-Linked Content Tabs:** Seamless switching between AI-polished lecture notes, raw verbatim transcripts (with speaker badges and avatars), and personal student notes.
 - **Rich Editor Controls:** Inline formatting toolbar (bold, italic, underline, highlight, lists) and local editing with change persistence.
 - **Reading Appearance Customizer:** Dedicated typography and accessibility controls including font family, size, line height, contrast mode, and paper tint.
 - **Student Library & Search:** Searchable repository of past lectures with keyword filtering, tag management, and local backup/restore capabilities.
+- **Multi-Format Export:** Clean export to Markdown (`.md`) and formatted PDF with preserved slide snapshots and speaker-labeled raw transcripts.
 
 ---
 
@@ -54,11 +64,50 @@ JotDown solves this by operating as a local-first browser extension:
 
 ## 4. Architecture Overview
 
-JotDown consists of three integrated components:
+```mermaid
+flowchart TD
+    subgraph Live Meeting Tab (meet.google.com)
+        CS["Content Script (public/content.js)"]
+        MeetDOM["Google Meet DOM (Live Captions & Speakers)"]
+        MeetVid["Presentation &lt;video&gt; / Stage Canvas"]
+        Pill["Draggable In-Call Status Pill (Shadow DOM)"]
+        
+        MeetDOM -->|"Scrape Speaker & Text"| CS
+        MeetVid -->|"Luma Diff Engine & Adaptive Snapshot"| CS
+        CS -->|"Session Controls"| Pill
+    end
 
-1. **Toolbar Popup (`popup.html` / `src/popup/`):** React-based entry point for configuring subject metadata and initiating capture.
-2. **In-Call Content Script (`public/content.js`):** Injected into active meeting tabs via isolated Shadow DOM, preventing interference from host website styles and scripts.
-3. **Review Dashboard (`index.html` / `src/App.tsx`):** Comprehensive standalone workspace for reviewing, editing, searching, and exporting synchronized lecture notes.
+    subgraph Chrome MV3 Background & Storage
+        BG["Service Worker (public/background.js)"]
+        Offscreen["Offscreen Document (Whisper STT Fallback)"]
+        IDB[("IndexedDB (jotdown-db)")]
+        
+        CS -->|"Runtime Messages (CAPTURE_SLIDE, CAPTION, BOOKMARK)"| BG
+        Offscreen -.->|"Audio Fallback Stream (When Captions Off)"| BG
+        BG -->|"Atomic Writes & Sync Broadcasts"| IDB
+    end
+
+    subgraph Post-Lecture Review Workspace
+        Dash["Review Dashboard (src/App.tsx)"]
+        Worker["Local AI Polisher Worker (src/ai/polishWorker.ts)"]
+        Normalizer["Phonetic & Tech Term Lexicon Normalizer"]
+        SLM["On-Device SLM (Qwen2.5-0.5B / SmolLM2-360M via WebGPU/WASM)"]
+
+        IDB <-->|"Hydrate Lecture & Persist Edits"| Dash
+        Dash -->|"Sampled Slide Transcripts"| Worker
+        Worker -->|"Pre-clean garbled speech"| Normalizer
+        Normalizer -->|"Context-Grounded Prompt"| SLM
+        SLM -->|"Clean Structured Markdown"| Dash
+        Dash -->|"Export Formatted PDF & Markdown"| ExportFile["PDF / MD File"]
+    end
+```
+
+JotDown consists of four integrated layers:
+
+1. **Toolbar Popup (`popup.html` / `src/popup/`):** React-based entry point for configuring subject metadata, ethical capture consent, and initiating capture.
+2. **In-Call Content Script (`public/content.js`):** Injected into active meeting tabs via isolated Shadow DOM. Features the adaptive slide change engine and real-time caption scraper with speaker attribution.
+3. **Background Service Worker & Offscreen STT (`public/background.js`, `src/offscreen/`):** Central coordinator persisting session data to IndexedDB and running local audio Whisper STT fallback when live captions are disabled.
+4. **Review Dashboard & Local AI Engine (`index.html` / `src/App.tsx`, `src/ai/`):** Comprehensive standalone workspace for reviewing, editing, searching, and polishing synchronized lecture notes using quantized on-device language models.
 
 ---
 

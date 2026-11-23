@@ -23,3 +23,7 @@ logs/
 mockups/
 wireframes/
 .figma/
+*.zip
+dist - Copy/
+dist - Polished/
+*.docx

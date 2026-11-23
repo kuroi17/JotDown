@@ -98,6 +98,33 @@ const FileJson = rIcon(CodeIcon);
 const Download = rIcon(DownloadIcon);
 const Upload = rIcon(UploadIcon);
 const Trash2 = rIcon(TrashIcon);
+
+function getSpeakerInitials(name: string): string {
+  if (!name || name === "Speaker") return "SP";
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function getSpeakerColor(name: string): { bg: string; color: string } {
+  if (!name || name === "Speaker") return { bg: "#f1f5f9", color: "#475569" };
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash << 5) - hash + name.charCodeAt(i);
+    hash |= 0;
+  }
+  const palettes = [
+    { bg: "#ede9fe", color: "#5b21b6" },
+    { bg: "#e0e7ff", color: "#3730a3" },
+    { bg: "#e0f2fe", color: "#075985" },
+    { bg: "#ccfbf1", color: "#115e59" },
+    { bg: "#fef3c7", color: "#92400e" },
+    { bg: "#fce7f3", color: "#9d174d" },
+    { bg: "#dcfce7", color: "#166534" },
+  ];
+  const idx = Math.abs(hash) % palettes.length;
+  return palettes[idx];
+}
 const Edit3 = rIcon(Pencil1Icon);
 const ExternalLink = rIcon(ExternalLinkIcon);
 const Eye = rIcon(EyeOpenIcon);
@@ -1507,7 +1534,10 @@ function ReviewPage({
         }
         if (item.transcript && item.transcript.length > 0) {
           const rawLines = item.transcript
-            .map((seg) => `- (${seg.time}): ${seg.text}`)
+            .map((seg) => {
+              const spk = seg.speaker && seg.speaker.trim() && seg.speaker !== "Speaker" ? ` **${seg.speaker.trim()}**: ` : " ";
+              return `- (${seg.time})${spk}${seg.text}`;
+            })
             .join("\n");
           sections.push(`### Raw Transcript\n\n${rawLines}`);
         }
@@ -1556,10 +1586,19 @@ function ReviewPage({
         const transcriptHtml =
           item.transcript && item.transcript.length > 0
             ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
-                .map(
-                  (seg) =>
-                    `<p class="raw-line"><span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>`,
-                )
+                .map((seg, sIdx, arr) => {
+                  const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
+                  const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== seg.speaker;
+                  const headerHtml = isNewSpeaker
+                    ? `<div class="raw-speaker-header"><span class="speaker-pill">${escapeHtml(speaker)}</span></div>`
+                    : "";
+                  return `
+                    <div class="raw-turn">
+                      ${headerHtml}
+                      <p class="raw-line"><span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>
+                    </div>
+                  `;
+                })
                 .join("")}</div>`
             : "";
         const personalHtml = item.personal
@@ -1653,7 +1692,19 @@ function ReviewPage({
     .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
     .notes p, .notes ul { margin: 0 0 6px; }
     .notes ul { padding-left: 18px; }
-    .raw-line { font-size: 12.5px; }
+    .raw-turn { margin-bottom: 5px; }
+    .raw-speaker-header { margin-top: 7px; margin-bottom: 2px; }
+    .speaker-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #3730a3;
+      background: #eef2ff;
+      padding: 1.5px 7px;
+      border-radius: 9999px;
+      border: 1px solid #c7d2fe;
+    }
+    .raw-line { font-size: 12.5px; margin: 0 0 2px; }
     .raw-time { color: #64748b; font-size: 11.5px; }
     .empty-note { font-size: 12.5px; color: #64748b; font-style: italic; margin: 4px 0; }
     .personal {
@@ -2030,12 +2081,42 @@ function ReviewPage({
                       : "No raw captions were captured for this slide."}
                   </p>
                 ) : (
-                  slide.transcript.map((segment) => (
-                    <article className="transcript-segment" key={segment.id}>
-                      {liveAppearance.timestamps && <time>{segment.time}</time>}
-                      <p>{segment.text}</p>
-                    </article>
-                  ))
+                  slide.transcript.map((segment, sIdx, arr) => {
+                    const speakerName = (segment.speaker && segment.speaker.trim()) || "Speaker";
+                    const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== segment.speaker;
+                    const palette = getSpeakerColor(speakerName);
+                    const initials = getSpeakerInitials(speakerName);
+
+                    return (
+                      <article className="transcript-segment" key={segment.id}>
+                        {isNewSpeaker && (
+                          <div className="transcript-speaker-badge">
+                            {segment.avatarUrl ? (
+                              <img
+                                src={segment.avatarUrl}
+                                alt={speakerName}
+                                className="speaker-avatar-img"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLElement).style.display = "none";
+                                }}
+                              />
+                            ) : null}
+                            <span
+                              className="speaker-avatar-initials"
+                              style={{ backgroundColor: palette.bg, color: palette.color }}
+                            >
+                              {initials}
+                            </span>
+                            <strong className="speaker-name">{speakerName}</strong>
+                          </div>
+                        )}
+                        <div className="transcript-body-line">
+                          {liveAppearance.timestamps && <time>{segment.time}</time>}
+                          <p>{segment.text}</p>
+                        </div>
+                      </article>
+                    );
+                  })
                 )}
               </div>
             ) : (
@@ -2619,7 +2700,10 @@ function LibraryPage({
         }
         if (item.transcript && item.transcript.length > 0) {
           const rawLines = item.transcript
-            .map((seg) => `- (${seg.time}): ${seg.text}`)
+            .map((seg) => {
+              const spk = seg.speaker && seg.speaker.trim() && seg.speaker !== "Speaker" ? ` **${seg.speaker.trim()}**: ` : " ";
+              return `- (${seg.time})${spk}${seg.text}`;
+            })
             .join("\n");
           sections.push(`### Raw Transcript\n\n${rawLines}`);
         }

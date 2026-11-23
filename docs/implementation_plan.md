@@ -6,9 +6,9 @@ This plan transitions JotDown from a static UI prototype into a fully dynamic, l
 
 **In Scope**
 - **Phase 1:** IndexedDB storage layer (`jotdown-db`) replacing `localStorage` for dynamic lectures, real slide images, transcripts, bookmarks, and folders.
-- **Phase 2:** Real slide change detection engine (`2.5s` interval, `32×32` grayscale luminance diff `>12%`, `≥3.0s` dwell time) + Google Meet live caption DOM scraper (`MutationObserver`) streaming into IndexedDB in real time.
-- **Phase 3:** On-device AI note polishing via `@huggingface/transformers` v3 (WebGPU with WASM fallback) running inside a Dashboard Web Worker using slide-by-slide chunking (`Qwen2.5-0.5B-Instruct` default for Taglish accuracy, with `SmolLM2-360M-Instruct` as a lightweight option).
-- **Phase 4:** Local Speech-to-Text (STT) fallback using `Whisper-Tiny` (ONNX quantized via WebGPU/WASM) inside a Chrome MV3 Offscreen Document when Google Meet live captions are unavailable or disabled.
+- **Phase 2:** Adaptive slide & meeting snapshot engine (`2.5s` presentation `<video>` luma diff engine + Discussion Mode stage capture with 5-min auto-chaptering) + Google Meet live caption DOM scraper with speaker & avatar attribution.
+- **Phase 3:** On-device AI note polishing via `@huggingface/transformers` v3 (WebGPU with WASM fallback) running inside a Dashboard Web Worker with pre-processing Taglish/Tech vocabulary normalizer and anti-hallucination ground rules.
+- **Phase 4:** Hybrid STT architecture: Google Meet live caption scraper as primary low-overhead stream, paired with local `Whisper-Tiny` (ONNX quantized via WebGPU/WASM) inside a Chrome MV3 Offscreen Document as audio fallback.
 
 **Explicitly Out of Scope (Avoid Overengineering)**
 - No cloud backend, no external LLM APIs, no user accounts or login system.

@@ -323,7 +323,9 @@
     });
   }
 
-  async function sampleCurrentFrame() {
+  async function sampleCurrentFrame(options = {}) {
+    const { allowFallback = false } = options;
+
     // Primary: direct presentation <video> frame capture
     const video = findPresentationVideo();
     if (video) {
@@ -331,18 +333,20 @@
       if (luma) {
         return {
           luma,
+          isPresentation: true,
           getDataUrl: () => encodeCanvasSnapshot(video, video.videoWidth, video.videoHeight),
         };
       }
     }
 
     // In Google Meet, if no screen share or presentation is actively running,
-    // do NOT fall back to screenshotting the call UI / webcam grid
-    if (isMeetPage()) {
+    // do NOT fall back to screenshotting on every 2.5s sample tick (prevents webcam flicker spam).
+    // Only capture tab screenshot if allowFallback is true (e.g. initial Slide 1, or discussion chapter interval)
+    if (isMeetPage() && !allowFallback) {
       return null;
     }
 
-    // Fallback: visible tab screenshot via background.js (for non-Meet demo tabs or static presentation tabs)
+    // Fallback: visible tab screenshot via background.js (for meeting grid, discussion stage, or non-Meet demo tabs)
     const tabRes = await sendBgMessage({ action: "CAPTURE_VISIBLE_TAB" });
     if (tabRes && tabRes.dataUrl) {
       const img = await loadImageFromDataUrl(tabRes.dataUrl);
@@ -351,6 +355,7 @@
         if (luma) {
           return {
             luma,
+            isPresentation: false,
             getDataUrl: () =>
               encodeCanvasSnapshot(img, img.naturalWidth, img.naturalHeight) || tabRes.dataUrl,
           };
@@ -402,7 +407,7 @@
     if (!isCapturing || !activeLectureId) return;
     isSamplingFrame = true;
     try {
-      const frame = await sampleCurrentFrame();
+      const frame = await sampleCurrentFrame({ allowFallback: true });
       if (frame && frame.luma) {
         await commitSlide(frame.getDataUrl(), frame.luma);
       }
@@ -415,38 +420,63 @@
     if (!isCapturing || isPaused || isSamplingFrame || !activeLectureId) return;
     isSamplingFrame = true;
     try {
-      const frame = await sampleCurrentFrame();
-      if (!frame) return;
-
-      if (!committedLuma) {
-        await commitSlide(frame.getDataUrl(), frame.luma);
-        return;
-      }
-
-      if (!isSlideChanged(frame.luma, committedLuma)) {
-        // Visually back to current slide -> discard transient candidate
-        candidateLuma = null;
-        candidateSince = 0;
-        candidateDataUrl = null;
-        return;
-      }
-
       const now = Date.now();
-      if (!candidateLuma || !isCandidateStable(frame.luma, candidateLuma)) {
-        // New transition or still animating -> start dwell timer
-        candidateLuma = frame.luma;
-        candidateSince = now;
-        candidateDataUrl = frame.getDataUrl();
-        return;
-      }
+      const video = findPresentationVideo();
 
-      // Candidate remained stable -> check dwell time threshold and cooldown
-      if (now - candidateSince >= DWELL_TIME_MS) {
-        if (now - lastSlideCommitTime < MIN_SLIDE_INTERVAL_MS && committedLuma) {
+      if (video) {
+        // PRESENTATION MODE: Screen share / PPT / Google Slides actively running
+        const frame = await sampleCurrentFrame({ allowFallback: false });
+        if (!frame) return;
+
+        if (!committedLuma) {
+          await commitSlide(frame.getDataUrl(), frame.luma);
           return;
         }
-        const snapshot = candidateDataUrl || frame.getDataUrl();
-        await commitSlide(snapshot, candidateLuma);
+
+        if (!isSlideChanged(frame.luma, committedLuma)) {
+          // Visually back to current slide -> discard transient candidate
+          candidateLuma = null;
+          candidateSince = 0;
+          candidateDataUrl = null;
+          return;
+        }
+
+        if (!candidateLuma || !isCandidateStable(frame.luma, candidateLuma)) {
+          // New transition or still animating -> start dwell timer
+          candidateLuma = frame.luma;
+          candidateSince = now;
+          candidateDataUrl = frame.getDataUrl();
+          return;
+        }
+
+        // Candidate remained stable -> check dwell time threshold and cooldown
+        if (now - candidateSince >= DWELL_TIME_MS) {
+          if (now - lastSlideCommitTime < MIN_SLIDE_INTERVAL_MS && committedLuma) {
+            return;
+          }
+          const snapshot = candidateDataUrl || frame.getDataUrl();
+          await commitSlide(snapshot, candidateLuma);
+        }
+      } else {
+        // DISCUSSION / MEETING MODE: No presentation video shared (camera grid / verbal lecture)
+        // 1. Ensure Slide 1 gets an initial snapshot if not yet committed
+        if (!committedLuma) {
+          const frame = await sampleCurrentFrame({ allowFallback: true });
+          if (frame && frame.luma) {
+            await commitSlide(frame.getDataUrl(), frame.luma);
+          }
+          return;
+        }
+
+        // 2. Adaptive Chapter Segmentation: Every 5-6 mins of continuous discussion with spoken content,
+        // create a fresh segment milestone with an updated call snapshot so notes aren't an unreadable monolithic block
+        const DISCUSSION_CHAPTER_INTERVAL_MS = 5 * 60 * 1000;
+        if (now - lastSlideCommitTime >= DISCUSSION_CHAPTER_INTERVAL_MS && wordCount >= 180) {
+          const frame = await sampleCurrentFrame({ allowFallback: true });
+          if (frame && frame.luma) {
+            await commitSlide(frame.getDataUrl(), frame.luma);
+          }
+        }
       }
     } finally {
       isSamplingFrame = false;
@@ -552,17 +582,28 @@
     if (blocks.length > 0) {
       blocks.forEach((block) => {
         const wrapper = turnBlocks.length > 0 ? block : block.parentElement || block;
-        const speakerEl =
-          wrapper.querySelector(".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name]") ||
-          wrapper.querySelector("img[alt]");
         let speaker = "Speaker";
-        if (speakerEl) {
-          speaker =
-            (speakerEl.tagName === "IMG"
-              ? speakerEl.getAttribute("alt")
-              : speakerEl.textContent) || "Speaker";
-          speaker = speaker.trim() || "Speaker";
+        let avatarUrl = null;
+
+        const imgEl = wrapper.querySelector("img");
+        if (imgEl) {
+          const alt = (imgEl.getAttribute("alt") || "").trim();
+          if (alt && alt.toLowerCase() !== "profile photo" && alt.toLowerCase() !== "avatar") {
+            speaker = alt;
+          }
+          if (imgEl.src && !imgEl.src.startsWith("data:")) {
+            avatarUrl = imgEl.src;
+          }
         }
+
+        const nameEl = wrapper.querySelector(".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name], [data-name]");
+        if (nameEl) {
+          const txt = (nameEl.textContent || "").trim();
+          if (txt && txt.length <= 50) {
+            speaker = txt;
+          }
+        }
+        speaker = speaker.trim() || "Speaker";
 
         const textEl =
           turnBlocks.length > 0
@@ -577,7 +618,7 @@
             : rawText;
 
         if (!isIgnoredUiText(text)) {
-          entries.push({ node: block, speaker, text });
+          entries.push({ node: block, speaker, avatarUrl, text });
         }
       });
       return entries;
@@ -596,7 +637,16 @@
 
       if (lines.length === 0) continue;
       let speaker = "Speaker";
+      let avatarUrl = null;
       let text = "";
+      const imgInChild = child.querySelector("img");
+      if (imgInChild && imgInChild.src && !imgInChild.src.startsWith("data:")) {
+        avatarUrl = imgInChild.src;
+        const alt = (imgInChild.getAttribute("alt") || "").trim();
+        if (alt && alt.toLowerCase() !== "profile photo" && alt.toLowerCase() !== "avatar") {
+          speaker = alt;
+        }
+      }
       if (lines.length >= 2 && lines[0].length <= 42) {
         speaker = lines[0];
         text = lines.slice(1).join(" ");
@@ -605,7 +655,7 @@
       }
 
       if (!isIgnoredUiText(text)) {
-        entries.push({ node: child, speaker, text });
+        entries.push({ node: child, speaker, avatarUrl, text });
       }
     }
 
@@ -738,7 +788,7 @@
     const containers = findCaptionContainers();
     for (const container of containers) {
       const entries = extractCaptionEntries(container);
-      for (const { node, speaker, text: fullText } of entries) {
+      for (const { node, speaker, avatarUrl, text: fullText } of entries) {
         const words = (fullText || "").trim().split(/\s+/).filter(Boolean);
         let record = captionNodeState.get(node);
         if (!record) {
@@ -746,6 +796,7 @@
             segmentId: null,
             slideId: newSlideId,
             speaker,
+            avatarUrl: avatarUrl || null,
             slideStartWordIndex: words.length,
             committedPrefix: "",
             lastFullText: fullText,
@@ -768,6 +819,7 @@
           record.committedPrefix = "";
           record.lastFullText = fullText;
           record.speaker = speaker;
+          record.avatarUrl = avatarUrl || record.avatarUrl || null;
           record.segmentId = null;
           record.text = "";
           record.lastSentText = "";
@@ -794,6 +846,7 @@
         id: record.segmentId,
         time: record.time,
         speaker: record.speaker,
+        avatarUrl: record.avatarUrl || null,
         text: cleanedText,
       },
     });
@@ -824,7 +877,7 @@
         }
       }
 
-      for (const { node, speaker, text: fullText } of entries) {
+      for (const { node, speaker, avatarUrl, text: fullText } of entries) {
         let record = captionNodeState.get(node);
 
         if (!record) {
@@ -835,6 +888,7 @@
             segmentId: `cap-${Date.now()}-${captionSeq}`,
             slideId: activeSlideId,
             speaker,
+            avatarUrl: avatarUrl || null,
             slideStartWordIndex: 0,
             committedPrefix: "",
             lastFullText: fullText,
@@ -896,6 +950,7 @@
           record.committedPrefix = "";
           record.lastFullText = fullText;
           record.speaker = speaker;
+          record.avatarUrl = avatarUrl || record.avatarUrl || null;
           record.segmentId = null;
           record.text = "";
           record.lastSentText = "";
@@ -945,6 +1000,7 @@
 
           record.lastFullText = fullText;
           record.speaker = speaker;
+          record.avatarUrl = avatarUrl || record.avatarUrl || null;
 
           const visibleSlice = cleanCaptionSlice(
             nextWords.slice(record.slideStartWordIndex).join(" ")

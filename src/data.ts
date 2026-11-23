@@ -10,6 +10,7 @@ export type Transcript = {
   id: string;
   time: string;
   speaker: string;
+  avatarUrl?: string | null;
   text: string;
 };
 

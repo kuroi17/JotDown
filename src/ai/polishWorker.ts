@@ -190,6 +190,28 @@ function cleanAsrTranscript(raw: string): string {
     [/\btosin\s+(?:jan\s+)?(?:janelle|jam)\b/gi, "toast and jam"],
     [/\bkey\s+shaped(?:ness)?\s+evolution\b/gi, "T-shaped evolution"],
     [/\b(?:ea\s+ear\s+)+ea(?:f|rl)?\b/gi, "EAF"],
+    // Tech & Mobile App Dev (Flutter/Dart/UI/UX) speech mishearings
+    [/\b(?:upper|upper\s+the)\s+(?:tower|power)\b/gi, "AppBar"],
+    [/\bapp\s+bar\b/gi, "AppBar"],
+    [/\bbottom\s+navigation\s*(?:bar)?\b/gi, "BottomNavigationBar"],
+    [/\bfloating\s+action\s+button\b/gi, "FloatingActionButton"],
+    [/\bscaffold\b/gi, "Scaffold"],
+    [/\b(?:platter|plater)\b/gi, "Flutter"],
+    [/\b(?:oppo(?:sel|sal)|opposel)\b/gi, "proposal"],
+    [/\bdimpune\b/gi, "proposal"],
+    [/\b(?:nabalita\s+and|nabalita)\b/gi, "nabalitaan"],
+    [/\b(?:if\s+pakistan|pakistan)\b/gi, "if practical"],
+    [/\b(?:st\s+jpunited|st\s+punited|sdg\s+united)\b/gi, "SDG"],
+    [/\byo\s+yino\s+pina\b/gi, "'yung pinaka"],
+    [/\bany\s+sdg\b/gi, "any SDG"],
+    [/\bchaos\s+hardware\b/gi, "kiosk hardware"],
+    [/\blighting\s+gestures\b/gi, "writing gestures"],
+    [/\bdeficients\b/gi, "deaf individuals"],
+    [/\bhelicom\b/gi, "healthcare communication"],
+    [/\bmiddle\s+college\b/gi, "medical clinics"],
+    [/\bmangas\b/gi, "barangays"],
+    [/\bneville\b/gi, "level"],
+    [/\bpuns\s+needed\b/gi, "funds needed"],
     [/\b(?:um|uh)\b[,.]?\s*/gi, " "],
   ];
 
@@ -337,10 +359,11 @@ function buildMessages(
       content:
         "You are an accurate, strictly grounded lecture and meeting note summarizer. Convert ONLY the facts and actions explicitly spoken in the transcript into clear study notes.\n" +
         "STRICT GROUNDING RULES:\n" +
-        "1. ONLY USE SPOKEN FACTS: Never invent historical events, kings/pharaohs, dates, universities, or technical tutorials (like DSLR cameras or study habits) not present in the transcript.\n" +
-        "2. NO ACRONYM GUESSING: Keep acronyms as spoken (e.g. EIF, EAF). Never expand 'Ag' to Agriculture or 'EIF' to an invented university.\n" +
-        "3. MATCH MEETING CONTEXT: Keep all notes aligned with the provided Meeting/Lecture title and spoken words.\n" +
-        "4. FORMAT: Output a short '### <Topic Title>', a 1-2 sentence summary, and 1 to 4 concise '- **<Point>:** <Fact from transcript>' bullets. Never output empty headers.",
+        "1. ONLY USE SPOKEN FACTS: Never invent historical events, countries (e.g. Pakistan), kings/pharaohs, dates, universities, or technical tutorials (like DSLR cameras or study habits) not present in the transcript.\n" +
+        "2. CONTEXTUAL RECONSTRUCTION: If the transcript contains phonetically garbled spoken words (e.g., Taglish or tech terms like Flutter, Scaffold, AppBar, UI/UX widgets), synthesize the actual discussion topic aligned with the lecture context.\n" +
+        "3. NO ACRONYM GUESSING: Keep acronyms as spoken (e.g. EIF, EAF, SDG). Never expand 'Ag' to Agriculture or 'EIF' to an invented university.\n" +
+        "4. MATCH MEETING CONTEXT: Keep all notes aligned with the provided Meeting/Lecture title and spoken words.\n" +
+        "5. FORMAT: Output a short '### <Topic Title>', a 1-2 sentence summary, and 1 to 4 concise '- **<Point>:** <Fact from transcript>' bullets. Never output empty headers.",
     },
     {
       role: "user",
@@ -451,6 +474,8 @@ const HALLUCINATION_BLOCKLIST = [
   "procrastination",
   "instagram",
   "poetry recitation",
+  "pakistan",
+  "middle east",
 ];
 
 function buildExtractiveFallback(

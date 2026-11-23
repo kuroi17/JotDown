@@ -31,6 +31,9 @@ For note polishing and summarization, JotDown uses a **100% local, in-browser AI
 - **G-2 (Zero Meeting Interference):** Capture runs quietly in the background; no bots join the meeting, no audio injection, zero perceptible frame drops on Google Meet.
 - **G-3 (100% Local-First & Zero Cloud):** 100% of data (images, transcripts, sessions) is stored in client-side IndexedDB.
 - **G-4 (Local AI Inference):** AI note polishing is executed entirely inside the browser using **Transformers.js** + **WebGPU / WASM**, with zero data leaving the device.
+- **G-5 (Adaptive Visual Capture & Discussion Segmentation):** Operates in Presentation Mode for slide decks, and automatically shifts to Discussion Mode with 5-minute intelligent chapter segmentation when no slides are shared, preventing blank slides and unorganized blocks.
+- **G-6 (Speaker Attribution & Dialogue Integrity):** Extracts speaker names and profile avatars from the Meet DOM, ensuring multi-speaker discussions (professors, student questions) are preserved and distinct in the UI and PDF/MD exports.
+- **G-7 (Phonetic & Tech Normalization):** Pre-processes Taglish and misheard domain terminology (e.g. Flutter, Scaffold, AppBar, BottomNavigationBar, proposal, SDG) before local SLM inference to eliminate hallucinations and preserve technical lecture accuracy.
 
 ### 2.2 Scope Guardrails
 - **Execution Timing for Local AI:** The local AI model runs **post-lecture inside the Review Dashboard tab**, never during the live Google Meet call, preventing CPU/GPU competition with the video meeting.

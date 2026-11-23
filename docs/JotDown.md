@@ -44,13 +44,18 @@ The project is guided by the following objectives:
 JotDown allows students to seamlessly keep track of lecture notes alongside what the lecturer said and showed. Designed specifically for students attending lectures over Google Meet, JotDown operates in three core steps: **Capture, Synchronization, and Review**.
 
 #### 1. Capture
-When the student starts a capture session from the JotDown popup before or during a lecture, JotDown monitors the meeting in real-time. It captures the spoken lecture into text by reading Google Meet's live captions (with speaker identification). Simultaneously, JotDown monitors the shared screen for slide transitions using HTML5 Canvas difference detection and captures a high-resolution snapshot whenever a slide change occurs.
+When the student starts a capture session from the JotDown popup before or during a lecture, JotDown monitors the meeting in real-time through an adaptive, privacy-first pipeline:
+* **Hybrid Speech Transcription:** Real-time caption scraping directly from Google Meet's DOM with zero CPU/GPU overhead during the call, including complete speaker name and avatar attribution. If live captions are turned off or unavailable, JotDown gracefully falls back to an in-browser Whisper-Tiny model running in an MV3 Offscreen document.
+* **Adaptive Visual Engine:** Continuously monitors the presentation `<video>` element using a 32×32 grayscale luminance differential engine (>12% delta with 3.0s dwell filter). If no presentation is shared (oral lecture or camera grid), JotDown captures the meeting stage for Slide 1 and automatically creates clean 5-minute discussion chapters to avoid monolithic unreadable blocks without webcam flicker spam.
 
 #### 2. Synchronization
-Every piece of content captured by JotDown (transcript segments and slide snapshots) is tagged with a relative session timestamp ($\Delta t$). Using these timestamps, JotDown correlates transcript segments with the active slide on screen. Instead of a long, unorganized wall of text, students receive an organized, slide-by-slide breakdown where every slide is paired with its specific verbal explanation.
+Every piece of content captured by JotDown (transcript segments, speaker labels, and slide snapshots) is tagged with a relative session timestamp ($\Delta t$). Using these timestamps, JotDown correlates transcript segments with the active slide or discussion chapter on screen. Instead of a long, unorganized wall of text, students receive an organized, slide-by-slide breakdown where every slide is paired with its specific verbal explanation and identified speaker.
 
 #### 3. Review
-The Lecture Review Dashboard displays all captured slides alongside their corresponding explanations in a dedicated workspace tab. On-demand, JotDown runs a lightweight, quantized language model powered by **Transformers.js (using WebGPU where available, with WebAssembly fallback)**. This local model cleans up transcription errors, clarifies Taglish terminology, and formats explanations into structured bullet points. The original raw transcript is always preserved in parallel for verification. All transcripts, screenshots, and processed notes are stored securely on the student's device using **IndexedDB**.
+The Lecture Review Dashboard displays all captured slides alongside their corresponding explanations in a dedicated workspace tab. On-demand, JotDown runs a lightweight, quantized language model powered by **Transformers.js (using WebGPU where available, with WebAssembly fallback)**. 
+* **Taglish & Tech Normalizer:** Before summarization, a specialized phonetic normalizer in `polishWorker.ts` maps common ASR errors (e.g., *upper Tower* $\rightarrow$ `AppBar`, *opposel* $\rightarrow$ `proposal`, *platter* $\rightarrow$ `Flutter`, `Scaffold`, `BottomNavigationBar`, `SDG`) so the local AI produces strictly grounded, hallucination-free study notes.
+* **Speaker-Attributed View:** The raw transcript tab and exported PDF/Markdown reports clearly isolate speaker dialogue with colored initials badges and names.
+* **Data Integrity:** The original raw transcript is always preserved in parallel for verification. All transcripts, screenshots, and processed notes are stored securely on the student's device using **IndexedDB**.
 
 ---
 

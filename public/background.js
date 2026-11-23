@@ -273,6 +273,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture) return { status: "not-found" };
 
+      // If an early caption created a placeholder Slide 1 without an image, attach snapshot directly
+      if (lecture.slides.length === 1 && !lecture.slides[0].imageDataUrl && imageDataUrl) {
+        lecture.slides[0].imageDataUrl = imageDataUrl;
+        if (time) lecture.slides[0].time = time;
+        if (title) lecture.slides[0].title = title;
+        await JotDownDB.putLecture(lecture);
+        return { status: "saved", slideId: lecture.slides[0].id, slideNumber: 1 };
+      }
+
       const slideNumber = lecture.slides.length + 1;
       const slideId = `${lectureId}-s${slideNumber}`;
       const placeholderPolished = `<p>Raw captions captured for Slide ${slideNumber}. Click <strong>Re-polish with Local AI</strong> to organize into structured notes.</p>`;
@@ -362,6 +371,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         targetSlide.transcript[existingIdx] = {
           ...existing,
           speaker: segment.speaker || existing.speaker,
+          avatarUrl: segment.avatarUrl || existing.avatarUrl || null,
           text: nextText,
         };
       } else {
@@ -425,6 +435,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   id: segment.id,
                   time: s.time || segment.time || "00:00",
                   speaker: segment.speaker || "Speaker",
+                  avatarUrl: segment.avatarUrl || null,
                   text: chunkText,
                   _splitOffset: distributedCharLen,
                 });
@@ -433,6 +444,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   id: `${segment.id}-p${idx + 1}`,
                   time: s.time || segment.time || "00:00",
                   speaker: segment.speaker || "Speaker",
+                  avatarUrl: segment.avatarUrl || null,
                   text: chunkText,
                 });
                 distributedCharLen += chunkText.length + 1;
@@ -450,11 +462,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               segment.text.startsWith(lastSeg.text))
           ) {
             lastSeg.text = segment.text.length > lastSeg.text.length ? segment.text : lastSeg.text;
+            if (segment.avatarUrl && !lastSeg.avatarUrl) {
+              lastSeg.avatarUrl = segment.avatarUrl;
+            }
           } else {
             targetSlide.transcript.push({
               id: segment.id,
               time: segment.time || "00:00",
               speaker: segment.speaker || "Speaker",
+              avatarUrl: segment.avatarUrl || null,
               text: segment.text,
             });
           }
