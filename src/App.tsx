@@ -1589,8 +1589,13 @@ function ReviewPage({
                 .map((seg, sIdx, arr) => {
                   const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
                   const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== seg.speaker;
+                  const palette = getSpeakerColor(speaker);
+                  const initials = getSpeakerInitials(speaker);
+                  const avatarHtml = seg.avatarUrl
+                    ? `<img class="raw-speaker-avatar" src="${escapeHtml(seg.avatarUrl)}" alt="${escapeHtml(speaker)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex'" /><span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color};display:none">${initials}</span>`
+                    : `<span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color}">${initials}</span>`;
                   const headerHtml = isNewSpeaker
-                    ? `<div class="raw-speaker-header"><span class="speaker-pill">${escapeHtml(speaker)}</span></div>`
+                    ? `<div class="raw-speaker-header">${avatarHtml}<span class="speaker-pill">${escapeHtml(speaker)}</span></div>`
                     : "";
                   return `
                     <div class="raw-turn">
@@ -1693,7 +1698,35 @@ function ReviewPage({
     .notes p, .notes ul { margin: 0 0 6px; }
     .notes ul { padding-left: 18px; }
     .raw-turn { margin-bottom: 5px; }
-    .raw-speaker-header { margin-top: 7px; margin-bottom: 2px; }
+    .raw-speaker-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 7px;
+      margin-bottom: 2px;
+    }
+    .raw-speaker-avatar {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      object-fit: cover;
+      display: inline-block;
+      vertical-align: middle;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      flex-shrink: 0;
+    }
+    .raw-speaker-initials {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      font-size: 9px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
     .speaker-pill {
       display: inline-block;
       font-size: 11px;
@@ -2097,13 +2130,20 @@ function ReviewPage({
                                 alt={speakerName}
                                 className="speaker-avatar-img"
                                 onError={(e) => {
-                                  (e.currentTarget as HTMLElement).style.display = "none";
+                                  const target = e.currentTarget;
+                                  target.style.display = "none";
+                                  const fallback = target.nextElementSibling as HTMLElement | null;
+                                  if (fallback) fallback.style.display = "inline-flex";
                                 }}
                               />
                             ) : null}
                             <span
                               className="speaker-avatar-initials"
-                              style={{ backgroundColor: palette.bg, color: palette.color }}
+                              style={{
+                                backgroundColor: palette.bg,
+                                color: palette.color,
+                                display: segment.avatarUrl ? "none" : "inline-flex",
+                              }}
                             >
                               {initials}
                             </span>

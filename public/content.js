@@ -564,6 +564,97 @@
     return list.filter((el) => !list.some((other) => other !== el && other.contains(el)));
   }
 
+  const speakerAvatarCache = new Map();
+
+  function resolveSpeakerAvatar(speaker, wrapper) {
+    if (wrapper) {
+      const img = wrapper.querySelector("img");
+      if (img && img.src && !img.src.startsWith("data:")) {
+        if (speaker && speaker !== "Speaker") {
+          speakerAvatarCache.set(speaker.toLowerCase().trim(), img.src);
+        }
+        return img.src;
+      }
+    }
+
+    if (!speaker || speaker === "Speaker") return null;
+    const key = speaker.toLowerCase().trim();
+    if (speakerAvatarCache.has(key)) {
+      return speakerAvatarCache.get(key);
+    }
+
+    try {
+      const docs = getActiveDocuments();
+      const safe = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(speaker) : speaker.replace(/"/g, '\\"');
+      for (const doc of docs) {
+        // Look for participant cards, video tiles, or attendee lists matching the speaker
+        const match = doc.querySelector(
+          `img[alt*="${safe}" i], [aria-label*="${safe}" i] img, [data-self-name*="${safe}" i] img`
+        );
+        if (match && match.src && !match.src.startsWith("data:")) {
+          speakerAvatarCache.set(key, match.src);
+          return match.src;
+        }
+
+        if (key === "you") {
+          const selfImg = doc.querySelector(
+            '[data-self-name] img, [aria-label*="(You)" i] img, button[aria-label*="Google Account" i] img, img[alt*="Google Account" i]'
+          );
+          if (selfImg && selfImg.src && !selfImg.src.startsWith("data:")) {
+            speakerAvatarCache.set(key, selfImg.src);
+            return selfImg.src;
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  let lastCaptionToggleAt = 0;
+
+  function ensureMeetCaptionsEnabled() {
+    if (!isMeetPage()) return;
+
+    function tryClickCaptionButton() {
+      // Never click twice within 4s (Meet may not have updated aria state yet -> would toggle captions back off)
+      if (Date.now() - lastCaptionToggleAt < 4000) return true;
+      try {
+        const docs = getActiveDocuments();
+        for (const doc of docs) {
+          const buttons = Array.from(
+            doc.querySelectorAll(
+              'button[aria-label*="caption" i], button[aria-label*="subtitle" i], button[jsname="r8qRAd"], [data-tooltip*="caption" i]'
+            )
+          );
+          for (const btn of buttons) {
+            const pressed = btn.getAttribute("aria-pressed");
+            const label = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || "").toLowerCase();
+            // If captions are already turned on, nothing to do
+            if (pressed === "true" || label.includes("turn off")) {
+              return true;
+            }
+            // If captions are off, click to turn them on
+            if (pressed === "false" || label.includes("turn on")) {
+              lastCaptionToggleAt = Date.now();
+              btn.click();
+              return true;
+            }
+          }
+        }
+      } catch {
+        // Ignore
+      }
+      return false;
+    }
+
+    if (!tryClickCaptionButton()) {
+      window.setTimeout(tryClickCaptionButton, 800);
+      window.setTimeout(tryClickCaptionButton, 2000);
+    }
+  }
+
   function extractCaptionEntries(container) {
     const entries = [];
 
@@ -604,6 +695,12 @@
           }
         }
         speaker = speaker.trim() || "Speaker";
+
+        if (!avatarUrl) {
+          avatarUrl = resolveSpeakerAvatar(speaker, wrapper);
+        } else if (speaker && speaker !== "Speaker") {
+          speakerAvatarCache.set(speaker.toLowerCase().trim(), avatarUrl);
+        }
 
         const textEl =
           turnBlocks.length > 0
@@ -652,6 +749,12 @@
         text = lines.slice(1).join(" ");
       } else {
         text = lines.join(" ");
+      }
+
+      if (!avatarUrl) {
+        avatarUrl = resolveSpeakerAvatar(speaker, child);
+      } else if (speaker && speaker !== "Speaker") {
+        speakerAvatarCache.set(speaker.toLowerCase().trim(), avatarUrl);
       }
 
       if (!isIgnoredUiText(text)) {
@@ -1079,6 +1182,9 @@
     stopCaptionScraper();
     hasDetectedCaptions = false;
     showCaptionsHint = false;
+
+    // Automatically trigger Google Meet captions if not already active
+    ensureMeetCaptionsEnabled();
 
     captionObserver = new MutationObserver(() => {
       if (isCapturing && !isPaused) {
