@@ -28,6 +28,7 @@ const MAX_SLIDE_AUDIO_SEC = 360; // Cap per-slide compressed recording at 6 mins
 let transcriberPromise: Promise<any> | null = null;
 let detectedDevice: "webgpu" | "wasm" | null = null;
 
+let playbackContext: AudioContext | null = null;
 let audioContext: AudioContext | null = null;
 let mediaStream: MediaStream | null = null;
 let processorNode: ScriptProcessorNode | null = null;
@@ -289,19 +290,30 @@ async function primeAudioStream(streamId: string, whisperMode: WhisperMode = "au
       video: false,
     });
 
+    // CRITICAL: Play back the Meet tab audio at native 48kHz stereo so the student hears crisp,
+    // full-quality audio (never downsampled to Whisper's 16kHz mono rate!).
+    playbackContext = new AudioContext();
+    const playbackSource = playbackContext.createMediaStreamSource(mediaStream);
+    playbackSource.connect(playbackContext.destination);
+    playbackContext.resume().catch(() => {});
+
+    // Separate 16kHz mono context strictly for Whisper PCM capture (muted output via 0-gain node)
     audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
     const source = audioContext.createMediaStreamSource(mediaStream);
+    const silentGain = audioContext.createGain();
+    silentGain.gain.value = 0;
 
-    // CRITICAL: Pass tab audio straight through so the student hears the lecture normally!
-    source.connect(audioContext.destination);
-
-    // Lightweight 16kHz mono PCM tap (only buffers when liveWhisperEnabled is true)
     processorNode = audioContext.createScriptProcessor(4096, 1, 1);
     source.connect(processorNode);
-    processorNode.connect(audioContext.destination);
+    processorNode.connect(silentGain);
+    silentGain.connect(audioContext.destination);
+    audioContext.resume().catch(() => {});
 
     processorNode.onaudioprocess = (e) => {
       if (!sessionAttached || isPaused || !liveWhisperEnabled) return;
+      // Avoid unbounded RAM growth while Whisper is downloading/transcribing an earlier chunk
+      if (isTranscribing) return;
+
       const input = e.inputBuffer.getChannelData(0);
       if (accumulatedSamples === 0) {
         chunkWindowStartSec = Math.max(0, Math.floor((Date.now() - sessionStartTime) / 1000));
@@ -309,7 +321,7 @@ async function primeAudioStream(streamId: string, whisperMode: WhisperMode = "au
       sampleBuffer.push(new Float32Array(input));
       accumulatedSamples += input.length;
 
-      if (accumulatedSamples >= SAMPLES_PER_CHUNK && !isTranscribing) {
+      if (accumulatedSamples >= SAMPLES_PER_CHUNK) {
         isTranscribing = true;
         const total = accumulatedSamples;
         const merged = new Float32Array(total);
@@ -402,6 +414,12 @@ async function stopAudioCapture() {
       processorNode.disconnect();
     } catch {}
     processorNode = null;
+  }
+  if (playbackContext) {
+    try {
+      await playbackContext.close();
+    } catch {}
+    playbackContext = null;
   }
   if (audioContext) {
     try {
