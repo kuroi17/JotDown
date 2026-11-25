@@ -1610,12 +1610,12 @@ select {
   white-space: nowrap;
 }
 .recording-copy strong {
-  font-size: 10.5px;
+  font-size: 15px;
 }
 .recording-copy small {
   margin-top: 4px;
   color: #858697;
-  font-size: 8px;
+  font-size: 12px;
 }
 .recording-date,
 .recording-duration {
@@ -1623,7 +1623,7 @@ select {
   align-items: center;
   gap: 6px;
   color: #6e7082;
-  font-size: 8.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 .recording-duration {
