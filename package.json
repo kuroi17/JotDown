@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "test": "node scripts/test-core.mjs",
+    "test:e2e": "node scripts/e2e-meet-workflow.mjs",
+    "test:live": "node scripts/e2e-meet-workflow.mjs --live"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -23,6 +26,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
     "oxfmt": "^0.76.0",
+    "playwright-core": "^1.65.1",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.0",
     "vite": "^8.0.5"

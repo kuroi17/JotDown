@@ -1,0 +1,142 @@
+// Fast headless verification suite for JotDown core engines (npm test)
+// Zero external test framework needed — runs via Node's built-in assert in <2s.
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
+
+const ROOT = process.cwd();
+const bgSrc = fs.readFileSync(path.join(ROOT, "public/background.js"), "utf8");
+const contentSrc = fs.readFileSync(path.join(ROOT, "public/content.js"), "utf8");
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL  ${name}\n        ${err.message}`);
+  }
+}
+
+console.log("\nJotDown Core Verification Suite\n-------------------------------");
+
+// 1. Gibberish detector extracted directly from public/background.js
+const gibMatch = bgSrc.match(
+  /const COMMON_SHORT_WORDS[\s\S]*?function evaluateCaptionQuality\(text\) \{[\s\S]*?\n\}/,
+);
+assert(gibMatch, "Could not locate evaluateCaptionQuality in public/background.js");
+const evaluateCaptionQuality = new Function(gibMatch[0] + "; return evaluateCaptionQuality;")();
+
+test("Gibberish detector flags real Google Meet Taglish hallucinations", () => {
+  const gibberishSamples = [
+    "Temperature mismo. El cupras. So, enjoy Bayan! Reindeer effectiven. Uh, Par. Super! Young.",
+    "The superb. And support. Ming. Instead. It don't? Other. Okay.",
+    "In de potato.",
+    "For the St jpunited, so the apartment? Any sdg? Yo yino pina final project, I know. If nabalita and the dimpune then? Opposel, or if Pakistan?",
+    "So? So? Uh, parametric test. Yeah, rather so. Ah, parameters. The parametric test download.",
+    "Bautista. Buena Vista. Bueno. Voila on! Casem. Catap on Kirsten.",
+  ];
+  for (const s of gibberishSamples) {
+    const res = evaluateCaptionQuality(s);
+    assert.equal(res.isGibberish, true, `Expected gibberish=true for "${s.slice(0, 45)}..." (score=${res.score})`);
+  }
+});
+
+test("Gibberish detector passes clean English lecture sentences without false triggers", () => {
+  const cleanSamples = [
+    "At the end of this lesson, students are expected to explain inferential statistics, differentiate test types, and interpret results.",
+    "Why use parametric test? First, parametric tests require data to follow a normal distribution and apply to interval or ratio data.",
+    "A t-test is a statistical tool used to compare means and determines whether a difference between groups is significant.",
+    "It allows researchers to generate results from a sample to a population and uses probability to support decision making.",
+  ];
+  for (const s of cleanSamples) {
+    const res = evaluateCaptionQuality(s);
+    assert.equal(res.isGibberish, false, `Expected clean for "${s.slice(0, 45)}..." (score=${res.score}, reason=${res.reason})`);
+  }
+});
+
+// 2. Mean-centered 64x36 structural slide diff extracted from public/content.js
+const diffMatch = contentSrc.match(
+  /const DIFF_GRID_W[\s\S]*?const STABLE_CHANGED_RATIO[^;\n]+;[\s\S]*?function compareLumaFrames[\s\S]*?function isCandidateStable[\s\S]*?\n  \}/,
+);
+const constantsMatch = contentSrc.match(
+  /const DIFF_GRID_W = \d+;[\s\S]*?const STABLE_CHANGED_RATIO = [0-9.]+;/,
+);
+const funcsMatch = contentSrc.match(
+  /function compareLumaFrames\(a, b\) \{[\s\S]*?function isCandidateStable\(a, b\) \{[\s\S]*?\n  \}/,
+);
+assert(constantsMatch && funcsMatch, "Could not locate slide diff functions in public/content.js");
+const diffApi = new Function(
+  constantsMatch[0] +
+    "\n" +
+    funcsMatch[0] +
+    "\nreturn { DIFF_GRID_W, DIFF_GRID_H, compareLumaFrames, isSlideChanged, isCandidateStable };",
+)();
+
+test("64x36 mean-centered diff ignores uniform WebRTC brightness/exposure shifts", () => {
+  const size = diffApi.DIFF_GRID_W * diffApi.DIFF_GRID_H;
+  const base = new Uint8Array(size).fill(210);
+  for (let i = 200; i < 400; i++) base[i] = 70; // slide title block
+  const brighter = new Uint8Array(size);
+  for (let i = 0; i < size; i++) brighter[i] = Math.min(255, base[i] + 22);
+  assert.equal(diffApi.isSlideChanged(base, brighter), false);
+});
+
+test("64x36 mean-centered diff ignores small laser pointer / red underline (<2% pixels)", () => {
+  const size = diffApi.DIFF_GRID_W * diffApi.DIFF_GRID_H;
+  const base = new Uint8Array(size).fill(220);
+  const annotated = new Uint8Array(base);
+  for (let i = 600; i < 625; i++) annotated[i] = 110; // ~1.1% red underline
+  assert.equal(diffApi.isSlideChanged(base, annotated), false);
+});
+
+test("64x36 mean-centered diff detects same-template text slide transition (~12% text change)", () => {
+  const size = diffApi.DIFF_GRID_W * diffApi.DIFF_GRID_H;
+  const slideA = new Uint8Array(size).fill(225);
+  for (let i = 200; i < 420; i++) slideA[i] = 85;
+  const slideB = new Uint8Array(size).fill(225);
+  for (let i = 700; i < 920; i++) slideB[i] = 85;
+  assert.equal(diffApi.isSlideChanged(slideA, slideB), true);
+});
+
+// 3. UI noise filtering in public/content.js
+const ignoredMatch = contentSrc.match(
+  /const IGNORED_CAPTION_STRINGS = new Set\(\[[\s\S]*?\]\);/,
+);
+const isIgnoredFnMatch = contentSrc.match(/function isIgnoredUiText\(text\) \{[\s\S]*?\n  \}/);
+assert(ignoredMatch && isIgnoredFnMatch, "Could not locate isIgnoredUiText in public/content.js");
+const isIgnoredUiText = new Function(
+  ignoredMatch[0] + "\n" + isIgnoredFnMatch[0] + "\nreturn isIgnoredUiText;",
+)();
+
+test("UI caption noise filter blocks Meet icon strings ('language', 'closed_caption', 'Jump to bottom')", () => {
+  for (const noise of ["language", "closed_caption", "Jump to bottom", "arrow_downward", "Turn off captions"]) {
+    assert.equal(isIgnoredUiText(noise), true, `Expected "${noise}" to be ignored`);
+  }
+  assert.equal(isIgnoredUiText("A t-test compares the means of two groups."), false);
+});
+
+// 4. Syntax & dist artifact integrity check
+test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bundles", () => {
+  for (const f of ["public/content.js", "public/background.js", "public/db.js"]) {
+    execSync(`node --check "${path.join(ROOT, f)}"`, { stdio: "pipe" });
+  }
+  const distDir = path.join(ROOT, "dist");
+  assert(fs.existsSync(distDir), "dist/ folder missing — run npm run build");
+  for (const req of ["manifest.json", "background.js", "content.js", "db.js", "index.html", "popup.html", "offscreen.html"]) {
+    assert(fs.existsSync(path.join(distDir, req)), `Missing dist/${req}`);
+  }
+  const assets = fs.readdirSync(path.join(distDir, "assets"));
+  assert(assets.some((f) => f.startsWith("whisperWorker-") && f.endsWith(".js")), "Missing whisperWorker bundle in dist/assets");
+  assert(assets.some((f) => f.startsWith("polishWorker-") && f.endsWith(".js")), "Missing polishWorker bundle in dist/assets");
+  assert(assets.some((f) => f.startsWith("offscreen-") && f.endsWith(".js")), "Missing offscreen bundle in dist/assets");
+});
+
+console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
+if (failed > 0) process.exit(1);
