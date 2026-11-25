@@ -11,8 +11,136 @@ const DEFAULT_STATE = {
   slideCount: 0,
   wordCount: 0,
   subject: "Computer science",
+  whisperMode: "auto",
   audioFallbackActive: false,
+  liveWhisperActive: false,
+  whisperDevice: "wasm",
 };
+
+const COMMON_SHORT_WORDS = new Set([
+  "a", "i", "am", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it",
+  "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+  "all", "and", "any", "are", "but", "can", "did", "for", "get", "got", "had", "has", "her",
+  "him", "his", "how", "its", "let", "may", "new", "not", "now", "off", "old", "one", "our",
+  "out", "own", "put", "run", "say", "see", "set", "she", "ten", "the", "too", "two", "use",
+  "was", "way", "who", "why", "yes", "yet", "you", "per", "sum", "bar", "sub", "sdg",
+  "api", "app", "css", "sql", "ui", "ux", "ai", "ml", "db", "id",
+]);
+
+const KNOWN_GIBBERISH_PATTERNS = [
+  /\bin\s+de\b/i,
+  /\bel\s+(?:cupras|papa)\b/i,
+  /\b(?:dimpune|opposel|jpunited|cupras|playmason|topus|liberta|parentitas|champrenade)\b/i,
+  /\b(?:voila\s+on|reindeer\s+effectiv|short\s+door|upper\s+tower|mailing\s+female)\b/i,
+  /\byo\s+yino\b/i,
+  /\bso\?\s*so\?/i,
+  /\bpor\./i,
+];
+
+function evaluateCaptionQuality(text) {
+  const cleaned = (text || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return { isGibberish: true, score: 1, reason: "empty" };
+
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length < 4) {
+    if (KNOWN_GIBBERISH_PATTERNS.some((p) => p.test(cleaned))) {
+      return { isGibberish: true, score: 0.75, reason: "asr-artifact" };
+    }
+    const punctCount = (cleaned.match(/[.!?]/g) || []).length;
+    if (words.length >= 2 && punctCount >= words.length) {
+      return { isGibberish: true, score: 0.65, reason: "fragmented-short" };
+    }
+    return { isGibberish: false, score: 0.1, reason: "short" };
+  }
+
+  let score = 0;
+  const reasons = [];
+
+  let patternHits = 0;
+  for (const pat of KNOWN_GIBBERISH_PATTERNS) {
+    if (pat.test(cleaned)) patternHits++;
+  }
+  if (patternHits > 0) {
+    score += Math.min(0.65, patternHits * 0.45);
+    reasons.push("asr-artifact");
+  }
+
+  const sentences = cleaned
+    .split(/[.!?]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (sentences.length >= 3) {
+    const avgWords = words.length / sentences.length;
+    if (avgWords <= 3.6) {
+      score += 0.55;
+      reasons.push("micro-sentences");
+    } else if (avgWords <= 4.6 && sentences.length >= 5) {
+      score += 0.35;
+      reasons.push("choppy-sentences");
+    }
+  }
+
+  const uncertainMarks = (cleaned.match(/[?!]/g) || []).length;
+  const uncertainRatio = uncertainMarks / words.length;
+  if (words.length >= 6 && uncertainRatio >= 0.14) {
+    score += 0.35;
+    reasons.push("excessive-question-marks");
+  } else if (words.length >= 8 && uncertainRatio >= 0.09) {
+    score += 0.2;
+    reasons.push("elevated-question-marks");
+  }
+
+  let brokenShort = 0;
+  for (const rawWord of words) {
+    const w = rawWord.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
+    if (w && w.length <= 3 && !COMMON_SHORT_WORDS.has(w)) brokenShort++;
+  }
+  if (words.length >= 6 && brokenShort / words.length >= 0.22) {
+    score += 0.35;
+    reasons.push("broken-syllables");
+  }
+
+  let weirdCaps = 0;
+  for (let i = 1; i < words.length; i++) {
+    if (/[.!?]$/.test(words[i - 1])) continue;
+    const w = words[i].replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
+    if (
+      w.length >= 3 &&
+      /^[A-Z][a-z]+$/.test(w) &&
+      !/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|Google|Meet|Flutter|React|Python|Java|English|Filipino|Tagalog|Group|Step|Slide|Table|Data|Analysis|University|Microsoft|GitHub|Firebase|Supabase)$/i.test(
+        w,
+      )
+    ) {
+      weirdCaps++;
+    }
+  }
+  if (weirdCaps >= 2 && words.length <= 28) {
+    score += 0.25;
+    reasons.push("mid-sentence-caps");
+  }
+
+  const finalScore = Math.min(1, score);
+  return {
+    isGibberish: finalScore >= 0.5,
+    score: finalScore,
+    reason: reasons.join(",") || "clean",
+  };
+}
+
+async function sendOffscreenMessage(payload, retries = 3) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await chrome.runtime.sendMessage(payload);
+      if (res) return res;
+    } catch {
+      // Offscreen document may still be booting
+    }
+    if (i < retries - 1) {
+      await new Promise((r) => setTimeout(r, 180));
+    }
+  }
+  return null;
+}
 
 async function hasOffscreenDocument() {
   if ("offscreen" in chrome && typeof chrome.offscreen?.hasDocument === "function") {
@@ -35,20 +163,25 @@ async function ensureOffscreenDocument() {
       chrome.offscreen.Reason?.USER_MEDIA || "USER_MEDIA",
       chrome.offscreen.Reason?.AUDIO_PLAYBACK || "AUDIO_PLAYBACK",
     ],
-    justification: "Transcribe lecture tab audio locally via Whisper fallback when live captions are absent",
+    justification: "Record per-slide lecture audio and verify gibberish captions locally with Whisper",
   });
 }
 
 async function stopOffscreenDocument() {
-  try {
-    chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }).catch(() => {});
-  } catch {}
   if (await hasOffscreenDocument()) {
+    // Wait up to 1.5s for MediaRecorder to flush the final slide's Opus audio clip to IndexedDB
+    await Promise.race([
+      chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }).catch(() => null),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
     try {
       await chrome.offscreen.closeDocument();
     } catch {}
   }
-  await chrome.storage.local.set({ audioFallbackActive: false });
+  await chrome.storage.local.set({
+    audioFallbackActive: false,
+    liveWhisperActive: false,
+  });
   JotDownDB.broadcastSync("audio-fallback-stopped");
 }
 
@@ -225,6 +358,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     };
 
     enqueueDbWrite(async () => {
+      const startTime = Date.now();
+      const storedPrefs = await chrome.storage.local.get(["whisperMode"]);
+      const whisperMode = storedPrefs.whisperMode || "auto";
+
       await JotDownDB.putLecture(newLecture);
       toggleMeetBackgroundKeepAlive(tabId, true);
       await chrome.storage.local.set({
@@ -236,8 +373,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         slideCount: 0,
         wordCount: 0,
         subject,
-        startTime: Date.now(),
+        startTime,
       });
+
+      // Attach any primed tab-audio stream immediately for hybrid live/post-lecture Whisper verification
+      if (whisperMode !== "off" && (await hasOffscreenDocument())) {
+        sendOffscreenMessage({
+          action: "OFFSCREEN_ATTACH_SESSION",
+          lectureId,
+          activeSlideId: null,
+          startTime,
+          whisperMode,
+        }).catch(() => {});
+      }
+
       JotDownDB.broadcastSync("session-started");
       return { status: "started", tabId, lectureId };
     })
@@ -296,6 +445,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           lastSyncAt: Date.now(),
         });
         JotDownDB.broadcastSync("slide-captured");
+        chrome.runtime
+          .sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId: firstSlide.id })
+          .catch(() => {});
         return { status: "saved", slideId: firstSlide.id, slideNumber: 1 };
       }
 
@@ -543,6 +695,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (typeof fields.polished === "string") target.polished = fields.polished;
       if (typeof fields.personal === "string") target.personal = fields.personal;
       if (typeof fields.title === "string") target.title = fields.title;
+      if (Array.isArray(fields.transcript)) target.transcript = fields.transcript;
 
       await JotDownDB.putLecture(lecture);
       await chrome.storage.local.set({ lastSyncAt: Date.now() });
@@ -624,9 +777,242 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "PRIME_AUDIO_STREAM") {
+    const { streamId, whisperMode } = message;
+    if (!streamId) {
+      sendResponse({ ok: false, error: "Missing streamId" });
+      return false;
+    }
+    (async () => {
+      try {
+        await ensureOffscreenDocument();
+        const res = await sendOffscreenMessage(
+          {
+            action: "OFFSCREEN_PRIME_STREAM",
+            streamId,
+            whisperMode: whisperMode || "auto",
+          },
+          5,
+        );
+        if (res && res.ok) {
+          await chrome.storage.local.set({
+            audioFallbackActive: true,
+            liveWhisperActive: Boolean(res.liveWhisperEnabled),
+            whisperDevice: res.device || "wasm",
+          });
+        }
+        sendResponse(res || { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.action === "CANCEL_CAPTURE_PREP") {
+    chrome.storage.local.get(["isCapturing"], (st) => {
+      if (!st.isCapturing) {
+        stopOffscreenDocument().finally(() => sendResponse({ status: "cancelled" }));
+      } else {
+        sendResponse({ status: "ignored" });
+      }
+    });
+    return true;
+  }
+
+  if (message.action === "OFFSCREEN_STATUS_UPDATE") {
+    chrome.storage.local
+      .set({
+        audioFallbackActive: Boolean(message.audioFallbackActive),
+        liveWhisperActive: Boolean(message.liveWhisperActive),
+        whisperDevice: message.whisperDevice || "wasm",
+        lastSyncAt: Date.now(),
+      })
+      .then(() => {
+        JotDownDB.broadcastSync("whisper-status");
+        sendResponse({ status: "ok" });
+      })
+      .catch(() => sendResponse({ status: "error" }));
+    return true;
+  }
+
+  if (message.action === "SLIDE_AUDIO_SAVED") {
+    chrome.storage.local
+      .set({ lastSyncAt: Date.now() })
+      .then(() => {
+        JotDownDB.broadcastSync("slide-audio-saved");
+        sendResponse({ status: "ok" });
+      })
+      .catch(() => sendResponse({ status: "error" }));
+    return true;
+  }
+
+  if (message.action === "SET_WHISPER_MODE") {
+    const mode =
+      message.whisperMode === "live" ||
+      message.whisperMode === "post" ||
+      message.whisperMode === "off"
+        ? message.whisperMode
+        : "auto";
+    chrome.storage.local.set({ whisperMode: mode }, () => sendResponse({ status: "ok", whisperMode: mode }));
+    return true;
+  }
+
+  if (message.action === "CHECK_WINDOW_CAPTION_QUALITY") {
+    const { lectureId, slideId, windowStartSec, windowEndSec } = message;
+    if (!lectureId) {
+      sendResponse({ needsWhisper: false });
+      return false;
+    }
+
+    JotDownDB.getLecture(lectureId)
+      .then((lecture) => {
+        if (!lecture || !Array.isArray(lecture.slides) || lecture.slides.length === 0) {
+          sendResponse({ needsWhisper: false });
+          return;
+        }
+        const targetSlide =
+          (slideId && lecture.slides.find((s) => s.id === slideId)) ||
+          lecture.slides[lecture.slides.length - 1];
+        if (!targetSlide) {
+          sendResponse({ needsWhisper: false });
+          return;
+        }
+
+        const segs = Array.isArray(targetSlide.transcript) ? targetSlide.transcript : [];
+        const windowSegs = segs.filter((seg) => {
+          if (seg.source === "whisper-verified" || seg.source === "whisper-fallback") return false;
+          const t = parseTimeToSec(seg.time);
+          return t >= windowStartSec - 5 && t <= windowEndSec + 5;
+        });
+
+        // Also inspect the tail of the latest active Meet segment if it spans across this window
+        let windowText = windowSegs.map((s) => s.text).join(" ").trim();
+        if (!windowText && segs.length > 0) {
+          const latest = segs[segs.length - 1];
+          const latestT = parseTimeToSec(latest.time);
+          if (
+            latest.source !== "whisper-verified" &&
+            latest.source !== "whisper-fallback" &&
+            latestT <= windowEndSec + 4 &&
+            (latest.text || "").length >= 25
+          ) {
+            // Check the most recent ~30 words of the growing segment
+            const tailWords = (latest.text || "").trim().split(/\s+/).slice(-30);
+            windowText = tailWords.join(" ");
+          }
+        }
+
+        if (!windowText || windowText.split(/\s+/).filter(Boolean).length < 2) {
+          sendResponse({
+            needsWhisper: true,
+            reason: "captions-missing",
+            resolvedSlideId: targetSlide.id,
+          });
+          return;
+        }
+
+        const quality = evaluateCaptionQuality(windowText);
+        sendResponse({
+          needsWhisper: quality.isGibberish,
+          reason: quality.reason,
+          score: quality.score,
+          resolvedSlideId: targetSlide.id,
+        });
+      })
+      .catch(() => sendResponse({ needsWhisper: false }));
+    return true;
+  }
+
+  if (message.action === "APPLY_WHISPER_TRANSCRIPT") {
+    const { lectureId, slideId, windowStartSec, windowEndSec, time, text, reason } = message;
+    if (!lectureId || !text || !text.trim()) {
+      sendResponse({ status: "ignored" });
+      return false;
+    }
+
+    enqueueDbWrite(async () => {
+      const lecture = await JotDownDB.getLecture(lectureId);
+      if (!lecture || lecture.slides.length === 0) return { status: "not-found" };
+
+      const targetSlide =
+        (slideId && lecture.slides.find((s) => s.id === slideId)) ||
+        lecture.slides[lecture.slides.length - 1];
+      if (!targetSlide) return { status: "slide-not-found" };
+
+      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
+      const segs = targetSlide.transcript || [];
+
+      // Find Meet segment(s) inside this audio window so we preserve Google Meet's speaker name & avatar!
+      const matchingIndices = [];
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        if (s.source === "whisper-verified" || s.source === "whisper-fallback") continue;
+        const t = parseTimeToSec(s.time);
+        if (t >= windowStartSec - 5 && t <= windowEndSec + 5) {
+          matchingIndices.push(i);
+        }
+      }
+
+      if (matchingIndices.length > 0 && reason !== "captions-missing") {
+        const primaryIdx = matchingIndices[matchingIndices.length - 1];
+        const primary = segs[primaryIdx];
+        const primaryWords = (primary.text || "").trim().split(/\s+/).filter(Boolean).length;
+
+        if (primaryWords <= 45) {
+          // Direct upgrade of the gibberish Meet segment while preserving its exact speaker & profile photo
+          segs[primaryIdx] = {
+            ...primary,
+            text: cleanedWhisper,
+            source: "whisper-verified",
+          };
+        } else {
+          // Long multi-sentence block: append a Whisper-verified segment with the same speaker & avatar
+          segs.push({
+            id: `whisper-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            time: time || targetSlide.time || "00:00",
+            speaker: primary.speaker || "Speaker",
+            avatarUrl: primary.avatarUrl || null,
+            text: cleanedWhisper,
+            source: "whisper-verified",
+          });
+        }
+      } else {
+        // Meet captions were absent/off -> inherit last known speaker or label as Audio Fallback
+        const lastKnown = [...segs].reverse().find((s) => s.speaker && s.speaker !== "Speaker");
+        const segTime =
+          parseTimeToSec(time) >= parseTimeToSec(targetSlide.time)
+            ? time || targetSlide.time || "00:00"
+            : targetSlide.time || time || "00:00";
+        segs.push({
+          id: `whisper-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          time: segTime,
+          speaker: lastKnown?.speaker || "Speaker (Audio)",
+          avatarUrl: lastKnown?.avatarUrl || null,
+          text: cleanedWhisper,
+          source: reason === "captions-missing" ? "whisper-fallback" : "whisper-verified",
+        });
+      }
+
+      targetSlide.transcript = segs;
+      const wordCount = countLectureWords(lecture);
+      await JotDownDB.putLecture(lecture);
+      await chrome.storage.local.set({
+        wordCount,
+        slideCount: lecture.slideCount,
+        lastSyncAt: Date.now(),
+      });
+      JotDownDB.broadcastSync("whisper-verified");
+      return { status: "saved", wordCount };
+    })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ status: "error", error: String(err) }));
+    return true;
+  }
+
   if (message.action === "START_AUDIO_FALLBACK") {
     chrome.storage.local.get(
-      ["isCapturing", "capturingTabId", "activeLectureId", "activeSlideId", "startTime"],
+      ["isCapturing", "capturingTabId", "activeLectureId", "activeSlideId", "startTime", "whisperMode"],
       async (st) => {
         const targetTabId = message.tabId || st.capturingTabId || sender.tab?.id;
         if (!targetTabId || !st.activeLectureId) {
@@ -644,17 +1030,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
 
             await ensureOffscreenDocument();
-            setTimeout(() => {
-              chrome.runtime.sendMessage({
+            const res = await sendOffscreenMessage(
+              {
                 action: "OFFSCREEN_START_CAPTURE",
                 streamId,
                 lectureId: st.activeLectureId,
                 activeSlideId: st.activeSlideId,
                 startTime: st.startTime,
-              }).catch(() => {});
-            }, 250);
+                whisperMode: message.whisperMode || "live",
+              },
+              5,
+            );
 
-            await chrome.storage.local.set({ audioFallbackActive: true });
+            await chrome.storage.local.set({
+              audioFallbackActive: true,
+              liveWhisperActive: Boolean(res?.liveWhisperEnabled ?? true),
+              whisperDevice: res?.device || "wasm",
+              lastSyncAt: Date.now(),
+            });
             JotDownDB.broadcastSync("audio-fallback-started");
             sendResponse({ status: "active" });
           });

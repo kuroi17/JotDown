@@ -12,6 +12,7 @@ export type Transcript = {
   speaker: string;
   avatarUrl?: string | null;
   text: string;
+  source?: "meet" | "whisper-verified" | "whisper-fallback";
 };
 
 export type Slide = {

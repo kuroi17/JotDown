@@ -181,6 +181,7 @@ import {
 import {
   broadcastSync,
   exportBackupJson,
+  getLectureAudioSlideIds,
   importBackupJson,
   loadOrSeedDatabase,
   readFullSnapshot,
@@ -190,8 +191,14 @@ import {
   syncFolders,
   syncLectures,
   type LocalAiModelId,
+  type WhisperMode,
 } from "./db/jotdownDb";
 import { cancelLocalPolish, polishSlideLocally, prewarmLocalAiIfCached, type PolishProgress } from "./ai/localPolisher";
+import {
+  cancelLocalWhisper,
+  transcribeSlideAudioLocally,
+  type WhisperProgress,
+} from "./ai/localWhisper";
 
 type Page = "review" | "library" | "search" | "bookmarks" | "settings";
 type Toast = { message: string; action?: string; onAction?: () => void };
@@ -205,6 +212,7 @@ type StoredState = {
   onboardingComplete: boolean;
   folders: LibraryFolder[];
   aiModel?: LocalAiModelId;
+  whisperMode?: WhisperMode;
 };
 
 const navGroups: { label: string; items: { id: Page; label: string; icon: ComponentType<IconProps> }[] }[] =
@@ -904,6 +912,7 @@ function App() {
   const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
   const [folders, setFolders] = useState<LibraryFolder[]>(seedFolders);
   const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
+  const [whisperMode, setWhisperMode] = useState<WhisperMode>("auto");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
   const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
   const [lectureId, setLectureId] = useState(capturedLectureId || ACTIVE_RECORDING_ID);
@@ -927,6 +936,7 @@ function App() {
   const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
+  const lastSyncedWhisperMode = useRef<WhisperMode>("auto");
   const refreshTriggerRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -949,6 +959,7 @@ function App() {
       folders: LibraryFolder[];
       appearance: Appearance;
       aiModel: LocalAiModelId;
+      whisperMode: WhisperMode;
     }) => {
       if (cancelled) return;
       lastSyncedLectures.current = snapshot.lectures;
@@ -956,11 +967,13 @@ function App() {
       lastSyncedFolders.current = snapshot.folders;
       lastSyncedAppearance.current = snapshot.appearance;
       lastSyncedAiModel.current = snapshot.aiModel;
+      lastSyncedWhisperMode.current = snapshot.whisperMode;
       setLectures(snapshot.lectures);
       setBookmarks(snapshot.bookmarks);
       setFolders(snapshot.folders);
       setAppearance(snapshot.appearance);
       setAiModel(snapshot.aiModel);
+      setWhisperMode(snapshot.whisperMode);
     };
 
     const runSnapshotRefresh = () => {
@@ -1172,6 +1185,19 @@ function App() {
   }, [aiModel]);
 
   useEffect(() => {
+    if (!hydratedRef.current || whisperMode === lastSyncedWhisperMode.current) return;
+    lastSyncedWhisperMode.current = whisperMode;
+    setMeta("whisperMode", whisperMode)
+      .then(() => broadcastSync("whisperMode"))
+      .catch(() => {});
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
+  }, [whisperMode]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 5000);
     return () => window.clearTimeout(timer);
@@ -1223,6 +1249,7 @@ function App() {
             polished: nextSlide.polished,
             personal: nextSlide.personal,
             title: nextSlide.title,
+            transcript: nextSlide.transcript,
           },
         },
         () => {
@@ -1410,9 +1437,20 @@ function App() {
               folders={folders}
               appearance={appearance}
               aiModel={aiModel}
+              whisperMode={whisperMode}
               onAiModelChange={(nextModel) => {
                 setAiModel(nextModel);
                 setToast({ message: `Local AI model set to ${nextModel}.` });
+              }}
+              onWhisperModeChange={(nextMode) => {
+                setWhisperMode(nextMode);
+                const labels: Record<WhisperMode, string> = {
+                  auto: "Adaptive (WebGPU Live / CPU Post-Lecture)",
+                  live: "Live Whisper Assist",
+                  post: "Post-Lecture Only",
+                  off: "Google Meet Captions Only",
+                };
+                setToast({ message: `Hybrid Whisper mode set to ${labels[nextMode]}.` });
               }}
               onRestore={(data) => {
                 importBackupJson({
@@ -1421,6 +1459,7 @@ function App() {
                   folders: data.folders,
                   appearance: data.appearance,
                   aiModel: data.aiModel,
+                  whisperMode: data.whisperMode,
                 })
                   .then((snapshot) => {
                     lastSyncedLectures.current = snapshot.lectures;
@@ -1428,11 +1467,13 @@ function App() {
                     lastSyncedFolders.current = snapshot.folders;
                     lastSyncedAppearance.current = snapshot.appearance;
                     lastSyncedAiModel.current = snapshot.aiModel;
+                    lastSyncedWhisperMode.current = snapshot.whisperMode;
                     setLectures(snapshot.lectures);
                     setBookmarks(snapshot.bookmarks);
                     setFolders(snapshot.folders);
                     setAppearance(snapshot.appearance);
                     setAiModel(snapshot.aiModel);
+                    setWhisperMode(snapshot.whisperMode);
                     setToast({ message: "Backup restored to IndexedDB successfully." });
                   })
                   .catch(() => {
@@ -1515,11 +1556,28 @@ function ReviewPage({
   const [polishStatus, setPolishStatus] = useState<{ message: string; progress: number } | null>(
     null,
   );
+  const [whisperStatus, setWhisperStatus] = useState<{ message: string; progress: number } | null>(
+    null,
+  );
+  const [audioSlideIds, setAudioSlideIds] = useState<Set<string>>(() => new Set());
   const polishAbortRef = useRef(false);
+  const whisperAbortRef = useRef(false);
   const exportRef = useRef<HTMLDivElement>(null);
   const thumbStripRef = useRef<HTMLDivElement>(null);
   const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
   const slide = lecture.slides[index] || lecture.slides[0];
+
+  useEffect(() => {
+    let active = true;
+    getLectureAudioSlideIds(lecture.id)
+      .then((ids) => {
+        if (active) setAudioSlideIds(new Set(ids));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lecture.id, lecture.slides.length, liveStatus]);
 
   const prevSlideCountRef = useRef(lecture.slides.length);
   const prevLectureIdRef = useRef(lecture.id);
@@ -1709,8 +1767,12 @@ function ReviewPage({
                   const avatarHtml = seg.avatarUrl
                     ? `<img class="raw-speaker-avatar" src="${escapeHtml(seg.avatarUrl)}" alt="${escapeHtml(speaker)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex'" /><span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color};display:none">${initials}</span>`
                     : `<span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color}">${initials}</span>`;
+                  const whisperTag =
+                    seg.source === "whisper-verified" || seg.source === "whisper-fallback"
+                      ? `<span class="whisper-pill">✓ Whisper</span>`
+                      : "";
                   const headerHtml = isNewSpeaker
-                    ? `<div class="raw-speaker-header">${avatarHtml}<span class="speaker-pill">${escapeHtml(speaker)}</span></div>`
+                    ? `<div class="raw-speaker-header">${avatarHtml}<span class="speaker-pill">${escapeHtml(speaker)}</span>${whisperTag}</div>`
                     : "";
                   return `
                     <div class="raw-turn">
@@ -1852,6 +1914,16 @@ function ReviewPage({
       border-radius: 9999px;
       border: 1px solid #c7d2fe;
     }
+    .whisper-pill {
+      display: inline-block;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: #047857;
+      background: #ecfdf5;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      border: 1px solid #a7f3d0;
+    }
     .raw-line { font-size: 12.5px; margin: 0 0 2px; }
     .raw-time { color: #64748b; font-size: 11.5px; }
     .empty-note { font-size: 12.5px; color: #64748b; font-style: italic; margin: 4px 0; }
@@ -1933,6 +2005,58 @@ function ReviewPage({
     cancelLocalPolish();
     setPolishStatus(null);
     toast({ message: "Local AI polishing cancelled." });
+  };
+
+  const handleCancelWhisper = () => {
+    whisperAbortRef.current = true;
+    cancelLocalWhisper();
+    setWhisperStatus(null);
+    toast({ message: "Local Whisper verification cancelled." });
+  };
+
+  const handleVerifySlideAudio = async () => {
+    if (!slide || whisperStatus || polishStatus) return;
+    whisperAbortRef.current = false;
+    setWhisperStatus({ message: `Preparing Whisper Base for Slide ${slide.number}…`, progress: 4 });
+
+    try {
+      const result = await transcribeSlideAudioLocally(
+        slide.id,
+        slide.number,
+        (p: WhisperProgress) => {
+          if (!whisperAbortRef.current) {
+            setWhisperStatus({ message: p.message, progress: p.progress });
+          }
+        },
+      );
+      if (whisperAbortRef.current) return;
+
+      // Preserve the dominant speaker name and profile photo from Google Meet captions
+      const existingNamed = slide.transcript.find(
+        (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
+      );
+      const speaker = existingNamed?.speaker || lecture.instructor || "Speaker (Whisper)";
+      const avatarUrl = existingNamed?.avatarUrl || null;
+      const verifiedSegment = {
+        id: `whisper-verified-${slide.id}-${Date.now()}`,
+        time: slide.transcript[0]?.time || slide.time || "00:00",
+        speaker,
+        avatarUrl,
+        text: result.text,
+        source: "whisper-verified" as const,
+      };
+
+      onUpdateSlide({ ...slide, transcript: [verifiedSegment] });
+      setWhisperStatus(null);
+      toast({
+        message: `Slide ${slide.number} transcript verified locally with Whisper (${result.device.toUpperCase()}).`,
+      });
+    } catch (err) {
+      setWhisperStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "WHISPER_CANCELLED") return;
+      toast({ message: `Whisper verification failed (${msg}).` });
+    }
   };
 
   const handlePolishCurrentSlide = async () => {
@@ -2263,6 +2387,15 @@ function ReviewPage({
                               {initials}
                             </span>
                             <strong className="speaker-name">{speakerName}</strong>
+                            {(segment.source === "whisper-verified" ||
+                              segment.source === "whisper-fallback") && (
+                              <span
+                                className="whisper-verified-badge"
+                                title="Verified locally from lecture audio via Whisper"
+                              >
+                                ✓ Whisper
+                              </span>
+                            )}
                           </div>
                         )}
                         <div className="transcript-body-line">
@@ -2288,6 +2421,19 @@ function ReviewPage({
               />
             )}
           </div>
+          {whisperStatus && (
+            <div className="ai-polish-progress" role="status" aria-live="polite">
+              <div className="ai-polish-progress-head">
+                <span>{whisperStatus.message}</span>
+                <Button variant="ghost" onClick={handleCancelWhisper}>
+                  Cancel
+                </Button>
+              </div>
+              <div className="ai-polish-progress-bar">
+                <i style={{ width: `${Math.max(4, Math.min(100, whisperStatus.progress))}%` }} />
+              </div>
+            </div>
+          )}
           {polishStatus && (
             <div className="ai-polish-progress" role="status" aria-live="polite">
               <div className="ai-polish-progress-head">
@@ -2299,6 +2445,18 @@ function ReviewPage({
               <div className="ai-polish-progress-bar">
                 <i style={{ width: `${Math.max(4, Math.min(100, polishStatus.progress))}%` }} />
               </div>
+            </div>
+          )}
+          {tab === "raw" && audioSlideIds.has(slide.id) && (
+            <div className="notes-actions">
+              <Button
+                variant="secondary"
+                icon={Sparkles}
+                disabled={Boolean(whisperStatus) || Boolean(polishStatus)}
+                onClick={handleVerifySlideAudio}
+              >
+                Verify Audio with Whisper
+              </Button>
             </div>
           )}
           {tab === "polished" && (
@@ -3848,7 +4006,9 @@ function SettingsPage({
   folders,
   appearance,
   aiModel,
+  whisperMode,
   onAiModelChange,
+  onWhisperModeChange,
   onRestore,
   onChange,
   toast,
@@ -3858,13 +4018,14 @@ function SettingsPage({
   folders: LibraryFolder[];
   appearance: Appearance;
   aiModel: LocalAiModelId;
+  whisperMode: WhisperMode;
   onAiModelChange: (model: LocalAiModelId) => void;
+  onWhisperModeChange: (mode: WhisperMode) => void;
   onRestore: (data: StoredState) => void;
   onChange: (lectures: Lecture[]) => void;
   toast: (toast: Toast) => void;
 }) {
   const [tab, setTab] = useState<"privacy" | "capture">("privacy");
-  const [captionSource, setCaptionSource] = useState<"meet" | "local">("meet");
   return (
     <div className="settings-page">
       <section className="page-heading">
@@ -3917,15 +4078,20 @@ function SettingsPage({
           </div>
           <div className="settings-row">
             <div>
-              <strong>Caption source</strong>
-              <p>Visible Meet captions are the primary source.</p>
+              <strong>Hybrid Whisper verification</strong>
+              <p>
+                Automatically verifies gibberish or missing Google Meet captions using on-device
+                Whisper Base (multilingual) while preserving speaker names and photos.
+              </p>
             </div>
             <CustomSelect
-              value={captionSource}
-              onChange={(val) => setCaptionSource(val as "meet" | "local")}
+              value={whisperMode}
+              onChange={(val) => onWhisperModeChange(val as WhisperMode)}
               options={[
-                { value: "meet", label: "Google Meet captions" },
-                { value: "local", label: "Local Whisper fallback (Phase 4)" },
+                { value: "auto", label: "Adaptive (WebGPU Live / CPU Post-Lecture)" },
+                { value: "live", label: "Live Whisper Assist (Always verify live)" },
+                { value: "post", label: "Post-Lecture Only (Record audio, verify on-demand)" },
+                { value: "off", label: "Off (Google Meet captions only)" },
               ]}
             />
           </div>

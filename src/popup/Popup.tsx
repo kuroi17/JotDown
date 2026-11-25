@@ -41,12 +41,26 @@ export default function Popup() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [audioFallbackActive, setAudioFallbackActive] = useState(false);
+  const [liveWhisperActive, setLiveWhisperActive] = useState(false);
+  const [whisperDevice, setWhisperDevice] = useState<"webgpu" | "wasm">("wasm");
+  const [whisperMode, setWhisperMode] = useState<"auto" | "live" | "post" | "off">("auto");
 
   // Sync state with chrome.storage.local (live) or localStorage
   useEffect(() => {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(
-        ["isCapturing", "isPaused", "capturingTabId", "slideCount", "wordCount", "subject", "audioFallbackActive"],
+        [
+          "isCapturing",
+          "isPaused",
+          "capturingTabId",
+          "slideCount",
+          "wordCount",
+          "subject",
+          "audioFallbackActive",
+          "liveWhisperActive",
+          "whisperDevice",
+          "whisperMode",
+        ],
         (result: Record<string, any>) => {
           if (result.isCapturing) {
             setIsCapturing(true);
@@ -58,8 +72,20 @@ export default function Popup() {
             setSlideCount(typeof result.slideCount === "number" ? result.slideCount : 0);
             setWordCount(typeof result.wordCount === "number" ? result.wordCount : 0);
             setAudioFallbackActive(Boolean(result.audioFallbackActive));
+            setLiveWhisperActive(Boolean(result.liveWhisperActive));
+            if (result.whisperDevice === "webgpu" || result.whisperDevice === "wasm") {
+              setWhisperDevice(result.whisperDevice);
+            }
           }
           if (result.subject) setSubject(result.subject);
+          if (
+            result.whisperMode === "auto" ||
+            result.whisperMode === "live" ||
+            result.whisperMode === "post" ||
+            result.whisperMode === "off"
+          ) {
+            setWhisperMode(result.whisperMode);
+          }
         }
       );
 
@@ -103,6 +129,15 @@ export default function Popup() {
         }
         if (changes.audioFallbackActive) {
           setAudioFallbackActive(Boolean(changes.audioFallbackActive.newValue));
+        }
+        if (changes.liveWhisperActive) {
+          setLiveWhisperActive(Boolean(changes.liveWhisperActive.newValue));
+        }
+        if (changes.whisperDevice?.newValue) {
+          setWhisperDevice(changes.whisperDevice.newValue === "webgpu" ? "webgpu" : "wasm");
+        }
+        if (changes.whisperMode?.newValue) {
+          setWhisperMode(changes.whisperMode.newValue);
         }
       };
 
@@ -202,7 +237,33 @@ export default function Popup() {
         }
 
         if (chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ subject: cleanedSubject });
+          chrome.storage.local.set({ subject: cleanedSubject, whisperMode });
+        }
+
+        // Prime tab audio capture directly inside this valid MV3 Popup user-gesture click
+        // so Hybrid Whisper (Live on WebGPU + Per-Slide Post-Lecture Verification) activates seamlessly.
+        if (whisperMode !== "off" && chrome.tabCapture && chrome.tabCapture.getMediaStreamId) {
+          try {
+            const streamId = await new Promise<string | null>((resolve) => {
+              chrome.tabCapture.getMediaStreamId({ targetTabId: activeTab.id }, (id: string) => {
+                if (chrome.runtime.lastError || !id) {
+                  resolve(null);
+                  return;
+                }
+                resolve(id);
+              });
+            });
+            if (streamId) {
+              await chrome.runtime.sendMessage({
+                action: "PRIME_AUDIO_STREAM",
+                tabId: activeTab.id,
+                streamId,
+                whisperMode,
+              });
+            }
+          } catch {
+            // Non-blocking: Google Meet caption capture still works cleanly even if tabCapture is unavailable
+          }
         }
 
         const delivered = await sendMessageWithInjectFallback(activeTab.id, {
@@ -381,6 +442,33 @@ export default function Popup() {
                   />
                 </div>
 
+                {/* Hybrid Local Whisper Verification Mode */}
+                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="whisper-mode-select" className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
+                      Hybrid Whisper Assist
+                    </label>
+                    <span className="text-[10px] font-medium text-indigo-600">On-Device</span>
+                  </div>
+                  <select
+                    id="whisper-mode-select"
+                    value={whisperMode}
+                    onChange={(e) => {
+                      const next = e.target.value as "auto" | "live" | "post" | "off";
+                      setWhisperMode(next);
+                      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+                        chrome.storage.local.set({ whisperMode: next });
+                      }
+                    }}
+                    className="mt-1.5 w-full text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md px-2 py-1.5 outline-none focus:border-indigo-600 cursor-pointer"
+                  >
+                    <option value="auto">Adaptive (WebGPU Live / CPU Post-Lecture)</option>
+                    <option value="live">Live Assist (Verify gibberish live)</option>
+                    <option value="post">Post-Lecture Only (Zero live CPU load)</option>
+                    <option value="off">Off (Google Meet captions only)</option>
+                  </select>
+                </div>
+
                 {/* Non-Meet Tab Warning */}
                 {!isMeetTab && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
@@ -445,12 +533,14 @@ export default function Popup() {
                   </div>
                 </div>
 
-                {/* Audio Fallback State or Trigger */}
+                {/* Hybrid Whisper Audio Verification State or Trigger */}
                 {audioFallbackActive ? (
                   <div className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
                     <span className="flex items-center gap-1.5 font-medium text-[11px]">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      Whisper Audio Fallback Active
+                      {liveWhisperActive
+                        ? `Hybrid Whisper Live (${whisperDevice.toUpperCase()})`
+                        : "Audio Saved for Post-Lecture Whisper"}
                     </span>
                     <button
                       type="button"
@@ -467,17 +557,21 @@ export default function Popup() {
                       chrome.tabs.query({ active: true, currentWindow: true }, (tabs: Array<{ id?: number }>) => {
                         const tabId = capturingTabId ?? tabs[0]?.id;
                         if (tabId) {
-                          chrome.runtime.sendMessage({ action: "START_AUDIO_FALLBACK", tabId });
+                          chrome.runtime.sendMessage({
+                            action: "START_AUDIO_FALLBACK",
+                            tabId,
+                            whisperMode: whisperMode === "off" ? "live" : whisperMode,
+                          });
                         }
                       });
                     }}
                     className="w-full text-left flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-700 transition-colors cursor-pointer"
                   >
                     <span className="text-[11px] font-medium text-slate-600">
-                      Meet captions off?
+                      Gibberish or captions off?
                     </span>
                     <span className="text-[11px] text-indigo-600 font-semibold hover:text-indigo-800">
-                      Use Audio Fallback →
+                      Enable Whisper Assist →
                     </span>
                   </button>
                 )}

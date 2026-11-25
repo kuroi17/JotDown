@@ -2149,6 +2149,7 @@
         closeOnboardingBtn.onclick = () => {
           showOnboardingModal = false;
           renderModals();
+          sendBgMessage({ action: "CANCEL_CAPTURE_PREP" });
         };
       }
 
@@ -2158,6 +2159,7 @@
           if (e.target === onboardingBackdrop) {
             showOnboardingModal = false;
             renderModals();
+            sendBgMessage({ action: "CANCEL_CAPTURE_PREP" });
           }
         };
       }

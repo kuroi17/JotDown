@@ -3,7 +3,7 @@
 
 const JotDownDB = (() => {
   const DB_NAME = "jotdown-db";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const SYNC_CHANNEL_NAME = "jotdown-sync";
   let dbPromise = null;
 
@@ -24,6 +24,10 @@ const JotDownDB = (() => {
         }
         if (!db.objectStoreNames.contains("meta")) {
           db.createObjectStore("meta", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("slideAudio")) {
+          const store = db.createObjectStore("slideAudio", { keyPath: "slideId" });
+          store.createIndex("lectureId", "lectureId", { unique: false });
         }
       };
       request.onsuccess = () => {

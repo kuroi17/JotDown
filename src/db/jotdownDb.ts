@@ -11,10 +11,20 @@ import {
 } from "../data";
 
 export const DB_NAME = "jotdown-db";
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const SYNC_CHANNEL_NAME = "jotdown-sync";
 
 export type LocalAiModelId = "Qwen2.5-0.5B-Instruct" | "SmolLM2-360M-Instruct";
+export type WhisperMode = "auto" | "live" | "post" | "off";
+
+export type SlideAudioRecord = {
+  slideId: string;
+  lectureId: string;
+  mimeType: string;
+  chunks: Blob[];
+  durationSec: number;
+  updatedAt: number;
+};
 
 export type JotDownSnapshot = {
   lectures: Lecture[];
@@ -22,9 +32,10 @@ export type JotDownSnapshot = {
   folders: LibraryFolder[];
   appearance: Appearance;
   aiModel: LocalAiModelId;
+  whisperMode: WhisperMode;
 };
 
-const STORES = ["lectures", "bookmarks", "folders", "meta"] as const;
+const STORES = ["lectures", "bookmarks", "folders", "meta", "slideAudio"] as const;
 type StoreName = (typeof STORES)[number];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -48,6 +59,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("meta")) {
         db.createObjectStore("meta", { keyPath: "key" });
+      }
+      if (!db.objectStoreNames.contains("slideAudio")) {
+        const store = db.createObjectStore("slideAudio", { keyPath: "slideId" });
+        store.createIndex("lectureId", "lectureId", { unique: false });
       }
     };
 
@@ -174,6 +189,66 @@ export async function getMeta<T>(key: string): Promise<T | undefined> {
 
 export async function setMeta<T>(key: string, value: T): Promise<void> {
   await putOne("meta", { key, value });
+}
+
+// --- Per-Slide Recorded Audio (for Post-Lecture Whisper Verification) ---
+export async function getSlideAudio(slideId: string): Promise<SlideAudioRecord | undefined> {
+  return getByKey<SlideAudioRecord>("slideAudio", slideId);
+}
+
+export async function saveSlideAudioBlob(
+  slideId: string,
+  lectureId: string,
+  blob: Blob,
+  mimeType: string,
+  durationSec: number,
+): Promise<void> {
+  if (!slideId || !lectureId || !blob || blob.size === 0) return;
+  const db = await openDb();
+  const tx = db.transaction("slideAudio", "readwrite");
+  const store = tx.objectStore("slideAudio");
+  const existing = (await reqToPromise(store.get(slideId))) as SlideAudioRecord | undefined;
+  const chunks = existing ? [...existing.chunks, blob] : [blob];
+  const next: SlideAudioRecord = {
+    slideId,
+    lectureId,
+    mimeType: mimeType || existing?.mimeType || "audio/webm",
+    chunks,
+    durationSec: (existing?.durationSec || 0) + durationSec,
+    updatedAt: Date.now(),
+  };
+  store.put(next);
+  await txDone(tx);
+}
+
+export async function getLectureAudioSlideIds(lectureId: string): Promise<string[]> {
+  if (!lectureId) return [];
+  try {
+    const db = await openDb();
+    const tx = db.transaction("slideAudio", "readonly");
+    const store = tx.objectStore("slideAudio");
+    const idx = store.index("lectureId");
+    const rows = (await reqToPromise(idx.getAll(lectureId))) as SlideAudioRecord[];
+    await txDone(tx);
+    return rows.filter((r) => r.chunks && r.chunks.length > 0).map((r) => r.slideId);
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteLectureAudio(lectureId: string): Promise<void> {
+  if (!lectureId) return;
+  try {
+    const db = await openDb();
+    const tx = db.transaction("slideAudio", "readwrite");
+    const store = tx.objectStore("slideAudio");
+    const idx = store.index("lectureId");
+    const keys = (await reqToPromise(idx.getAllKeys(lectureId))) as IDBValidKey[];
+    for (const k of keys) store.delete(k);
+    await txDone(tx);
+  } catch {
+    // ignore
+  }
 }
 
 // --- Cross-context sync ---
@@ -470,17 +545,23 @@ export function sanitizeLectureTranscripts(lecture: Lecture): {
   };
 }
 
+function normalizeWhisperMode(raw?: unknown): WhisperMode {
+  if (raw === "live" || raw === "post" || raw === "off" || raw === "auto") return raw;
+  return "auto";
+}
+
 // --- Snapshot Read & Atomic Seed / Migration ---
 export async function readFullSnapshot(options?: {
   skipWriteBackLectureId?: string | null;
 }): Promise<JotDownSnapshot> {
   const skipId = options?.skipWriteBackLectureId || null;
-  const [rawLectures, bookmarks, folders, rawAppearance, rawAiModel] = await Promise.all([
+  const [rawLectures, bookmarks, folders, rawAppearance, rawAiModel, rawWhisperMode] = await Promise.all([
     getAllLectures(),
     getAllBookmarks(),
     getAllFolders(),
     getMeta<Partial<Appearance>>("appearance"),
     getMeta<LocalAiModelId>("aiModel"),
+    getMeta<WhisperMode>("whisperMode"),
   ]);
 
   const lectures = rawLectures.map((item) => {
@@ -499,6 +580,7 @@ export async function readFullSnapshot(options?: {
     folders,
     appearance: normalizeAppearance(rawAppearance),
     aiModel: rawAiModel === "SmolLM2-360M-Instruct" ? rawAiModel : "Qwen2.5-0.5B-Instruct",
+    whisperMode: normalizeWhisperMode(rawWhisperMode),
   };
 }
 
@@ -508,11 +590,13 @@ export async function importBackupJson(data: {
   folders?: LibraryFolder[];
   appearance?: Partial<Appearance>;
   aiModel?: LocalAiModelId;
+  whisperMode?: WhisperMode;
 }): Promise<JotDownSnapshot> {
   const nextFolders = data.folders?.length ? data.folders : seedFolders;
   const nextAppearance = normalizeAppearance(data.appearance);
   const nextAiModel: LocalAiModelId =
     data.aiModel === "SmolLM2-360M-Instruct" ? data.aiModel : "Qwen2.5-0.5B-Instruct";
+  const nextWhisperMode: WhisperMode = normalizeWhisperMode(data.whisperMode);
 
   const db = await openDb();
   const tx = db.transaction(["lectures", "bookmarks", "folders", "meta"], "readwrite");
@@ -532,6 +616,7 @@ export async function importBackupJson(data: {
   const metaStore = tx.objectStore("meta");
   metaStore.put({ key: "appearance", value: nextAppearance });
   metaStore.put({ key: "aiModel", value: nextAiModel });
+  metaStore.put({ key: "whisperMode", value: nextWhisperMode });
   metaStore.put({ key: "seeded", value: true });
 
   await txDone(tx);
@@ -543,6 +628,7 @@ export async function importBackupJson(data: {
     folders: nextFolders,
     appearance: nextAppearance,
     aiModel: nextAiModel,
+    whisperMode: nextWhisperMode,
   };
 }
 

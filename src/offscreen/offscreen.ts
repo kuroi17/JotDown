@@ -1,7 +1,8 @@
 import { env, pipeline } from "@huggingface/transformers";
 import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
+import { saveSlideAudioBlob, type WhisperMode } from "../db/jotdownDb";
 
-// Configure local ONNX Runtime binaries (MV3 CSP-safe)
+// Configure local ONNX Runtime binaries (Chrome MV3 CSP-safe)
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.useWasmCache = false;
@@ -16,80 +17,235 @@ if (env.backends?.onnx?.wasm) {
   }
 }
 
-const MODEL_NAME = "onnx-community/whisper-tiny";
+const PRIMARY_MODEL = "onnx-community/whisper-base"; // Multilingual (English + Tagalog/Taglish)
+const FALLBACK_MODEL = "onnx-community/whisper-tiny";
 const SAMPLE_RATE = 16000;
-const CHUNK_DURATION_SEC = 15;
+const CHUNK_DURATION_SEC = 12;
 const SAMPLES_PER_CHUNK = SAMPLE_RATE * CHUNK_DURATION_SEC;
-const MIN_RMS_THRESHOLD = 0.008;
+const MIN_RMS_THRESHOLD = 0.009;
+const MAX_SLIDE_AUDIO_SEC = 360; // Cap per-slide compressed recording at 6 mins (~1.1MB)
 
 let transcriberPromise: Promise<any> | null = null;
+let detectedDevice: "webgpu" | "wasm" | null = null;
+
 let audioContext: AudioContext | null = null;
 let mediaStream: MediaStream | null = null;
 let processorNode: ScriptProcessorNode | null = null;
 
+// Per-slide Opus MediaRecorder (lightweight ~24kbps for Post-Lecture Whisper Verification)
+let mediaRecorder: MediaRecorder | null = null;
+let recorderSlideId: string | null = null;
+let recorderStartedAt = 0;
+let recordedSlideSeconds = 0;
+
+// Session state
+let sessionAttached = false;
 let currentLectureId: string | null = null;
 let currentSlideId: string | null = null;
 let isPaused = false;
 let sessionStartTime = 0;
+let activeWhisperMode: WhisperMode = "auto";
+let liveWhisperEnabled = false;
 
+// Rolling 12s PCM buffer for Selective Live Whisper Assist
 let sampleBuffer: Float32Array[] = [];
 let accumulatedSamples = 0;
+let chunkWindowStartSec = 0;
 let isTranscribing = false;
 
+declare const chrome: any;
+
 async function detectDevice(): Promise<"webgpu" | "wasm"> {
+  if (detectedDevice) return detectedDevice;
   try {
     const nav = navigator as Navigator & {
       gpu?: { requestAdapter: () => Promise<unknown> };
     };
     if (nav?.gpu) {
       const adapter = await nav.gpu.requestAdapter();
-      if (adapter) return "webgpu";
+      if (adapter) {
+        detectedDevice = "webgpu";
+        return "webgpu";
+      }
     }
   } catch {}
+  detectedDevice = "wasm";
   return "wasm";
 }
 
 async function getTranscriber() {
   if (transcriberPromise) return transcriberPromise;
   const device = await detectDevice();
-  console.log(`[JotDown Audio Fallback] Loading ${MODEL_NAME} (${device.toUpperCase()})…`);
+  console.log(`[JotDown Hybrid Whisper] Loading ${PRIMARY_MODEL} (${device.toUpperCase()})…`);
 
   transcriberPromise = (async () => {
     try {
-      return await pipeline("automatic-speech-recognition", MODEL_NAME, {
+      return await pipeline("automatic-speech-recognition", PRIMARY_MODEL, {
         device,
         dtype: device === "webgpu" ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8",
       });
     } catch (err) {
-      console.warn("[JotDown Audio Fallback] WebGPU init failed, using WASM CPU fallback:", err);
-      return await pipeline("automatic-speech-recognition", MODEL_NAME, {
-        device: "wasm",
-        dtype: "q8",
-      });
+      console.warn("[JotDown Hybrid Whisper] Primary load failed, falling back to WASM:", err);
+      try {
+        return await pipeline("automatic-speech-recognition", PRIMARY_MODEL, {
+          device: "wasm",
+          dtype: "q8",
+        });
+      } catch {
+        return await pipeline("automatic-speech-recognition", FALLBACK_MODEL, {
+          device: "wasm",
+          dtype: "q8",
+        });
+      }
     }
   })();
 
-  return transcriberPromise;
+  try {
+    return await transcriberPromise;
+  } catch (err) {
+    transcriberPromise = null;
+    throw err;
+  }
 }
 
-function formatElapsed(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60)
-    .toString()
-    .padStart(2, "0");
-  const seconds = (totalSeconds % 60).toString().padStart(2, "0");
-  return `${minutes}:${seconds}`;
+function formatElapsedSec(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-async function processAudioChunk(samples: Float32Array, timestamp: string) {
-  // Check RMS energy to skip silent sections (saves CPU & power)
+function cleanWhisperText(raw: string): string {
+  return (raw || "")
+    .replace(/\[(?:BLANK_AUDIO|MUSIC|APPLAUSE|LAUGHTER|INAUDIBLE|SILENCE)\]/gi, " ")
+    .replace(/\((?:music|applause|laughter|silence|inaudible|speaking[^)]*)\)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sendBg(payload: Record<string, unknown>): Promise<any> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(payload, (res: any) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(res || null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "audio/webm";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+  for (const type of candidates) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return "";
+}
+
+function stopSlideRecorder(): Promise<void> {
+  return new Promise((resolve) => {
+    if (!mediaRecorder) {
+      resolve();
+      return;
+    }
+    const rec = mediaRecorder;
+    const targetSlideId = recorderSlideId;
+    const targetLectureId = currentLectureId;
+    const startedAt = recorderStartedAt;
+    mediaRecorder = null;
+    recorderSlideId = null;
+
+    if (rec.state === "inactive") {
+      resolve();
+      return;
+    }
+
+    const parts: Blob[] = [];
+    const mime = rec.mimeType || "audio/webm";
+
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) parts.push(ev.data);
+    };
+    rec.onstop = async () => {
+      try {
+        if (parts.length > 0 && targetSlideId && targetLectureId) {
+          const fullBlob = new Blob(parts, { type: mime });
+          const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+          recordedSlideSeconds += dur;
+          await saveSlideAudioBlob(targetSlideId, targetLectureId, fullBlob, mime, dur);
+          await sendBg({ action: "SLIDE_AUDIO_SAVED", lectureId: targetLectureId, slideId: targetSlideId });
+        }
+      } catch (err) {
+        console.warn("[JotDown Hybrid Whisper] Failed to save slide audio blob:", err);
+      }
+      resolve();
+    };
+    try {
+      rec.stop();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function startSlideRecorder(slideId: string | null) {
+  if (!mediaStream || !sessionAttached || !currentLectureId || !slideId || isPaused) return;
+  if (recordedSlideSeconds >= MAX_SLIDE_AUDIO_SEC) return;
+  if (typeof MediaRecorder === "undefined") return;
+
+  try {
+    const mimeType = pickAudioMimeType();
+    const opts: MediaRecorderOptions = { audioBitsPerSecond: 24000 };
+    if (mimeType) opts.mimeType = mimeType;
+
+    const rec = new MediaRecorder(mediaStream, opts);
+    mediaRecorder = rec;
+    recorderSlideId = slideId;
+    recorderStartedAt = Date.now();
+    rec.start(); // Single standalone WebM container per slide (valid EBML header for decodeAudioData)
+  } catch (err) {
+    console.warn("[JotDown Hybrid Whisper] MediaRecorder start failed:", err);
+    mediaRecorder = null;
+  }
+}
+
+async function processAudioChunk(
+  samples: Float32Array,
+  slideId: string | null,
+  windowStartSec: number,
+  windowEndSec: number,
+) {
+  if (!sessionAttached || !currentLectureId || !liveWhisperEnabled) return;
+
+  // Compute RMS energy and skip silent / ambient-noise windows immediately
   let sumSq = 0;
   for (let i = 0; i < samples.length; i++) {
     sumSq += samples[i] * samples[i];
   }
   const rms = Math.sqrt(sumSq / samples.length);
+  if (rms < MIN_RMS_THRESHOLD) return;
 
-  if (rms < MIN_RMS_THRESHOLD) {
+  // Selective Trigger: ask background.js whether Meet captions in this window are missing or gibberish.
+  // If Meet captions are clean, skip Whisper completely (zero wasted GPU/CPU!).
+  const check = await sendBg({
+    action: "CHECK_WINDOW_CAPTION_QUALITY",
+    lectureId: currentLectureId,
+    slideId,
+    windowStartSec,
+    windowEndSec,
+  });
+
+  if (!check || !check.needsWhisper) {
     return;
   }
 
@@ -100,36 +256,27 @@ async function processAudioChunk(samples: Float32Array, timestamp: string) {
       return_timestamps: false,
     });
 
-    const text = (result?.text || "").trim();
-    // Skip empty or hallucinated noise artifacts
-    if (text && text.length > 1 && !/^[.\s,?!…]+$/.test(text)) {
-      chrome.runtime.sendMessage({
-        action: "CAPTURE_CAPTION",
+    const text = cleanWhisperText(result?.text || "");
+    if (text && text.length >= 3 && !/^[.\s,?!…]+$/.test(text)) {
+      await sendBg({
+        action: "APPLY_WHISPER_TRANSCRIPT",
         lectureId: currentLectureId,
-        slideId: currentSlideId,
-        segment: {
-          id: `whisper-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          time: timestamp,
-          speaker: "Audio Fallback",
-          text,
-        },
+        slideId: check.resolvedSlideId || slideId,
+        windowStartSec,
+        windowEndSec,
+        time: formatElapsedSec(windowStartSec),
+        text,
+        reason: check.reason || "gibberish",
       });
     }
   } catch (err) {
-    console.warn("[JotDown Audio Fallback] Whisper transcription failed:", err);
+    console.warn("[JotDown Hybrid Whisper] Live transcription failed:", err);
   }
 }
 
-async function startAudioCapture(streamId: string, lectureId: string, activeSlideId: string | null, startTime?: number) {
-  stopAudioCapture();
-
-  currentLectureId = lectureId;
-  currentSlideId = activeSlideId;
-  sessionStartTime = startTime || Date.now();
-  isPaused = false;
-  sampleBuffer = [];
-  accumulatedSamples = 0;
-  isTranscribing = false;
+async function primeAudioStream(streamId: string, whisperMode: WhisperMode = "auto") {
+  await stopAudioCapture();
+  activeWhisperMode = whisperMode || "auto";
 
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -145,17 +292,20 @@ async function startAudioCapture(streamId: string, lectureId: string, activeSlid
     audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
     const source = audioContext.createMediaStreamSource(mediaStream);
 
-    // CRITICAL: Connect directly to audioContext.destination so the student can still hear the lecture!
+    // CRITICAL: Pass tab audio straight through so the student hears the lecture normally!
     source.connect(audioContext.destination);
 
-    // Audio processor node for 16kHz Float32 PCM capturing
+    // Lightweight 16kHz mono PCM tap (only buffers when liveWhisperEnabled is true)
     processorNode = audioContext.createScriptProcessor(4096, 1, 1);
     source.connect(processorNode);
     processorNode.connect(audioContext.destination);
 
     processorNode.onaudioprocess = (e) => {
-      if (isPaused) return;
+      if (!sessionAttached || isPaused || !liveWhisperEnabled) return;
       const input = e.inputBuffer.getChannelData(0);
+      if (accumulatedSamples === 0) {
+        chunkWindowStartSec = Math.max(0, Math.floor((Date.now() - sessionStartTime) / 1000));
+      }
       sampleBuffer.push(new Float32Array(input));
       accumulatedSamples += input.length;
 
@@ -168,25 +318,85 @@ async function startAudioCapture(streamId: string, lectureId: string, activeSlid
           merged.set(chunk, offset);
           offset += chunk.length;
         }
+        const winStart = chunkWindowStartSec;
+        const winEnd = Math.max(winStart + 1, Math.floor((Date.now() - sessionStartTime) / 1000));
+        const slideSnap = currentSlideId;
+
         sampleBuffer = [];
         accumulatedSamples = 0;
 
-        const timestamp = formatElapsed(Date.now() - sessionStartTime);
-        processAudioChunk(merged, timestamp).finally(() => {
+        processAudioChunk(merged, slideSnap, winStart, winEnd).finally(() => {
           isTranscribing = false;
         });
       }
     };
 
-    console.log("[JotDown Audio Fallback] Tab audio capturing started for lecture:", lectureId);
-    // Pre-warm model in background
-    getTranscriber().catch(() => {});
+    const device = await detectDevice();
+    liveWhisperEnabled =
+      activeWhisperMode === "live" || (activeWhisperMode === "auto" && device === "webgpu");
+
+    console.log(
+      `[JotDown Hybrid Whisper] Stream primed (mode=${activeWhisperMode}, device=${device}, liveWhisper=${liveWhisperEnabled})`,
+    );
+
+    return { ok: true, device, liveWhisperEnabled };
   } catch (err) {
-    console.error("[JotDown Audio Fallback] Failed to start mediaStream:", err);
+    console.error("[JotDown Hybrid Whisper] Failed to prime tab audio stream:", err);
+    await stopAudioCapture();
+    return { ok: false, error: String(err) };
   }
 }
 
-function stopAudioCapture() {
+async function attachSession(
+  lectureId: string,
+  activeSlideId: string | null,
+  startTime?: number,
+  whisperMode?: WhisperMode,
+) {
+  if (!mediaStream) return { ok: false, reason: "no-primed-stream" };
+
+  if (whisperMode) activeWhisperMode = whisperMode;
+  const device = await detectDevice();
+  liveWhisperEnabled =
+    activeWhisperMode === "live" || (activeWhisperMode === "auto" && device === "webgpu");
+
+  currentLectureId = lectureId;
+  currentSlideId = activeSlideId;
+  sessionStartTime = startTime || Date.now();
+  sessionAttached = true;
+  isPaused = false;
+  sampleBuffer = [];
+  accumulatedSamples = 0;
+  recordedSlideSeconds = 0;
+
+  // Start lightweight per-slide Opus recording immediately (if we already have Slide 1 id)
+  if (currentSlideId) {
+    startSlideRecorder(currentSlideId);
+  }
+
+  // Only pre-warm Whisper model during live lecture if liveWhisperEnabled is true!
+  // On CPU-only laptops (mode=auto -> post-lecture), keep RAM & CPU completely free during class.
+  if (liveWhisperEnabled) {
+    getTranscriber().catch(() => {});
+  }
+
+  await sendBg({
+    action: "OFFSCREEN_STATUS_UPDATE",
+    audioFallbackActive: true,
+    liveWhisperActive: liveWhisperEnabled,
+    whisperDevice: device,
+  });
+
+  console.log(
+    `[JotDown Hybrid Whisper] Attached to lecture ${lectureId} (liveWhisper=${liveWhisperEnabled}, device=${device})`,
+  );
+  return { ok: true, liveWhisperEnabled, device };
+}
+
+async function stopAudioCapture() {
+  sessionAttached = false;
+  await stopSlideRecorder();
+
   if (processorNode) {
     try {
       processorNode.disconnect();
@@ -195,7 +405,7 @@ function stopAudioCapture() {
   }
   if (audioContext) {
     try {
-      audioContext.close();
+      await audioContext.close();
     } catch {}
     audioContext = null;
   }
@@ -210,47 +420,88 @@ function stopAudioCapture() {
   isTranscribing = false;
   currentLectureId = null;
   currentSlideId = null;
-  console.log("[JotDown Audio Fallback] Audio capture stopped and freed.");
+  recordedSlideSeconds = 0;
+  liveWhisperEnabled = false;
+  console.log("[JotDown Hybrid Whisper] Audio capture stopped and freed.");
 }
-
-declare const chrome: any;
 
 chrome.runtime.onMessage.addListener(
   (message: any, _sender: any, sendResponse: (res?: any) => void) => {
-  if (message.action === "OFFSCREEN_START_CAPTURE") {
-    startAudioCapture(
-      message.streamId,
-      message.lectureId,
-      message.activeSlideId,
-      message.startTime,
-    );
-    sendResponse({ status: "started" });
-    return false;
-  }
+    if (message.action === "OFFSCREEN_PRIME_STREAM") {
+      primeAudioStream(message.streamId, message.whisperMode)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
 
-  if (message.action === "OFFSCREEN_UPDATE_SLIDE") {
-    currentSlideId = message.slideId;
-    sendResponse({ status: "updated" });
-    return false;
-  }
+    if (message.action === "OFFSCREEN_ATTACH_SESSION") {
+      attachSession(
+        message.lectureId,
+        message.activeSlideId,
+        message.startTime,
+        message.whisperMode,
+      )
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
 
-  if (message.action === "OFFSCREEN_PAUSE") {
-    isPaused = true;
-    sendResponse({ status: "paused" });
-    return false;
-  }
+    if (message.action === "OFFSCREEN_START_CAPTURE") {
+      (async () => {
+        const primeRes = await primeAudioStream(message.streamId, message.whisperMode || "live");
+        if (!primeRes.ok) return primeRes;
+        return await attachSession(
+          message.lectureId,
+          message.activeSlideId,
+          message.startTime,
+          message.whisperMode || "live",
+        );
+      })()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
 
-  if (message.action === "OFFSCREEN_RESUME") {
-    isPaused = false;
-    sendResponse({ status: "resumed" });
-    return false;
-  }
+    if (message.action === "OFFSCREEN_UPDATE_SLIDE") {
+      const nextSlideId = message.slideId || null;
+      if (nextSlideId && nextSlideId !== currentSlideId) {
+        currentSlideId = nextSlideId;
+        recordedSlideSeconds = 0;
+        // Flush previous slide's audio clip cleanly to IndexedDB, then start fresh recorder for new slide
+        stopSlideRecorder()
+          .then(() => {
+            if (sessionAttached && !isPaused && currentSlideId === nextSlideId) {
+              startSlideRecorder(nextSlideId);
+            }
+            sendResponse({ status: "updated" });
+          })
+          .catch(() => sendResponse({ status: "updated" }));
+        return true;
+      }
+      sendResponse({ status: "unchanged" });
+      return false;
+    }
 
-  if (message.action === "OFFSCREEN_STOP") {
-    stopAudioCapture();
-    sendResponse({ status: "stopped" });
-    return false;
-  }
-});
+    if (message.action === "OFFSCREEN_PAUSE") {
+      isPaused = true;
+      stopSlideRecorder().finally(() => sendResponse({ status: "paused" }));
+      return true;
+    }
 
-console.log("[JotDown Audio Fallback] Offscreen document ready.");
+    if (message.action === "OFFSCREEN_RESUME") {
+      isPaused = false;
+      if (sessionAttached && currentSlideId) {
+        startSlideRecorder(currentSlideId);
+      }
+      sendResponse({ status: "resumed" });
+      return false;
+    }
+
+    if (message.action === "OFFSCREEN_STOP") {
+      stopAudioCapture().finally(() => sendResponse({ status: "stopped" }));
+      return true;
+    }
+  },
+);
+
+console.log("[JotDown Hybrid Whisper] Offscreen document ready.");
