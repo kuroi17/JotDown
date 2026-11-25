@@ -1,5 +1,5 @@
 // JotDown Extension - Real Slide Detection Engine, Google Meet Live Caption Scraper,
-// Draggable In-Call Indicator, Onboarding & Stop Confirmation Modals (Manifest V3)
+// Draggable In-Call Indicator and Stop Confirmation (Manifest V3)
 
 (function () {
   if (window.__JOTDOWN_CONTENT_SCRIPT_LOADED__) return;
@@ -54,13 +54,14 @@
   let myTabId = null;
 
   let isCapturing = false;
+  let isStartingCapture = false;
   let isPaused = false;
   let seconds = 0;
   let slideCount = 0;
+  let wordCount = 0;
   let slideWordCount = 0;
   let activeLectureId = null;
   let activeSlideId = null;
-  let pendingSubject = "Computer science";
 
   let timerInterval = null;
   let sampleInterval = null;
@@ -91,7 +92,6 @@
   let lastCommittedKey = "";
 
   // Modal states
-  let showOnboardingModal = false;
   let showConfirmModal = false;
 
   // Draggable pill state
@@ -1645,129 +1645,6 @@
           to { opacity: 1; }
         }
 
-        .onboarding-card {
-          background: #ffffff;
-          border-radius: 16px;
-          width: 410px;
-          max-width: 90vw;
-          padding: 24px;
-          box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-          animation: popUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-          color: #0f172a;
-          position: relative;
-        }
-
-        .onboarding-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-bottom: 8px;
-        }
-
-        .btn-close-modal {
-          background: #f1f5f9;
-          color: #64748b;
-          border: 1px solid #e2e8f0;
-          font-size: 13px;
-          font-weight: 700;
-          line-height: 1;
-          padding: 0;
-          border-radius: 6px;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 26px;
-          height: 26px;
-          transition: all 0.15s ease;
-        }
-
-        .btn-close-modal:hover {
-          background: #e2e8f0;
-          color: #0f172a;
-        }
-
-        .onboarding-brand {
-          font-size: 12px;
-          font-weight: 700;
-          color: #64748b;
-          display: flex;
-          align-items: center;
-          gap: 6px;
-        }
-
-        .onboarding-title {
-          font-size: 20px;
-          font-weight: 700;
-          color: #0f172a;
-          line-height: 1.25;
-          margin-bottom: 8px;
-        }
-
-        .onboarding-subtitle {
-          font-size: 13px;
-          color: #475569;
-          line-height: 1.45;
-          margin-bottom: 18px;
-        }
-
-        .onboarding-section-title {
-          font-size: 12px;
-          font-weight: 700;
-          color: #1e293b;
-          margin-bottom: 4px;
-        }
-
-        .onboarding-section-desc {
-          font-size: 12px;
-          color: #64748b;
-          line-height: 1.4;
-          margin-bottom: 14px;
-        }
-
-        .stays-device-box {
-          background: #f1f5f9;
-          border: 1px solid #e2e8f0;
-          border-radius: 10px;
-          padding: 12px 14px;
-          margin-bottom: 16px;
-        }
-
-        .stays-device-title {
-          font-size: 12px;
-          font-weight: 700;
-          color: #0f172a;
-          margin-bottom: 3px;
-        }
-
-        .stays-device-desc {
-          font-size: 11px;
-          color: #475569;
-          line-height: 1.4;
-        }
-
-        .onboarding-footer-note {
-          font-size: 11px;
-          color: #64748b;
-          line-height: 1.4;
-          margin-bottom: 18px;
-        }
-
-        .btn-continue {
-          width: 100%;
-          background: #1e293b;
-          color: #ffffff;
-          padding: 11px 18px;
-          border-radius: 10px;
-          font-size: 13px;
-          font-weight: 600;
-          text-align: center;
-        }
-
-        .btn-continue:hover {
-          background: #0f172a;
-        }
-
         .confirm-modal {
           background: #ffffff;
           border-radius: 14px;
@@ -1909,10 +1786,7 @@
     if (e.key !== "Escape") return;
     if (showConfirmModal) {
       showConfirmModal = false;
-      renderModals();
-    } else if (showOnboardingModal) {
-      showOnboardingModal = false;
-      renderModals();
+      renderStopConfirmation();
     }
   }
 
@@ -1941,6 +1815,12 @@
     }
 
     const slideLabel = `${slideCount} ${slideCount === 1 ? "Slide" : "Slides"}`;
+    const wordLabel = `${wordCount.toLocaleString()} ${wordCount === 1 ? "Word" : "Words"}`;
+    const showAudioHint = (showCaptionsHint || audioFallbackActive) && !isPaused;
+    const audioHint = audioFallbackActive ? "● Audio Fallback Active" : "Captions off? Use Audio Fallback";
+    const audioHintTitle = audioFallbackActive
+      ? "Local Whisper audio fallback active. Click to stop."
+      : "Google Meet captions off? Click to start Whisper audio fallback.";
     const existingPill = shadowRoot.getElementById("jotdown-pill");
 
     if (existingPill) {
@@ -1948,14 +1828,21 @@
       const label = shadowRoot.getElementById("jotdown-status-label");
       const hintEl = shadowRoot.getElementById("jotdown-caption-hint");
       const slidesEl = shadowRoot.getElementById("jotdown-slides");
+      const wordsEl = shadowRoot.getElementById("jotdown-words");
       const timerEl = shadowRoot.getElementById("jotdown-timer");
       const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
       const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
 
       if (dot) dot.className = isPaused ? "dot-paused" : "dot-active";
       if (label) label.textContent = isPaused ? "JotDown Paused" : "JotDown Active";
-      if (hintEl) hintEl.style.display = showCaptionsHint && !isPaused ? "inline-flex" : "none";
+      if (hintEl) {
+        hintEl.classList.toggle("fallback-active", audioFallbackActive);
+        hintEl.textContent = audioHint;
+        hintEl.title = audioHintTitle;
+        hintEl.style.display = showAudioHint ? "inline-flex" : "none";
+      }
       if (slidesEl) slidesEl.textContent = slideLabel;
+      if (wordsEl) wordsEl.textContent = wordLabel;
       if (timerEl) timerEl.textContent = formatTime(seconds);
       if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume" : "Pause";
       if (bookmarkBtn) bookmarkBtn.disabled = isPaused || slideCount === 0;
@@ -1982,13 +1869,14 @@
         <span
           id="jotdown-caption-hint"
           class="caption-hint ${audioFallbackActive ? "fallback-active" : ""}"
-          title="${audioFallbackActive ? "Local Whisper audio fallback active. Click to stop." : "Google Meet captions off? Click to start Whisper audio fallback."}"
-          style="display: ${(showCaptionsHint || audioFallbackActive) && !isPaused ? "inline-flex" : "none"};"
-        >${audioFallbackActive ? "● Audio Fallback Active" : "Captions off? Use Audio Fallback"}</span>
+          title="${audioHintTitle}"
+          style="display: ${showAudioHint ? "inline-flex" : "none"};"
+        >${audioHint}</span>
 
         <div class="divider"></div>
 
         <span id="jotdown-slides" class="meta-stat">${slideLabel}</span>
+        <span id="jotdown-words" class="meta-stat">${wordLabel}</span>
 
         <div class="divider"></div>
 
@@ -2069,15 +1957,7 @@
     if (bookmarkBtn) {
       bookmarkBtn.onclick = async (e) => {
         e.stopPropagation();
-        if (isPaused || slideCount === 0) return;
-        const currentSlideNum = slideCount;
-        await sendBgMessage({
-          action: "CAPTURE_BOOKMARK",
-          lectureId: activeLectureId,
-          slideId: activeSlideId,
-          time: formatTime(seconds),
-        });
-        showToast(`Slide ${currentSlideNum} bookmarked`);
+        await bookmarkCurrentSlide();
       };
     }
 
@@ -2086,227 +1966,154 @@
       stopBtn.onclick = (e) => {
         e.stopPropagation();
         showConfirmModal = true;
-        renderModals();
+        renderStopConfirmation();
       };
     }
   }
 
-  function renderModals() {
+  async function bookmarkCurrentSlide() {
+    if (!isCapturing || isPaused || slideCount === 0) return;
+    const currentSlideNum = slideCount;
+    const result = await sendBgMessage({
+      action: "CAPTURE_BOOKMARK",
+      lectureId: activeLectureId,
+      slideId: activeSlideId,
+      time: formatTime(seconds),
+    });
+    if (result?.status === "saved") showToast(`Slide ${currentSlideNum} bookmarked`);
+  }
+
+  async function startCaptureSession(subject) {
+    if (isCapturing || isStartingCapture) return { status: "busy" };
+    isStartingCapture = true;
+    try {
+      const captureSubject = (typeof subject === "string" ? subject.trim() : "") || "Computer science";
+      const hasExtension = typeof chrome !== "undefined" && chrome.runtime?.sendMessage;
+      const result = await sendBgMessage({
+        action: "START_CAPTURE_SESSION",
+        subject: captureSubject,
+        tabTitle: document.title,
+      });
+      if (hasExtension && result?.status !== "started") return result ?? { status: "error" };
+
+      isCapturing = true;
+      isPaused = false;
+      seconds = 0;
+      slideCount = 0;
+      wordCount = 0;
+      activeSlideId = null;
+      activeLectureId = result?.lectureId || `lecture-dev-${Date.now()}`;
+      if (!hasExtension) {
+        localStorage.setItem(
+          "jotdown-extension-state",
+          JSON.stringify({ isCapturing, isPaused, activeLectureId, slideCount, wordCount: 0, subject: captureSubject })
+        );
+      }
+
+      createHost();
+      startTimer();
+      renderPill();
+      // Start the live detectors after the first slide attempt, even if that frame was unavailable.
+      const lectureId = activeLectureId;
+      captureImmediateFirstSlide().catch(() => {}).then(() => {
+        if (!isCapturing || activeLectureId !== lectureId) return;
+        startSlideDetector();
+        startCaptionScraper();
+      });
+      return { status: "started", lectureId };
+    } finally {
+      isStartingCapture = false;
+    }
+  }
+
+  function renderStopConfirmation() {
     if (!shadowRoot) return;
     const slot = shadowRoot.getElementById("modal-slot");
     if (!slot) return;
 
-    if (!showOnboardingModal && !showConfirmModal) {
+    if (!showConfirmModal) {
       slot.innerHTML = "";
       return;
     }
 
-    if (showOnboardingModal) {
-      slot.innerHTML = `
-        <div id="onboarding-backdrop" class="modal-backdrop">
-          <div class="onboarding-card">
-            <div class="onboarding-header" style="justify-content: flex-end;">
-              <button id="btn-onboarding-close" class="btn-close-modal" title="Cancel & Close">
-                ✕
-              </button>
-            </div>
-            <h2 class="onboarding-title">Your lecture, on your device</h2>
-            <p class="onboarding-subtitle">
-              Create slide-by-slide study notes without a meeting bot or a paid plan.
-            </p>
-
-            <div class="onboarding-section-title">What is captured</div>
-            <p class="onboarding-section-desc">
-              Available live captions and shared slides from the meeting you choose.
-            </p>
-
-            <div class="onboarding-section-title">What is not captured</div>
-            <p class="onboarding-section-desc">
-              No microphone or camera recording.<br/>
-              No unrelated tabs or private messages.
-            </p>
-
-            <div class="stays-device-box">
-              <div class="stays-device-title">Stays on this device</div>
-              <p class="stays-device-desc">
-                Captures and AI notes are stored and processed locally. You control export and deletion.
-              </p>
-            </div>
-
-            <p class="onboarding-footer-note">
-              Before each session, confirm that the instructor has allowed capture for personal study.
-            </p>
-
-            <button id="btn-onboarding-continue" class="btn-continue">
-              Continue
-            </button>
+    slot.innerHTML = `
+      <div id="confirm-backdrop" class="modal-backdrop">
+        <div class="confirm-modal">
+          <h3 class="modal-title">Stop capture?</h3>
+          <p class="modal-body">
+            No more captions or slides will be captured. What you've captured stays on this device for review.
+          </p>
+          <div class="modal-actions">
+            <button id="modal-btn-keep" class="modal-btn-cancel">Keep capturing</button>
+            <button id="modal-btn-confirm" class="modal-btn-stop">Stop & review</button>
           </div>
         </div>
-      `;
+      </div>
+    `;
 
-      const closeOnboardingBtn = shadowRoot.getElementById("btn-onboarding-close");
-      if (closeOnboardingBtn) {
-        closeOnboardingBtn.onclick = () => {
-          showOnboardingModal = false;
-          renderModals();
-          sendBgMessage({ action: "CANCEL_CAPTURE_PREP" });
-        };
-      }
+    const keepBtn = shadowRoot.getElementById("modal-btn-keep");
+    if (keepBtn) {
+      keepBtn.onclick = () => {
+        showConfirmModal = false;
+        renderStopConfirmation();
+      };
+    }
 
-      const onboardingBackdrop = shadowRoot.getElementById("onboarding-backdrop");
-      if (onboardingBackdrop) {
-        onboardingBackdrop.onclick = (e) => {
-          if (e.target === onboardingBackdrop) {
-            showOnboardingModal = false;
-            renderModals();
-            sendBgMessage({ action: "CANCEL_CAPTURE_PREP" });
+    const confirmBackdrop = shadowRoot.getElementById("confirm-backdrop");
+    if (confirmBackdrop) {
+      confirmBackdrop.onclick = (e) => {
+        if (e.target === confirmBackdrop) {
+          showConfirmModal = false;
+          renderStopConfirmation();
+        }
+      };
+    }
+
+    const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        const finalLectureId = activeLectureId;
+        const finalDuration = formatTime(seconds);
+
+        // Flush a recently stabilized final slide (e.g. last slide before clicking Stop)
+        if (candidateLuma && Date.now() - candidateSince >= 1000) {
+          const finalFrame = await sampleCurrentFrame({ allowFallback: false });
+          if (finalFrame && finalFrame.luma) {
+            await commitSlide(finalFrame.getDataUrl(), finalFrame.luma);
           }
-        };
-      }
+        }
+        scanMeetCaptions();
 
-      const continueBtn = shadowRoot.getElementById("btn-onboarding-continue");
-      if (continueBtn) {
-        continueBtn.onclick = async () => {
-          showOnboardingModal = false;
-          renderModals();
+        stopCaptionScraper();
+        stopSlideDetector();
+        stopTimer();
 
-          isCapturing = true;
-          isPaused = false;
-          seconds = 0;
-          slideCount = 0;
-          activeSlideId = null;
+        isCapturing = false;
+        isPaused = false;
+        showConfirmModal = false;
+        activeLectureId = null;
+        activeSlideId = null;
 
-          const startRes = await sendBgMessage({
-            action: "START_CAPTURE_SESSION",
-            subject: pendingSubject,
-            tabTitle: document.title,
+        renderStopConfirmation();
+        renderPill();
+
+        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+          await sendBgMessage({
+            action: "STOP_CAPTURE_SESSION",
+            lectureId: finalLectureId,
+            duration: finalDuration,
           });
-
-          activeLectureId = startRes?.lectureId || `lecture-dev-${Date.now()}`;
-
-          if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-            localStorage.setItem(
-              "jotdown-extension-state",
-              JSON.stringify({
-                isCapturing: true,
-                isPaused: false,
-                activeLectureId,
-                slideCount: 0,
-                wordCount: 0,
-                subject: pendingSubject,
-              })
-            );
-          }
-
-          startTimer();
-          renderPill();
-
-          // Immediately capture Slide 1, then begin 2.5s slide change detection + live caption scraping
-          await captureImmediateFirstSlide();
-          startSlideDetector();
-          startCaptionScraper();
-        };
-      }
-      return;
+          await sendBgMessage({
+            action: "OPEN_DASHBOARD",
+            afterCapture: true,
+            lectureId: finalLectureId,
+          });
+        } else {
+          localStorage.removeItem("jotdown-extension-state");
+          window.open("/index.html?captured=1", "_blank");
+        }
+      };
     }
-
-    if (showConfirmModal) {
-      slot.innerHTML = `
-        <div id="confirm-backdrop" class="modal-backdrop">
-          <div class="confirm-modal">
-            <h3 class="modal-title">Stop capture?</h3>
-            <p class="modal-body">
-              No more captions or slides will be captured. What you've captured stays on this device for review.
-            </p>
-            <div class="modal-actions">
-              <button id="modal-btn-keep" class="modal-btn-cancel">Keep capturing</button>
-              <button id="modal-btn-confirm" class="modal-btn-stop">Stop & review</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const keepBtn = shadowRoot.getElementById("modal-btn-keep");
-      if (keepBtn) {
-        keepBtn.onclick = () => {
-          showConfirmModal = false;
-          renderModals();
-        };
-      }
-
-      const confirmBackdrop = shadowRoot.getElementById("confirm-backdrop");
-      if (confirmBackdrop) {
-        confirmBackdrop.onclick = (e) => {
-          if (e.target === confirmBackdrop) {
-            showConfirmModal = false;
-            renderModals();
-          }
-        };
-      }
-
-      const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
-      if (confirmBtn) {
-        confirmBtn.onclick = async () => {
-          const finalLectureId = activeLectureId;
-          const finalDuration = formatTime(seconds);
-
-          // Flush a recently stabilized final slide (e.g. last slide before clicking Stop)
-          if (candidateLuma && Date.now() - candidateSince >= 1000) {
-            const finalFrame = await sampleCurrentFrame({ allowFallback: false });
-            if (finalFrame && finalFrame.luma) {
-              await commitSlide(finalFrame.getDataUrl(), finalFrame.luma);
-            }
-          }
-          scanMeetCaptions();
-
-          stopCaptionScraper();
-          stopSlideDetector();
-          stopTimer();
-
-          isCapturing = false;
-          isPaused = false;
-          showConfirmModal = false;
-          showOnboardingModal = false;
-          activeLectureId = null;
-          activeSlideId = null;
-
-          renderModals();
-          renderPill();
-
-          if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-            await sendBgMessage({
-              action: "STOP_CAPTURE_SESSION",
-              lectureId: finalLectureId,
-              duration: finalDuration,
-            });
-            await sendBgMessage({
-              action: "OPEN_DASHBOARD",
-              afterCapture: true,
-              lectureId: finalLectureId,
-            });
-          } else {
-            localStorage.removeItem("jotdown-extension-state");
-            window.open("/index.html?captured=1", "_blank");
-          }
-        };
-      }
-    }
-  }
-
-  function handleStartCaptureRequest(state) {
-    createHost();
-    if (state && state.subject) pendingSubject = state.subject;
-
-    showOnboardingModal = true;
-    showConfirmModal = false;
-    renderModals();
-  }
-
-  function handleStopCaptureRequest() {
-    createHost();
-    showConfirmModal = true;
-    showOnboardingModal = false;
-    renderModals();
   }
 
   function cleanupSession() {
@@ -2318,20 +2125,22 @@
     showConfirmModal = false;
     activeLectureId = null;
     activeSlideId = null;
-    renderModals();
+    renderStopConfirmation();
     renderPill();
   }
 
   // Extension runtime wiring
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (message.action === "START_CAPTURE") {
-        handleStartCaptureRequest(message.state);
-        sendResponse({ status: "onboarding_modal_shown" });
-      } else if (message.action === "STOP_CAPTURE") {
-        handleStopCaptureRequest();
-        sendResponse({ status: "modal_shown" });
+      if (message.action !== "START_CONFIRMED_CAPTURE") return;
+      if (message.permissionConfirmed !== true) {
+        sendResponse({ status: "permission_required" });
+        return;
       }
+      startCaptureSession(message.subject)
+        .then(sendResponse)
+        .catch(() => sendResponse({ status: "error" }));
+      return true;
     });
 
     // Restore active capture if this tab was reloaded mid-session
@@ -2348,17 +2157,19 @@
             "activeLectureId",
             "activeSlideId",
             "slideCount",
+            "wordCount",
             "startTime",
             "audioFallbackActive",
           ],
           (result) => {
+            audioFallbackActive = Boolean(result.audioFallbackActive);
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               isCapturing = true;
               isPaused = Boolean(result.isPaused);
-              audioFallbackActive = Boolean(result.audioFallbackActive);
               activeLectureId = result.activeLectureId;
               activeSlideId = result.activeSlideId || null;
               slideCount = result.slideCount || 0;
+              wordCount = result.wordCount || 0;
               seconds = result.startTime
                 ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
                 : 0;
@@ -2376,6 +2187,9 @@
     if (chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== "local") return;
+        if (changes.audioFallbackActive) {
+          audioFallbackActive = Boolean(changes.audioFallbackActive.newValue);
+        }
         if (changes.isCapturing && changes.isCapturing.newValue === false) {
           cleanupSession();
         } else if (
@@ -2385,19 +2199,17 @@
           isCapturing
         ) {
           cleanupSession();
-        } else if (changes.isPaused && isCapturing) {
-          isPaused = Boolean(changes.isPaused.newValue);
-          renderPill();
-        } else if (changes.audioFallbackActive && isCapturing) {
-          audioFallbackActive = Boolean(changes.audioFallbackActive.newValue);
+        } else if (isCapturing && (changes.isPaused || changes.audioFallbackActive || changes.wordCount)) {
+          if (changes.isPaused) isPaused = Boolean(changes.isPaused.newValue);
+          if (changes.wordCount) wordCount = changes.wordCount.newValue || 0;
           renderPill();
         }
       });
     }
+  } else {
+    // Local dev test hook
+    window.addEventListener("jotdown-start-capture", (e) => {
+      if (e.detail?.permissionConfirmed === true) void startCaptureSession(e.detail.subject);
+    });
   }
-
-  // Local dev test hook
-  window.addEventListener("jotdown-start-capture", (e) => {
-    handleStartCaptureRequest(e.detail);
-  });
 })();

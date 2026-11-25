@@ -185,6 +185,68 @@ async function stopOffscreenDocument() {
   JotDownDB.broadcastSync("audio-fallback-stopped");
 }
 
+async function primeCaptureAudio(tabId, whisperMode) {
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  if (!streamId) return;
+
+  await ensureOffscreenDocument();
+  const result = await sendOffscreenMessage({
+    action: "OFFSCREEN_PRIME_STREAM",
+    streamId,
+    whisperMode,
+  }, 5);
+  if (result?.ok) {
+    await chrome.storage.local.set({
+      audioFallbackActive: true,
+      liveWhisperActive: Boolean(result.liveWhisperEnabled),
+      whisperDevice: result.device || "wasm",
+    });
+  }
+}
+
+async function sendConfirmedCapture(tabId, subject) {
+  const message = { action: "START_CONFIRMED_CAPTURE", subject, permissionConfirmed: true };
+  try {
+    const result = await chrome.tabs.sendMessage(tabId, message);
+    if (result) return result;
+  } catch {
+    // A Meet tab opened before the extension loaded may need the content script.
+  }
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  return chrome.tabs.sendMessage(tabId, message);
+}
+
+let captureStartPending = false;
+
+async function startCaptureFromPopup(tabId, subject) {
+  try {
+    const { isCapturing, whisperMode = "auto" } = await chrome.storage.local.get(["isCapturing", "whisperMode"]);
+    if (isCapturing) return { status: "busy" };
+
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.url || new URL(tab.url).hostname !== "meet.google.com") {
+      throw new Error("The capture tab is no longer in Google Meet");
+    }
+
+    await chrome.storage.session.remove("failedCaptureTabId").catch(() => {});
+    if (whisperMode !== "off") {
+      // Captions still work when Chrome cannot provide a tab audio stream.
+      await primeCaptureAudio(tabId, whisperMode).catch(() => {});
+    }
+
+    const result = await sendConfirmedCapture(tabId, subject);
+    if (result?.status !== "started") throw new Error(result?.error || "Capture did not start");
+    return result;
+  } catch (error) {
+    const { isCapturing } = await chrome.storage.local.get("isCapturing").catch(() => ({}));
+    if (!isCapturing) {
+      await stopOffscreenDocument().catch(() => {});
+      await chrome.storage.session.set({ failedCaptureTabId: tabId }).catch(() => {});
+    }
+    return { status: "error", error: String(error) };
+  }
+}
+
 // Sequential IndexedDB write queue to prevent read-modify-write races
 let writeQueue = Promise.resolve();
 function enqueueDbWrite(task) {
@@ -333,6 +395,26 @@ async function openOrFocusDashboard(afterCapture = false, lectureId = null) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === "START_CAPTURE_FROM_POPUP") {
+    if (
+      sender.url !== chrome.runtime.getURL("popup.html") ||
+      message.permissionConfirmed !== true ||
+      !Number.isInteger(message.tabId)
+    ) {
+      sendResponse({ status: "permission_required" });
+      return false;
+    }
+    if (captureStartPending) {
+      sendResponse({ status: "busy" });
+      return false;
+    }
+    captureStartPending = true;
+    startCaptureFromPopup(message.tabId, message.subject)
+      .then(sendResponse)
+      .finally(() => { captureStartPending = false; });
+    return true;
+  }
+
   if (message.action === "GET_TAB_ID") {
     sendResponse({ tabId: sender.tab?.id ?? null });
     return false;
@@ -359,7 +441,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     enqueueDbWrite(async () => {
       const startTime = Date.now();
-      const storedPrefs = await chrome.storage.local.get(["whisperMode"]);
+      const storedPrefs = await chrome.storage.local.get(["whisperMode", "isCapturing"]);
+      if (storedPrefs.isCapturing) return { status: "busy" };
       const whisperMode = storedPrefs.whisperMode || "auto";
 
       await JotDownDB.putLecture(newLecture);
@@ -774,49 +857,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ status: "error", error: String(err) }));
-    return true;
-  }
-
-  if (message.action === "PRIME_AUDIO_STREAM") {
-    const { streamId, whisperMode } = message;
-    if (!streamId) {
-      sendResponse({ ok: false, error: "Missing streamId" });
-      return false;
-    }
-    (async () => {
-      try {
-        await ensureOffscreenDocument();
-        const res = await sendOffscreenMessage(
-          {
-            action: "OFFSCREEN_PRIME_STREAM",
-            streamId,
-            whisperMode: whisperMode || "auto",
-          },
-          5,
-        );
-        if (res && res.ok) {
-          await chrome.storage.local.set({
-            audioFallbackActive: true,
-            liveWhisperActive: Boolean(res.liveWhisperEnabled),
-            whisperDevice: res.device || "wasm",
-          });
-        }
-        sendResponse(res || { ok: false });
-      } catch (err) {
-        sendResponse({ ok: false, error: String(err) });
-      }
-    })();
-    return true;
-  }
-
-  if (message.action === "CANCEL_CAPTURE_PREP") {
-    chrome.storage.local.get(["isCapturing"], (st) => {
-      if (!st.isCapturing) {
-        stopOffscreenDocument().finally(() => sendResponse({ status: "cancelled" }));
-      } else {
-        sendResponse({ status: "ignored" });
-      }
-    });
     return true;
   }
 

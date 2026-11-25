@@ -53,6 +53,7 @@ import {
   UploadIcon,
 } from "@radix-ui/react-icons";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+import JotMascot from "./components/JotMascot";
 
 type IconProps = { className?: string; size?: number; fill?: string; color?: string; "aria-hidden"?: boolean | "true" | "false" };
 
@@ -329,6 +330,7 @@ function ConfirmModal({
   description,
   confirmLabel = "Delete",
   confirmTone = "danger",
+  showJot = false,
   onConfirm,
   onClose,
 }: {
@@ -336,12 +338,14 @@ function ConfirmModal({
   description: ReactNode;
   confirmLabel?: string;
   confirmTone?: "danger" | "primary";
+  showJot?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
   return (
     <Modal onClose={onClose} width="400px">
       <div className="p-6">
+        {showJot && <JotMascot mood="delete" />}
         <h3 className="text-base font-semibold text-slate-900">{title}</h3>
         <div className="mt-2 text-xs text-slate-600 leading-relaxed">{description}</div>
         <div className="mt-6 flex items-center justify-end gap-2">
@@ -3170,6 +3174,7 @@ function LibraryPage({
         {deleteLectureTarget && (
           <ConfirmModal
             title="Delete Lecture"
+            showJot
             description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
             confirmLabel="Delete"
             confirmTone="danger"
@@ -3377,6 +3382,7 @@ function LibraryPage({
       {deleteLectureTarget && (
         <ConfirmModal
           title="Delete Lecture"
+          showJot
           description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
           confirmLabel="Delete"
           confirmTone="danger"

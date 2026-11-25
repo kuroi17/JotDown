@@ -5,7 +5,7 @@
 //   Loads the REAL dist/ extension in Chromium, routes https://meet.google.com/jot-test-sim
 //   to a realistic Google Meet lecture simulator (live Canvas <video> 4-slide presentation +
 //   red pen annotation + real CC toggle button + multi-speaker captions with avatars & Taglish
-//   gibberish), clicks through the real Popup + Onboarding Modal + Stop & Review flow, and
+//   gibberish), starts confirmed capture and clicks through Stop & Review, and
 //   verifies live Dashboard sync, auto-CC, slide accuracy, zero duplicates, and zero JS errors.
 //
 // Mode 2 (real Google Meet + real YouTube Taglish lecture tab):
@@ -288,33 +288,25 @@ async function runSimulatedE2E() {
     await popupPage.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
     await popupPage.waitForTimeout(400);
 
-    // Send START_CAPTURE from extension context directly to the Meet tab (identical to Popup Confirm & Start)
-    await popupPage.evaluate(async (subject) => {
+    // Use the same confirmed request as the toolbar's Start Capture button.
+    await meetPage.bringToFront();
+    const startResult = await popupPage.evaluate(async (subject) => {
       const tabs = await chrome.tabs.query({ url: "https://meet.google.com/*" });
       const meetTab = tabs[0];
       if (!meetTab?.id) throw new Error("Meet tab not found");
       await chrome.storage.local.set({ subject, whisperMode: "off" });
-      await chrome.tabs.sendMessage(meetTab.id, {
-        action: "START_CAPTURE",
-        state: { subject },
+      return chrome.tabs.sendMessage(meetTab.id, {
+        action: "START_CONFIRMED_CAPTURE",
+        subject,
+        permissionConfirmed: true,
       });
     }, SUBJECT_LABEL);
+    assert.equal(startResult?.status, "started");
     await popupPage.close();
 
-    // Bring Meet tab to front and click Continue on JotDown's Shadow DOM onboarding modal
-    await meetPage.bringToFront();
-    await meetPage.waitForFunction(
-      () => {
-        const host = document.getElementById("jotdown-overlay-root");
-        return Boolean(host?.shadowRoot?.getElementById("btn-onboarding-continue"));
-      },
-      { timeout: 10000 },
-    );
-    await meetPage.evaluate(() => {
-      const host = document.getElementById("jotdown-overlay-root");
-      host.shadowRoot.getElementById("btn-onboarding-continue").click();
-    });
-    console.log("[3/6] Started JotDown capture via Shadow DOM onboarding modal");
+    await meetPage.locator("#jotdown-pill").waitFor();
+    assert.equal(await meetPage.locator("#modal-slot > *").count(), 0);
+    console.log("[3/6] Started JotDown capture directly in the meeting");
 
     // Verify auto-enable Google Meet captions clicked the real CC button (and skipped Caption settings!)
     await meetPage.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
@@ -545,29 +537,26 @@ async function runLiveMeetYouTubeWorkflow() {
   const popupPage = await context.newPage();
   await popupPage.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
   await popupPage.waitForTimeout(500);
-  await popupPage.evaluate(async (subject) => {
+  await meetPage.bringToFront();
+  const startResult = await popupPage.evaluate(async (subject) => {
     const tabs = await chrome.tabs.query({ url: "https://meet.google.com/*" });
     const meetTab = tabs[0];
     if (!meetTab?.id) throw new Error("Real Meet tab not found");
     await chrome.storage.local.set({ subject, whisperMode: "auto" });
-    const payload = { action: "START_CAPTURE", state: { subject } };
+    const payload = { action: "START_CONFIRMED_CAPTURE", subject, permissionConfirmed: true };
     try {
-      await chrome.tabs.sendMessage(meetTab.id, payload);
+      const response = await chrome.tabs.sendMessage(meetTab.id, payload);
+      if (response) return response;
     } catch {
-      await chrome.scripting.executeScript({ target: { tabId: meetTab.id }, files: ["content.js"] });
-      await chrome.tabs.sendMessage(meetTab.id, payload);
+      // The Meet tab may have opened before the extension loaded.
     }
+    await chrome.scripting.executeScript({ target: { tabId: meetTab.id }, files: ["content.js"] });
+    return chrome.tabs.sendMessage(meetTab.id, payload);
   }, SUBJECT_LABEL);
+  assert.equal(startResult?.status, "started");
   await popupPage.close();
 
-  await meetPage.bringToFront();
-  await meetPage.waitForFunction(
-    () => Boolean(document.getElementById("jotdown-overlay-root")?.shadowRoot?.getElementById("btn-onboarding-continue")),
-    { timeout: 10000 },
-  );
-  await meetPage.evaluate(() => {
-    document.getElementById("jotdown-overlay-root").shadowRoot.getElementById("btn-onboarding-continue").click();
-  });
+  await meetPage.locator("#jotdown-pill").waitFor();
 
   console.log(`[5/5] Recording live for ${LIVE_DURATION_SEC}s... (YouTube + real Meet + JotDown active)`);
   console.log("      Tip: To also test Hybrid Whisper tab audio recording in live mode, start via the JotDown toolbar icon once.");

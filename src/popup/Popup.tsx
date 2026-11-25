@@ -1,704 +1,376 @@
-import React, { useState, useEffect } from "react";
-import {
-  AlertCircle,
-  MonitorPlay,
-  Laptop,
-  Play,
-  Square,
-  Copy,
-  ExternalLink,
-  Check,
-  MessageSquareText,
-  ShieldCheck,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronRight, Copy, Database, ExternalLink, MessageSquareText, Monitor, Pencil, Play, VideoOff, X } from "lucide-react";
+import JotMascot, { type JotMood } from "../components/JotMascot";
+import meetIcon from "./google-meet.png";
 
-type PopupView = "ready" | "consent" | "active";
+const DEFAULT_SUBJECT = "Computer science";
+const MEET_REQUIRED = "Open an active Google Meet tab to start capture.";
+const CAPTURE_START_ERROR = "Could not start capture. Refresh the Meet tab and try again.";
+const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
+const PREVIEW_STORAGE = "jotdown-extension-state";
 
-function isGoogleMeetUrl(url?: string): boolean {
-  if (!url) return false;
+type CaptureState = {
+  isCapturing?: boolean;
+  capturingTabId?: number | null;
+  subject?: string;
+  lastCompletedLectureId?: string | null;
+};
+
+const STATE_KEYS: (keyof CaptureState)[] = [
+  "isCapturing", "capturingTabId", "subject", "lastCompletedLectureId",
+];
+
+type ActiveTab = { id?: number; title?: string; url?: string };
+
+function getHostname(url?: string) {
   try {
-    return new URL(url).hostname === "meet.google.com";
+    return url ? new URL(url).hostname : "";
   } catch {
-    return false;
+    return "";
   }
 }
 
-const MEET_REQUIRED_WARNING = "Open an active Google Meet tab to start capture.";
-
 export default function Popup() {
-  const [view, setView] = useState<PopupView>("ready");
+  const extension = typeof chrome !== "undefined" && Boolean(chrome.storage?.local && chrome.tabs);
+  const [state, setState] = useState<CaptureState | null>(null);
+  const [tab, setTab] = useState<ActiveTab | null>(null);
+  const [showingOnboarding, setShowingOnboarding] = useState(true);
+  const [permissionOpen, setPermissionOpen] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
-  const [copiedNotice, setCopiedNotice] = useState(false);
-  const [activeTabTitle, setActiveTabTitle] = useState("Google Meet");
-  const [isMeetTab, setIsMeetTab] = useState(true);
-  const [subject, setSubject] = useState("Computer science");
-  const [isEditingSubject, setIsEditingSubject] = useState(false);
-  const [isCapturing, setIsCapturing] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
-  const [capturingTabId, setCapturingTabId] = useState<number | null>(null);
-  const [slideCount, setSlideCount] = useState(0);
-  const [wordCount, setWordCount] = useState(0);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isBusy, setIsBusy] = useState(false);
-  const [audioFallbackActive, setAudioFallbackActive] = useState(false);
-  const [liveWhisperActive, setLiveWhisperActive] = useState(false);
-  const [whisperDevice, setWhisperDevice] = useState<"webgpu" | "wasm">("wasm");
-  const [whisperMode, setWhisperMode] = useState<"auto" | "live" | "post" | "off">("auto");
+  const [subjectDraft, setSubjectDraft] = useState<string | null>(null);
+  const editSubjectButton = useRef<HTMLButtonElement>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const feedbackTimer = useRef<number | undefined>(undefined);
 
-  // Sync state with chrome.storage.local (live) or localStorage
   useEffect(() => {
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get(
-        [
-          "isCapturing",
-          "isPaused",
-          "capturingTabId",
-          "slideCount",
-          "wordCount",
-          "subject",
-          "audioFallbackActive",
-          "liveWhisperActive",
-          "whisperDevice",
-          "whisperMode",
-        ],
-        (result: Record<string, any>) => {
-          if (result.isCapturing) {
-            setIsCapturing(true);
-            setIsPaused(Boolean(result.isPaused));
-            setCapturingTabId(
-              typeof result.capturingTabId === "number" ? result.capturingTabId : null
-            );
-            setView("active");
-            setSlideCount(typeof result.slideCount === "number" ? result.slideCount : 0);
-            setWordCount(typeof result.wordCount === "number" ? result.wordCount : 0);
-            setAudioFallbackActive(Boolean(result.audioFallbackActive));
-            setLiveWhisperActive(Boolean(result.liveWhisperActive));
-            if (result.whisperDevice === "webgpu" || result.whisperDevice === "wasm") {
-              setWhisperDevice(result.whisperDevice);
-            }
-          }
-          if (result.subject) setSubject(result.subject);
-          if (
-            result.whisperMode === "auto" ||
-            result.whisperMode === "live" ||
-            result.whisperMode === "post" ||
-            result.whisperMode === "off"
-          ) {
-            setWhisperMode(result.whisperMode);
-          }
-        }
-      );
-
-      // Detect active tab title & verify Google Meet origin
-      if (chrome.tabs && chrome.tabs.query) {
-        chrome.tabs.query(
-          { active: true, currentWindow: true },
-          (tabs: Array<{ title?: string; url?: string }>) => {
-            if (tabs && tabs[0]) {
-              const title = tabs[0].title || "Active Tab";
-              setActiveTabTitle(title.length > 32 ? title.substring(0, 32) + "..." : title);
-              setIsMeetTab(isGoogleMeetUrl(tabs[0].url));
-            } else {
-              setIsMeetTab(false);
-            }
-          }
-        );
-      }
-
-      const handleStorageChange = (
-        changes: Record<string, { newValue?: any }>,
-        area: string
-      ) => {
-        if (area !== "local") return;
-        if (changes.isCapturing) {
-          const active = Boolean(changes.isCapturing.newValue);
-          setIsCapturing(active);
-          setView(active ? "active" : "ready");
-          if (!active) {
-            setIsPaused(false);
-            setSlideCount(0);
-            setWordCount(0);
-          }
-        }
-        if (changes.isPaused) setIsPaused(Boolean(changes.isPaused.newValue));
-        if (changes.slideCount && typeof changes.slideCount.newValue === "number") {
-          setSlideCount(changes.slideCount.newValue);
-        }
-        if (changes.wordCount && typeof changes.wordCount.newValue === "number") {
-          setWordCount(changes.wordCount.newValue);
-        }
-        if (changes.audioFallbackActive) {
-          setAudioFallbackActive(Boolean(changes.audioFallbackActive.newValue));
-        }
-        if (changes.liveWhisperActive) {
-          setLiveWhisperActive(Boolean(changes.liveWhisperActive.newValue));
-        }
-        if (changes.whisperDevice?.newValue) {
-          setWhisperDevice(changes.whisperDevice.newValue === "webgpu" ? "webgpu" : "wasm");
-        }
-        if (changes.whisperMode?.newValue) {
-          setWhisperMode(changes.whisperMode.newValue);
-        }
-      };
-
-      chrome.storage.onChanged?.addListener(handleStorageChange);
-      return () => chrome.storage.onChanged?.removeListener(handleStorageChange);
-    } else {
-      // Local development fallback
-      const saved = localStorage.getItem("jotdown-extension-state");
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (parsed.isCapturing) {
-            setIsCapturing(true);
-            setIsPaused(Boolean(parsed.isPaused));
-            setView("active");
-            setSlideCount(typeof parsed.slideCount === "number" ? parsed.slideCount : 0);
-            setWordCount(typeof parsed.wordCount === "number" ? parsed.wordCount : 0);
-          }
-          if (parsed.subject) setSubject(parsed.subject);
-        } catch {
-          // ignore invalid JSON
-        }
-      }
-    }
-  }, []);
-
-  const commitSubject = () => {
-    const cleaned = subject.trim() || "Computer science";
-    setSubject(cleaned);
-    setIsEditingSubject(false);
-
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ subject: cleaned });
-    } else {
+    if (!extension) {
       try {
-        const saved = localStorage.getItem("jotdown-extension-state");
-        const parsed = saved ? JSON.parse(saved) : {};
-        localStorage.setItem(
-          "jotdown-extension-state",
-          JSON.stringify({ ...parsed, subject: cleaned })
-        );
+        const preview = JSON.parse(localStorage.getItem(PREVIEW_STORAGE) ?? "{}");
+        setState({ subject: preview?.subject });
       } catch {
-        // ignore
+        setState({});
       }
-    }
-  };
-
-  const handleStartConsent = () => {
-    if (!isMeetTab) {
-      setErrorMessage(MEET_REQUIRED_WARNING);
+      setTab({ url: "https://meet.google.com" });
       return;
     }
-    setErrorMessage(null);
-    setView("consent");
-  };
 
-  const sendMessageWithInjectFallback = async (
-    tabId: number,
-    payload: Record<string, unknown>
-  ): Promise<boolean> => {
-    try {
-      await chrome.tabs.sendMessage(tabId, payload);
-      return true;
-    } catch {
-      if (!chrome.scripting) return false;
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId },
-          files: ["content.js"],
-        });
-        await chrome.tabs.sendMessage(tabId, payload);
-        return true;
-      } catch {
-        return false;
+    let disposed = false;
+    const onStorageChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area !== "local") return;
+      const updated = Object.fromEntries(STATE_KEYS.filter((key) => key in changes).map((key) => [key, changes[key].newValue]));
+      setState((previous) => ({ ...previous, ...updated }));
+      if (changes.isCapturing) {
+        setSubjectDraft(null);
+        if (!changes.isCapturing.newValue) {
+          setPermissionOpen(false);
+          setConsentChecked(false);
+          setCopied(false);
+        }
       }
-    }
-  };
-
-  const handleConfirmStart = async () => {
-    setErrorMessage(null);
-    const cleanedSubject = subject.trim() || "Computer science";
-    const initialState = {
-      subject: cleanedSubject,
     };
-
-    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-      setIsBusy(true);
-      try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const activeTab = tabs[0];
-
-        if (!activeTab?.id || !isGoogleMeetUrl(activeTab.url)) {
-          setIsMeetTab(false);
-          setErrorMessage(MEET_REQUIRED_WARNING);
-          setIsBusy(false);
-          return;
-        }
-
-        if (chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ subject: cleanedSubject, whisperMode });
-        }
-
-        // Prime tab audio capture directly inside this valid MV3 Popup user-gesture click
-        // so Hybrid Whisper (Live on WebGPU + Per-Slide Post-Lecture Verification) activates seamlessly.
-        if (whisperMode !== "off" && chrome.tabCapture && chrome.tabCapture.getMediaStreamId) {
-          try {
-            const streamId = await new Promise<string | null>((resolve) => {
-              chrome.tabCapture.getMediaStreamId({ targetTabId: activeTab.id }, (id: string) => {
-                if (chrome.runtime.lastError || !id) {
-                  resolve(null);
-                  return;
-                }
-                resolve(id);
-              });
-            });
-            if (streamId) {
-              await chrome.runtime.sendMessage({
-                action: "PRIME_AUDIO_STREAM",
-                tabId: activeTab.id,
-                streamId,
-                whisperMode,
-              });
-            }
-          } catch {
-            // Non-blocking: Google Meet caption capture still works cleanly even if tabCapture is unavailable
-          }
-        }
-
-        const delivered = await sendMessageWithInjectFallback(activeTab.id, {
-          action: "START_CAPTURE",
-          state: initialState,
-        });
-
-        if (!delivered) {
-          setErrorMessage("Could not connect to this tab. Refresh the page and try again.");
-          setIsBusy(false);
-          return;
-        }
-
-        // Only close popup after the message is confirmed delivered to the tab
-        window.close();
-      } catch {
-        setErrorMessage("Could not start capture on this tab. Please try again.");
-        setIsBusy(false);
+    chrome.storage.onChanged.addListener(onStorageChange);
+    chrome.storage.local.get(STATE_KEYS).then((saved: CaptureState) => {
+      if (!disposed) setState((updated) => ({ ...saved, ...updated }));
+    }).catch(() => {
+      if (!disposed) {
+        setState((updated) => updated ?? {});
+        setError("Could not load JotDown settings. Reopen the popup to try again.");
       }
-    } else {
-      // Local development fallback
-      window.dispatchEvent(new CustomEvent("jotdown-start-capture", { detail: initialState }));
-    }
-  };
-
-  const handleStopCapture = async () => {
-    setErrorMessage(null);
-
-    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-      setIsBusy(true);
-      try {
-        const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const targetTabId = capturingTabId ?? activeTabs[0]?.id ?? null;
-
-        if (targetTabId !== null) {
-          // Focus the capturing tab if user triggered Stop from another tab
-          if (activeTabs[0]?.id !== targetTabId) {
-            try {
-              await chrome.tabs.update(targetTabId, { active: true });
-            } catch {
-              // Tab may have been closed; fall through to cleanup below
-            }
-          }
-
-          const delivered = await sendMessageWithInjectFallback(targetTabId, {
-            action: "STOP_CAPTURE",
-          });
-
-          if (delivered) {
-            // Let the centered "Stop capture?" confirmation modal handle final stop + dashboard open
-            window.close();
-            return;
-          }
-        }
-
-        // Fallback if capturing tab was already closed/unreachable: clean up and open dashboard
-        if (chrome.runtime && chrome.runtime.sendMessage) {
-          await chrome.runtime.sendMessage({ action: "STOP_CAPTURE_SESSION" });
-          await chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
-        }
-        setIsCapturing(false);
-        setIsPaused(false);
-        setView("ready");
-        window.close();
-      } catch {
-        setIsBusy(false);
+    });
+    chrome.tabs.query({ active: true, currentWindow: true }).then(async ([activeTab]: ActiveTab[]) => {
+      if (disposed) return;
+      setTab(activeTab ?? {});
+      if (typeof activeTab?.id === "number") {
+        const { failedCaptureTabId } = await chrome.storage.session.get("failedCaptureTabId").catch(() => ({}));
+        if (!disposed && failedCaptureTabId === activeTab.id) setError(CAPTURE_START_ERROR);
       }
-    } else {
-      localStorage.removeItem("jotdown-extension-state");
-      setIsCapturing(false);
-      setIsPaused(false);
-      setView("ready");
-      window.open("/index.html", "_blank");
-    }
-  };
+    }).catch(() => {
+      if (!disposed) setTab({});
+    });
 
-  const openDashboard = async () => {
-    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-      try {
-        await chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
-        window.close();
-      } catch {
-        const url = chrome.runtime.getURL("index.html");
-        chrome.tabs.create({ url });
-      }
-    } else {
-      window.open("/index.html", "_blank");
-    }
-  };
+    return () => {
+      disposed = true;
+      chrome.storage.onChanged.removeListener(onStorageChange);
+    };
+  }, [extension]);
 
-  const copyNoticeText = async () => {
-    const text =
-      "I'm capturing captions and shared slides with JotDown for personal study. The capture stays on my device.";
+  useEffect(() => () => window.clearTimeout(feedbackTimer.current), []);
+
+  const hostname = getHostname(tab?.url);
+  const isMeet = hostname === "meet.google.com";
+  const isActive = Boolean(state?.isCapturing);
+  const subject = state?.subject || DEFAULT_SUBJECT;
+  const showingPermission = permissionOpen && !isActive;
+  const savedLecture = Boolean(tab && !isMeet && !isActive && state?.lastCompletedLectureId);
+
+  async function saveSubject(subject: string) {
+    setError("");
     try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(text);
+      if (extension) {
+        await chrome.storage.local.set({ subject });
+      } else {
+        localStorage.setItem(PREVIEW_STORAGE, JSON.stringify({ ...state, subject }));
       }
-      setCopiedNotice(true);
-      setTimeout(() => setCopiedNotice(false), 2000);
     } catch {
-      // ignore
+      setError("Could not save your changes. Try again.");
     }
-  };
+  }
 
-  const statusDotClass = isCapturing
-    ? isPaused
-      ? "bg-amber-500"
-      : "bg-red-500 animate-pulse"
-    : isMeetTab
-      ? "bg-emerald-500"
-      : "bg-slate-400";
-  const statusLabel = isCapturing
-    ? isPaused
-      ? "Paused"
-      : "Recording"
-    : isMeetTab
-      ? "Meet connected"
-      : "Standby";
+  function commitSubject() {
+    if (subjectDraft === null) return;
+    const cleaned = subjectDraft.trim() || DEFAULT_SUBJECT;
+    setSubjectDraft(null);
+    if (cleaned !== subject) {
+      setState((previous) => ({ ...previous, subject: cleaned }));
+      void saveSubject(cleaned);
+    }
+  }
+
+  function resetPermission(open: boolean) {
+    window.clearTimeout(feedbackTimer.current);
+    setCopied(false);
+    setError("");
+    setConsentChecked(false);
+    setPermissionOpen(open);
+  }
+
+  function backToOnboarding() {
+    resetPermission(false);
+    setShowingOnboarding(true);
+  }
+
+  async function copyNotice() {
+    setError("");
+    try {
+      await navigator.clipboard.writeText(NOTICE);
+      window.clearTimeout(feedbackTimer.current);
+      setCopied(true);
+      feedbackTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("Could not copy the notice. You can select and copy the text.");
+    }
+  }
+
+  function startCapture() {
+    if (!consentChecked || busy || !isMeet || isActive) return;
+    if (!extension) {
+      resetPermission(false);
+      return;
+    }
+    if (typeof tab?.id !== "number") {
+      setError(MEET_REQUIRED);
+      return;
+    }
+    try {
+      void chrome.runtime.sendMessage({
+        action: "START_CAPTURE_FROM_POPUP",
+        tabId: tab.id,
+        subject: subject.trim() || DEFAULT_SUBJECT,
+        permissionConfirmed: true,
+      }).catch(() => {});
+      window.close();
+    } catch {
+      setError(CAPTURE_START_ERROR);
+    }
+  }
+
+  async function returnToMeeting() {
+    setError("");
+    setBusy(true);
+    try {
+      if (typeof state?.capturingTabId !== "number") {
+        setError("Switch to Google Meet to use the capture controls.");
+        return;
+      }
+      const meetingTab = await chrome.tabs.update(state.capturingTabId, { active: true });
+      if (typeof meetingTab?.windowId === "number") {
+        await chrome.windows.update(meetingTab.windowId, { focused: true });
+      }
+      window.close();
+    } catch {
+      setError("Could not open the capture tab. Switch to Google Meet to use the capture controls.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openDashboard() {
+    if (!extension) {
+      window.open("/index.html", "_blank");
+      return;
+    }
+    try {
+      await chrome.runtime.sendMessage({ action: "OPEN_DASHBOARD" });
+    } catch {
+      await chrome.tabs.create({ url: chrome.runtime.getURL("index.html") });
+    }
+    window.close();
+  }
+
+  let mood: JotMood = isMeet ? "ready" : "idle";
+  if (showingOnboarding) mood = "idle";
+  else if (!tab) mood = "thinking";
+  else if (showingPermission) mood = "ready";
+  else if (savedLecture) mood = "done";
+  if (copied) mood = "success";
+  if (busy) mood = "processing";
+  if (error) mood = "error";
+
+  const dashboardLink = (
+    <button type="button" className="dashboard-link" onClick={openDashboard}>
+      Open Lecture Dashboard <ExternalLink size={17} aria-hidden="true" />
+    </button>
+  );
 
   return (
-    <div className="w-[360px] min-h-[400px] bg-white text-slate-900 font-sans antialiased p-4 flex flex-col justify-between select-none">
-      {/* VIEW: READY STATE or ACTIVE RECORDING */}
-      {view !== "consent" && (
-        <div className="flex-1 flex flex-col">
-          {/* Header */}
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <img
-                src="/logo.png"
-                alt="JotDown"
-                className="w-7 h-7 rounded-lg object-cover shadow-xs"
-              />
-              <div>
-                <h1 className="text-sm font-semibold tracking-tight text-slate-900 leading-none">
-                  JotDown
-                </h1>
-                <p className="text-[10px] text-slate-400 mt-0.5 font-medium leading-none">
-                  Lecture Companion
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-50 border border-slate-200/80">
-              <span className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
-              <span className="text-slate-600 font-medium">{statusLabel}</span>
-            </div>
-          </div>
-
-          {!isCapturing ? (
-            /* IDLE / READY STATE: FOCUSED WORKBENCH CONTROLS */
-            <div className="mt-4 flex-1 flex flex-col justify-between">
-              <div className="space-y-3">
-                {/* Active Tab Target */}
-                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
-                  <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                    Target Meeting
-                  </span>
-                  <p className="text-xs font-medium text-slate-800 mt-1 truncate">
-                    {activeTabTitle}
-                  </p>
-                </div>
-
-                {/* Subject / Course Name Input */}
-                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
-                  <label htmlFor="subject-input" className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                    Course / Subject
-                  </label>
-                  <input
-                    id="subject-input"
-                    type="text"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    onBlur={commitSubject}
-                    onKeyDown={(e) => e.key === "Enter" && commitSubject()}
-                    placeholder="e.g. CS 101, Web Systems..."
-                    className="mt-1 w-full text-xs font-semibold text-slate-900 bg-transparent border-b border-slate-300 focus:border-indigo-600 outline-none py-1 transition-colors"
-                  />
-                </div>
-
-                {/* Hybrid Local Whisper Verification Mode */}
-                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="whisper-mode-select" className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                      Hybrid Whisper Assist
-                    </label>
-                    <span className="text-[10px] font-medium text-indigo-600">On-Device</span>
-                  </div>
-                  <select
-                    id="whisper-mode-select"
-                    value={whisperMode}
-                    onChange={(e) => {
-                      const next = e.target.value as "auto" | "live" | "post" | "off";
-                      setWhisperMode(next);
-                      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-                        chrome.storage.local.set({ whisperMode: next });
-                      }
-                    }}
-                    className="mt-1.5 w-full text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md px-2 py-1.5 outline-none focus:border-indigo-600 cursor-pointer"
-                  >
-                    <option value="auto">Adaptive (WebGPU Live / CPU Post-Lecture)</option>
-                    <option value="live">Live Assist (Verify gibberish live)</option>
-                    <option value="post">Post-Lecture Only (Zero live CPU load)</option>
-                    <option value="off">Off (Google Meet captions only)</option>
-                  </select>
-                </div>
-
-                {/* Non-Meet Tab Warning */}
-                {!isMeetTab && (
-                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <span className="leading-snug">{MEET_REQUIRED_WARNING}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Primary Action Button */}
-              <div className="mt-4 pt-2">
-                <button
-                  disabled={!isMeetTab}
-                  onClick={handleStartConsent}
-                  className={`w-full py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
-                    isMeetTab
-                      ? "bg-[#5f45db] hover:bg-[#5037cc] text-white cursor-pointer shadow-xs active:scale-[0.99]"
-                      : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
-                  }`}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Start Lecture Capture
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* ACTIVE CAPTURE HUD: REAL-TIME METRICS & CONTROLS */
-            <div className="mt-4 flex-1 flex flex-col justify-between">
-              <div className="space-y-3">
-                {/* Live Session Status Card */}
-                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-500">Subject</span>
-                    <span className="text-xs font-semibold text-slate-900">{subject}</span>
-                  </div>
-                  <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-500">Status</span>
-                    <span className="text-xs font-semibold text-red-600 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                      Capturing in background
-                    </span>
-                  </div>
-                </div>
-
-                {/* Real-Time Live Stats Grid */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="bg-white border border-slate-200/80 rounded-lg p-3 shadow-2xs">
-                    <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                      Slides Captured
-                    </span>
-                    <p className="text-xl font-bold text-slate-900 mt-0.5">
-                      {slideCount}
-                    </p>
-                  </div>
-                  <div className="bg-white border border-slate-200/80 rounded-lg p-3 shadow-2xs">
-                    <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                      Words Transcribed
-                    </span>
-                    <p className="text-xl font-bold text-slate-900 mt-0.5">
-                      {wordCount.toLocaleString()}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Hybrid Whisper Audio Verification State or Trigger */}
-                {audioFallbackActive ? (
-                  <div className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    <span className="flex items-center gap-1.5 font-medium text-[11px]">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      {liveWhisperActive
-                        ? `Hybrid Whisper Live (${whisperDevice.toUpperCase()})`
-                        : "Audio Saved for Post-Lecture Whisper"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => chrome.runtime.sendMessage({ action: "STOP_AUDIO_FALLBACK" })}
-                      className="text-[10px] text-emerald-700 hover:text-emerald-900 underline font-semibold cursor-pointer"
-                    >
-                      Turn Off
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      chrome.tabs.query({ active: true, currentWindow: true }, (tabs: Array<{ id?: number }>) => {
-                        const tabId = capturingTabId ?? tabs[0]?.id;
-                        if (tabId) {
-                          chrome.runtime.sendMessage({
-                            action: "START_AUDIO_FALLBACK",
-                            tabId,
-                            whisperMode: whisperMode === "off" ? "live" : whisperMode,
-                          });
-                        }
-                      });
-                    }}
-                    className="w-full text-left flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-700 transition-colors cursor-pointer"
-                  >
-                    <span className="text-[11px] font-medium text-slate-600">
-                      Gibberish or captions off?
-                    </span>
-                    <span className="text-[11px] text-indigo-600 font-semibold hover:text-indigo-800">
-                      Enable Whisper Assist →
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {/* Stop & Review Button */}
-              <div className="mt-4 pt-2">
-                <button
-                  disabled={isBusy}
-                  onClick={handleStopCapture}
-                  className="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-all active:scale-[0.99]"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  Stop & Review Lecture
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* VIEW: PERMISSION CONFIRMATION MODAL */}
-      {view === "consent" && (
-        <div className="flex-1 flex flex-col justify-between">
-          <div>
-            <div className="pb-3 border-b border-slate-100">
-              <h2 className="text-sm font-bold text-slate-900">
-                Ready to capture your lecture?
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                JotDown runs locally to capture your class notes.
-              </p>
-            </div>
-
-            {/* What will be captured */}
-            <div className="mt-3.5 space-y-2">
-              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#faf9ff] border border-[#ece8ff]">
-                <div className="w-6 h-6 rounded-md bg-[#ede9fe] text-[#5f45db] flex items-center justify-center shrink-0 mt-0.5">
-                  <MessageSquareText className="w-3.5 h-3.5" />
-                </div>
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block">Live captions</strong>
-                  <span className="text-[11px] text-slate-500 leading-snug block">Available captions from the meeting</span>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#faf9ff] border border-[#ece8ff]">
-                <div className="w-6 h-6 rounded-md bg-[#ede9fe] text-[#5f45db] flex items-center justify-center shrink-0 mt-0.5">
-                  <MonitorPlay className="w-3.5 h-3.5" />
-                </div>
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block">Shared slides</strong>
-                  <span className="text-[11px] text-slate-500 leading-snug block">Detected presentation content</span>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5 p-2 rounded-lg bg-[#f0fdf9] border border-[#ccfbf1]">
-                <div className="w-6 h-6 rounded-md bg-[#ccfbf1] text-teal-700 flex items-center justify-center shrink-0 mt-0.5">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                </div>
-                <div>
-                  <strong className="text-xs font-semibold text-slate-800 block">Local storage</strong>
-                  <span className="text-[11px] text-slate-500 leading-snug block">Captured data stays on this device</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Clean Checkbox Confirmation */}
-            <div className="mt-3 p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-lg">
-              <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={consentChecked}
-                  onChange={(e) => setConsentChecked(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#5f45db] focus:ring-[#7054f0] cursor-pointer"
-                />
-                <span className="text-xs font-medium text-slate-700 leading-snug">
-                  The instructor has allowed capture for personal study.
-                </span>
-              </label>
-            </div>
-
-            {/* Inline Error Banner */}
-            {errorMessage && (
-              <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span className="leading-snug">{errorMessage}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Action Buttons */}
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2">
-            <button
-              onClick={() => {
-                setErrorMessage(null);
-                setView("ready");
-              }}
-              className="flex-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 py-2 rounded-lg font-medium text-xs cursor-pointer text-center transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              disabled={!consentChecked || isBusy || !isMeetTab}
-              onClick={handleConfirmStart}
-              className={`flex-1 py-2 rounded-lg font-semibold text-xs text-center transition-all ${
-                consentChecked && !isBusy && isMeetTab
-                  ? "bg-[#5f45db] hover:bg-[#5037cc] text-white cursor-pointer shadow-xs"
-                  : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
-              }`}
-            >
-              {isBusy ? "Opening..." : "Start Lecture Capture"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Persistent Footer: Open Lecture Dashboard Link */}
-      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-center">
-        <button
-          onClick={openDashboard}
-          className="text-xs text-slate-500 hover:text-slate-900 font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-        >
-          <span>Open Lecture Dashboard</span>
-          <ExternalLink className="w-3 h-3 text-slate-400" />
+    <main className="popup" data-view={showingOnboarding ? "onboarding" : showingPermission ? "permission" : "capture"}>
+      <header className="popup-header">
+        <img src="/logo.png" className="popup-logo" alt="" width="38" height="38" />
+        <h1>JotDown</h1>
+        <button type="button" className="popup-close" onClick={() => window.close()} aria-label="Close popup">
+          <X size={19} aria-hidden="true" />
         </button>
+      </header>
+
+      <div className="popup-mascot">
+        <JotMascot mood={mood} />
       </div>
-    </div>
+
+      {showingOnboarding ? (
+        <section className="popup-onboarding" aria-labelledby="onboarding-title">
+          <div className="popup-intro">
+            <h2 id="onboarding-title">Your lecture, on your device.</h2>
+            <p>Automatic captions and smarter lecture notes.</p>
+          </div>
+          <div className="privacy-cards">
+            <section>
+              <span className="privacy-icon"><MessageSquareText size={24} aria-hidden="true" /></span>
+              <div>
+                <h3>Captured</h3>
+                <p>Live captions and shared slides from the meeting.</p>
+              </div>
+            </section>
+            <section>
+              <span className="privacy-icon"><VideoOff size={24} aria-hidden="true" /></span>
+              <div>
+                <h3>Not captured</h3>
+                <p>No microphone or camera recordings.</p>
+              </div>
+            </section>
+            <section>
+              <span className="privacy-icon"><Database size={24} aria-hidden="true" /></span>
+              <div>
+                <h3>Stored locally</h3>
+                <p>Captures and notes are processed on this device.</p>
+              </div>
+            </section>
+          </div>
+          <p className="onboarding-note">Confirm the instructor has allowed capture for personal study.</p>
+          {error && <p className="popup-error" role="alert">{error}</p>}
+          <button type="button" className="popup-primary" disabled={!state || busy} onClick={isActive ? returnToMeeting : () => setShowingOnboarding(false)}>
+            Continue <ChevronRight size={20} aria-hidden="true" />
+          </button>
+        </section>
+      ) : showingPermission ? (
+        <section className="popup-permission" aria-labelledby="permission-title">
+          <div className="popup-intro">
+            <h2 id="permission-title">Confirm capture permission</h2>
+            <p>Review this one-session permission for</p>
+            <strong className="subject-pill" title={subject}>{subject}</strong>
+          </div>
+          <label className="permission-confirmation">
+            <input type="checkbox" checked={consentChecked} disabled={busy} onChange={(event) => setConsentChecked(event.target.checked)} />
+            <span>The instructor has allowed capture for personal study.</span>
+          </label>
+          <div className="permission-notice">
+            <strong>Notice to share when required</strong>
+            <p>“{NOTICE}”</p>
+            <button type="button" className="popup-text-button" onClick={copyNotice}>
+              {copied ? <Check size={17} aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}
+              Copy notice
+            </button>
+          </div>
+          {error && <p className="popup-error" role="alert">{error}</p>}
+          <div className="setup-actions permission-actions">
+            <button type="button" className="popup-secondary" disabled={busy} onClick={() => resetPermission(false)}>Back</button>
+            <button type="button" className="popup-primary" disabled={!consentChecked || busy || !isMeet || isActive} onClick={startCapture}>
+              <Play size={16} fill="currentColor" aria-hidden="true" /> Start Capture
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="popup-capture" aria-label="Lecture capture">
+          <div className="capture-banner" data-state={!isMeet && !isActive && !savedLecture ? "waiting" : "ready"} role="status">
+            {!isActive && (isMeet || savedLecture) && (
+              <span className="capture-ready-icon"><Check size={15} aria-hidden="true" /></span>
+            )}
+            <div>
+              <h2>{isActive ? "Capture in progress" : savedLecture ? "Lecture saved" : isMeet ? "Ready to capture" : tab ? "Waiting for Google Meet" : "Checking active tab"}</h2>
+              <p>{isActive
+                ? "Use the capture controls in Google Meet."
+                : savedLecture
+                  ? "Your last capture is ready in the dashboard."
+                  : isMeet
+                    ? "Auto-enabled captions with smart transcription."
+                    : tab ? MEET_REQUIRED : "Looking for an open Google Meet tab."}</p>
+            </div>
+          </div>
+
+          <div className="capture-card">
+            <div className="tab-heading">
+              <span>ACTIVE TAB</span>
+              {isMeet && <span className="meet-badge">MEET DETECTED</span>}
+            </div>
+            <div className="tab-details">
+              {isMeet ? <img src={meetIcon} alt="" width="32" height="26" /> : <Monitor size={23} aria-hidden="true" />}
+              <div>
+                <strong>{isMeet ? "Google Meet" : tab?.title || (tab ? "Active tab" : "Checking tab…")}</strong>
+                {hostname && <p>{hostname}</p>}
+              </div>
+            </div>
+            <div className="capture-subject" onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) commitSubject();
+            }}>
+              <div>
+                <label htmlFor={subjectDraft !== null ? "popup-subject" : undefined}>Subject</label>
+                {subjectDraft === null ? <strong className="capture-subject-name" title={subject}>{subject}</strong> : (
+                  <input
+                    id="popup-subject"
+                    className="capture-subject-name"
+                    autoFocus
+                    value={subjectDraft}
+                    onChange={(event) => setSubjectDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+                      event.preventDefault();
+                      if (event.key === "Enter") commitSubject();
+                      else setSubjectDraft(null);
+                      editSubjectButton.current?.focus();
+                    }}
+                  />
+                )}
+              </div>
+              {!isActive && (
+                <button type="button" ref={editSubjectButton} className="popup-text-button edit-subject" onClick={() => subjectDraft === null ? setSubjectDraft(subject) : commitSubject()} aria-label="Edit subject" aria-pressed={subjectDraft !== null}>
+                  <Pencil size={15} aria-hidden="true" /> Edit
+                </button>
+              )}
+            </div>
+          </div>
+
+          {error && <p className="popup-error" role="alert">{error}</p>}
+
+          <div className="setup-actions">
+            <button type="button" className="popup-secondary" disabled={busy} onClick={backToOnboarding}>Back</button>
+            <button type="button" className="popup-primary" disabled={busy || (!isMeet && !isActive)} onClick={isActive ? returnToMeeting : () => resetPermission(true)}>
+              Continue <ChevronRight size={20} aria-hidden="true" />
+            </button>
+          </div>
+          {dashboardLink}
+        </section>
+      )}
+    </main>
   );
 }
