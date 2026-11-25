@@ -6,17 +6,20 @@
   window.__JOTDOWN_CONTENT_SCRIPT_LOADED__ = true;
 
   // --- Detection & Scraping Constants ---
-  const SAMPLE_INTERVAL_MS = 600;
-  const DIFF_MEAN_THRESHOLD = 0.06; // >6% mean grayscale delta
-  const DIFF_PIXEL_DELTA = 18; // >=18/255 (~7%) per-block luminance shift (ignores video noise)
-  const DIFF_CHANGED_RATIO = 0.16; // >16% of 32x32 blocks changed (ignores cursor/progress bar jitter)
-  const STABLE_MEAN_DELTA = 0.04; // <=4% self-diff for dwell stability
-  const STABLE_CHANGED_RATIO = 0.1; // <=10% changed blocks for dwell stability
-  const DWELL_TIME_MS = 2200; // >=2.2s persistence before committing new slide (prevents countdown timer / transition spam)
+  const SAMPLE_INTERVAL_MS = 700;
+  const DIFF_GRID_W = 64;
+  const DIFF_GRID_H = 36;
+  const DIFF_PIXEL_DELTA = 14; // >=14/255 (~5.5%) local structural luminance shift (mean-normalized)
+  const DIFF_MEAN_THRESHOLD = 0.035; // >3.5% mean structural delta
+  const DIFF_CHANGED_RATIO = 0.045; // >4.5% of 64x36 blocks changed (catches same-template text slides, ignores tiny pointer/underline)
+  const STABLE_MEAN_DELTA = 0.025; // <=2.5% self-diff for dwell stability
+  const STABLE_CHANGED_RATIO = 0.02; // <=2% changed blocks for dwell stability
+  const DWELL_TIME_MS = 2200; // >=2.2s persistence before committing new slide (prevents transition/shimmer spam)
   const MIN_SLIDE_INTERVAL_MS = 6000; // >=6s cooldown between automatic slides (prevents rapid micro-slides)
   const MAX_SNAPSHOT_WIDTH = 1280;
   const CAPTION_DEBOUNCE_MS = 650;
   const CAPTION_MISSING_HINT_MS = 10000;
+  const CAPTION_MUTATION_THROTTLE_MS = 200;
 
   const IGNORED_CAPTION_STRINGS = new Set([
     "jump to bottom",
@@ -35,6 +38,12 @@
     "format_size",
     "arrow_downward",
     "closed_caption",
+    "closed_caption_off",
+    "closed_caption_disabled",
+    "subtitles",
+    "language",
+    "text_fields",
+    "tune",
     "circle",
     "more_vert",
   ]);
@@ -48,6 +57,7 @@
   let isPaused = false;
   let seconds = 0;
   let slideCount = 0;
+  let slideWordCount = 0;
   let activeLectureId = null;
   let activeSlideId = null;
   let pendingSubject = "Computer science";
@@ -61,15 +71,17 @@
   let committedLuma = null;
   let candidateLuma = null;
   let candidateSince = 0;
-  let candidateDataUrl = null;
   let lastSlideCommitTime = 0;
+  let lastPresentationVideo = null;
 
   // Caption scraper state
   let captionObserver = null;
   let pipCaptionObserver = null;
   let pipEnterHandler = null;
   let captionScanInterval = null;
+  let captionScanThrottleTimer = null;
   let captionHintTimeout = null;
+  let captionRetryTimers = [];
   let hasDetectedCaptions = false;
   let showCaptionsHint = false;
   let audioFallbackActive = false;
@@ -93,8 +105,8 @@
 
   // Offscreen canvases reused across samples to minimize GC overhead
   const diffCanvas = document.createElement("canvas");
-  diffCanvas.width = 32;
-  diffCanvas.height = 32;
+  diffCanvas.width = DIFF_GRID_W;
+  diffCanvas.height = DIFF_GRID_H;
   const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
 
   const snapCanvas = document.createElement("canvas");
@@ -180,10 +192,11 @@
   function computeGrayscaleLuma(source, sw, sh) {
     if (!diffCtx || !sw || !sh) return null;
     try {
-      diffCtx.drawImage(source, 0, 0, sw, sh, 0, 0, 32, 32);
-      const pixels = diffCtx.getImageData(0, 0, 32, 32).data;
-      const luma = new Uint8Array(1024);
-      for (let i = 0, p = 0; i < 1024; i++, p += 4) {
+      diffCtx.drawImage(source, 0, 0, sw, sh, 0, 0, DIFF_GRID_W, DIFF_GRID_H);
+      const pixels = diffCtx.getImageData(0, 0, DIFF_GRID_W, DIFF_GRID_H).data;
+      const count = DIFF_GRID_W * DIFF_GRID_H;
+      const luma = new Uint8Array(count);
+      for (let i = 0, p = 0; i < count; i++, p += 4) {
         // Rec. 601 perceptual luminance
         luma[i] = Math.round(0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2]);
       }
@@ -197,10 +210,18 @@
     if (!a || !b || a.length !== b.length) {
       return { meanDelta: 1, changedRatio: 1 };
     }
+    // Subtract global brightness/exposure shift so WebRTC adaptive bitrate or color shifts
+    // never trigger false-positive duplicate slides, while text/layout swaps stand out sharply.
+    let meanDiffSum = 0;
+    for (let i = 0; i < a.length; i++) {
+      meanDiffSum += a[i] - b[i];
+    }
+    const globalShift = meanDiffSum / a.length;
+
     let sum = 0;
     let changed = 0;
     for (let i = 0; i < a.length; i++) {
-      const diff = Math.abs(a[i] - b[i]);
+      const diff = Math.abs(a[i] - b[i] - globalShift);
       sum += diff;
       if (diff >= DIFF_PIXEL_DELTA) changed++;
     }
@@ -221,6 +242,26 @@
   }
 
   function findPresentationVideo() {
+    // 0. Sticky lock: if we already locked onto an active presentation <video> and it is still live,
+    // keep tracking it even when the Meet tab is in the background or resized (e.g. DevTools / large grid).
+    if (
+      lastPresentationVideo &&
+      lastPresentationVideo.isConnected &&
+      !lastPresentationVideo.ended &&
+      lastPresentationVideo.readyState >= 2 &&
+      lastPresentationVideo.videoWidth >= 320 &&
+      lastPresentationVideo.videoHeight >= 180
+    ) {
+      const ownerDoc = lastPresentationVideo.ownerDocument || document;
+      if (ownerDoc.hidden) {
+        return lastPresentationVideo;
+      }
+      const r = lastPresentationVideo.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 120) {
+        return lastPresentationVideo;
+      }
+    }
+
     const docs = getActiveDocuments();
     let best = null;
     let bestScore = 0;
@@ -237,6 +278,7 @@
         if (presContainer) {
           const v = presContainer.querySelector("video");
           if (v && v.readyState >= 2 && !v.ended && v.videoWidth >= 320 && v.videoHeight >= 180) {
+            lastPresentationVideo = v;
             return v;
           }
         }
@@ -245,17 +287,17 @@
       const candidates = [];
       const videos = Array.from(doc.querySelectorAll("video"));
       for (const v of videos) {
-        if (v.readyState < 2 || v.ended || v.videoWidth < 400 || v.videoHeight < 225) continue;
+        if (v.readyState < 2 || v.ended || v.videoWidth < 320 || v.videoHeight < 180) continue;
 
         const rect = v.getBoundingClientRect();
         const streamArea = v.videoWidth * v.videoHeight;
 
         if (!isPip && !doc.hidden) {
           if (isMeetPage()) {
-            // In Google Meet main view, a presentation video occupies the primary stage (>=34% width, >=28% height).
-            // This strictly rejects small participant webcam tiles in gallery grids (e.g. 5x5 or 4x4 grids).
-            const minW = Math.max(320, win.innerWidth * 0.34);
-            const minH = Math.max(180, win.innerHeight * 0.28);
+            // In Google Meet main view, a presentation video occupies the primary stage (>=26% width, >=22% height).
+            // Accepts split layouts (39-person grid + DevTools) while rejecting small participant webcam tiles.
+            const minW = Math.max(260, win.innerWidth * 0.26);
+            const minH = Math.max(150, win.innerHeight * 0.22);
             if (rect.width < minW || rect.height < minH) continue;
           } else {
             if (rect.width < 160 || rect.height < 90) continue;
@@ -264,9 +306,8 @@
         } else if (isPip) {
           if (rect.width < 80 || rect.height < 45) continue;
         } else if (doc.hidden && isMeetPage()) {
-          // When Google Meet tab is hidden in background, presentation streams maintain higher resolution (>=720px width)
-          // whereas unpinned gallery webcams drop to 180p/360p.
-          if (v.videoWidth < 640) continue;
+          // When Google Meet tab is hidden in background, presentation streams drop as low as 480x270
+          if (v.videoWidth < 480) continue;
         }
 
         const displayArea = Math.max(1, rect.width * rect.height);
@@ -294,6 +335,7 @@
         best = candidates[0].v;
       }
     }
+    lastPresentationVideo = best;
     return best;
   }
 
@@ -324,10 +366,10 @@
   }
 
   async function sampleCurrentFrame(options = {}) {
-    const { allowFallback = false } = options;
+    const { allowFallback = false, video: providedVideo } = options;
 
     // Primary: direct presentation <video> frame capture
-    const video = findPresentationVideo();
+    const video = providedVideo !== undefined ? providedVideo : findPresentationVideo();
     if (video) {
       const luma = computeGrayscaleLuma(video, video.videoWidth, video.videoHeight);
       if (luma) {
@@ -340,8 +382,8 @@
     }
 
     // In Google Meet, if no screen share or presentation is actively running,
-    // do NOT fall back to screenshotting on every 2.5s sample tick (prevents webcam flicker spam).
-    // Only capture tab screenshot if allowFallback is true (e.g. initial Slide 1, or discussion chapter interval)
+    // do NOT fall back to screenshotting on every sample tick (prevents webcam flicker spam).
+    // Only capture tab screenshot if allowFallback is true (initial Slide 1, or 5-min discussion chapter)
     if (isMeetPage() && !allowFallback) {
       return null;
     }
@@ -380,7 +422,7 @@
     committedLuma = luma;
     candidateLuma = null;
     candidateSince = 0;
-    candidateDataUrl = null;
+    slideWordCount = 0;
 
     const res = await sendBgMessage({
       action: "CAPTURE_SLIDE",
@@ -425,7 +467,7 @@
 
       if (video) {
         // PRESENTATION MODE: Screen share / PPT / Google Slides actively running
-        const frame = await sampleCurrentFrame({ allowFallback: false });
+        const frame = await sampleCurrentFrame({ video, allowFallback: false });
         if (!frame) return;
 
         if (!committedLuma) {
@@ -437,42 +479,40 @@
           // Visually back to current slide -> discard transient candidate
           candidateLuma = null;
           candidateSince = 0;
-          candidateDataUrl = null;
           return;
         }
 
         if (!candidateLuma || !isCandidateStable(frame.luma, candidateLuma)) {
-          // New transition or still animating -> start dwell timer
+          // New transition or still animating/annotating -> reset dwell timer to latest frame
           candidateLuma = frame.luma;
           candidateSince = now;
-          candidateDataUrl = frame.getDataUrl();
           return;
         }
 
-        // Candidate remained stable -> check dwell time threshold and cooldown
+        // Candidate remained stable for >= DWELL_TIME_MS -> commit the SETTLED current frame
+        // (never a stale mid-transition frame) so subsequent ticks match committedLuma cleanly.
         if (now - candidateSince >= DWELL_TIME_MS) {
           if (now - lastSlideCommitTime < MIN_SLIDE_INTERVAL_MS && committedLuma) {
             return;
           }
-          const snapshot = candidateDataUrl || frame.getDataUrl();
-          await commitSlide(snapshot, candidateLuma);
+          await commitSlide(frame.getDataUrl(), frame.luma);
         }
       } else {
         // DISCUSSION / MEETING MODE: No presentation video shared (camera grid / verbal lecture)
         // 1. Ensure Slide 1 gets an initial snapshot if not yet committed
         if (!committedLuma) {
-          const frame = await sampleCurrentFrame({ allowFallback: true });
+          const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
           if (frame && frame.luma) {
             await commitSlide(frame.getDataUrl(), frame.luma);
           }
           return;
         }
 
-        // 2. Adaptive Chapter Segmentation: Every 5-6 mins of continuous discussion with spoken content,
-        // create a fresh segment milestone with an updated call snapshot so notes aren't an unreadable monolithic block
+        // 2. Adaptive Chapter Segmentation: Every 5 mins of continuous discussion with spoken content,
+        // create a fresh segment milestone with an updated call snapshot
         const DISCUSSION_CHAPTER_INTERVAL_MS = 5 * 60 * 1000;
-        if (now - lastSlideCommitTime >= DISCUSSION_CHAPTER_INTERVAL_MS && wordCount >= 180) {
-          const frame = await sampleCurrentFrame({ allowFallback: true });
+        if (now - lastSlideCommitTime >= DISCUSSION_CHAPTER_INTERVAL_MS && slideWordCount >= 180) {
+          const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
           if (frame && frame.luma) {
             await commitSlide(frame.getDataUrl(), frame.luma);
           }
@@ -496,7 +536,8 @@
     committedLuma = null;
     candidateLuma = null;
     candidateSince = 0;
-    candidateDataUrl = null;
+    lastPresentationVideo = null;
+    slideWordCount = 0;
   }
 
   // =========================================================================
@@ -565,22 +606,28 @@
   }
 
   const speakerAvatarCache = new Map();
+  const AVATAR_MISS_TTL_MS = 30000;
+
+  function cacheSpeakerAvatar(speaker, url) {
+    if (!speaker || speaker === "Speaker") return;
+    speakerAvatarCache.set(speaker.toLowerCase().trim(), { url, ts: Date.now() });
+  }
 
   function resolveSpeakerAvatar(speaker, wrapper) {
     if (wrapper) {
       const img = wrapper.querySelector("img");
       if (img && img.src && !img.src.startsWith("data:")) {
-        if (speaker && speaker !== "Speaker") {
-          speakerAvatarCache.set(speaker.toLowerCase().trim(), img.src);
-        }
+        cacheSpeakerAvatar(speaker, img.src);
         return img.src;
       }
     }
 
     if (!speaker || speaker === "Speaker") return null;
     const key = speaker.toLowerCase().trim();
-    if (speakerAvatarCache.has(key)) {
-      return speakerAvatarCache.get(key);
+    const cached = speakerAvatarCache.get(key);
+    if (cached) {
+      if (cached.url) return cached.url;
+      if (Date.now() - cached.ts < AVATAR_MISS_TTL_MS) return null;
     }
 
     try {
@@ -592,7 +639,7 @@
           `img[alt*="${safe}" i], [aria-label*="${safe}" i] img, [data-self-name*="${safe}" i] img`
         );
         if (match && match.src && !match.src.startsWith("data:")) {
-          speakerAvatarCache.set(key, match.src);
+          cacheSpeakerAvatar(speaker, match.src);
           return match.src;
         }
 
@@ -601,7 +648,7 @@
             '[data-self-name] img, [aria-label*="(You)" i] img, button[aria-label*="Google Account" i] img, img[alt*="Google Account" i]'
           );
           if (selfImg && selfImg.src && !selfImg.src.startsWith("data:")) {
-            speakerAvatarCache.set(key, selfImg.src);
+            cacheSpeakerAvatar(speaker, selfImg.src);
             return selfImg.src;
           }
         }
@@ -609,34 +656,77 @@
     } catch {
       // Ignore
     }
+    // Cache negative lookup for 30s so letter-avatar speakers don't trigger repeated full-DOM scans
+    cacheSpeakerAvatar(speaker, null);
     return null;
   }
 
   let lastCaptionToggleAt = 0;
 
+  function clearCaptionRetryTimers() {
+    for (const id of captionRetryTimers) {
+      window.clearTimeout(id);
+    }
+    captionRetryTimers = [];
+  }
+
   function ensureMeetCaptionsEnabled() {
     if (!isMeetPage()) return;
+    clearCaptionRetryTimers();
 
     function tryClickCaptionButton() {
+      if (!isCapturing || hasDetectedCaptions) return true;
       // Never click twice within 4s (Meet may not have updated aria state yet -> would toggle captions back off)
       if (Date.now() - lastCaptionToggleAt < 4000) return true;
+
       try {
         const docs = getActiveDocuments();
         for (const doc of docs) {
+          // Only match real clickable buttons — never generic [data-tooltip] wrappers or caption settings buttons
           const buttons = Array.from(
             doc.querySelectorAll(
-              'button[aria-label*="caption" i], button[aria-label*="subtitle" i], button[jsname="r8qRAd"], [data-tooltip*="caption" i]'
+              'button[jsname="r8qRAd"], button[aria-label*="caption" i], button[aria-label*="subtitle" i], [role="button"][aria-label*="caption" i]'
             )
           );
           for (const btn of buttons) {
+            if (btn.closest("#jotdown-overlay-root")) continue;
+            const label = (
+              btn.getAttribute("aria-label") ||
+              btn.getAttribute("data-tooltip") ||
+              ""
+            ).toLowerCase();
+            // Skip caption settings / language / formatting buttons
+            if (
+              label.includes("setting") ||
+              label.includes("language") ||
+              label.includes("font") ||
+              label.includes("size") ||
+              label.includes("color") ||
+              label.includes("translat") ||
+              label.includes("option") ||
+              label.includes("menu")
+            ) {
+              continue;
+            }
+
             const pressed = btn.getAttribute("aria-pressed");
-            const label = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || "").toLowerCase();
-            // If captions are already turned on, nothing to do
-            if (pressed === "true" || label.includes("turn off")) {
+            // Already enabled -> done
+            if (
+              pressed === "true" ||
+              label.includes("turn off") ||
+              label.includes("i-off") ||
+              label.includes("disable")
+            ) {
               return true;
             }
-            // If captions are off, click to turn them on
-            if (pressed === "false" || label.includes("turn on")) {
+            // Currently off -> click to enable
+            if (
+              pressed === "false" ||
+              label.includes("turn on") ||
+              label.includes("i-on") ||
+              label.includes("enable") ||
+              btn.getAttribute("jsname") === "r8qRAd"
+            ) {
               lastCaptionToggleAt = Date.now();
               btn.click();
               return true;
@@ -650,8 +740,14 @@
     }
 
     if (!tryClickCaptionButton()) {
-      window.setTimeout(tryClickCaptionButton, 800);
-      window.setTimeout(tryClickCaptionButton, 2000);
+      for (const delay of [500, 1500, 3000, 5500, 8500]) {
+        const tid = window.setTimeout(() => {
+          if (tryClickCaptionButton()) {
+            clearCaptionRetryTimers();
+          }
+        }, delay);
+        captionRetryTimers.push(tid);
+      }
     }
   }
 
@@ -698,8 +794,8 @@
 
         if (!avatarUrl) {
           avatarUrl = resolveSpeakerAvatar(speaker, wrapper);
-        } else if (speaker && speaker !== "Speaker") {
-          speakerAvatarCache.set(speaker.toLowerCase().trim(), avatarUrl);
+        } else {
+          cacheSpeakerAvatar(speaker, avatarUrl);
         }
 
         const textEl =
@@ -753,8 +849,8 @@
 
       if (!avatarUrl) {
         avatarUrl = resolveSpeakerAvatar(speaker, child);
-      } else if (speaker && speaker !== "Speaker") {
-        speakerAvatarCache.set(speaker.toLowerCase().trim(), avatarUrl);
+      } else {
+        cacheSpeakerAvatar(speaker, avatarUrl);
       }
 
       if (!isIgnoredUiText(text)) {
@@ -926,6 +1022,7 @@
           record.segmentId = null;
           record.text = "";
           record.lastSentText = "";
+          record.time = formatTime(seconds);
         }
       }
     }
@@ -935,6 +1032,14 @@
     if (!record || !activeLectureId || !record.segmentId || !record.text) return;
     const cleanedText = collapseStutterLoops(record.text);
     if (!cleanedText || cleanedText === record.lastSentText) return;
+
+    const prevWordsCount = record.lastSentText
+      ? record.lastSentText.trim().split(/\s+/).filter(Boolean).length
+      : 0;
+    const nextWordsCount = cleanedText.trim().split(/\s+/).filter(Boolean).length;
+    if (nextWordsCount > prevWordsCount) {
+      slideWordCount += nextWordsCount - prevWordsCount;
+    }
 
     record.lastSentText = cleanedText;
     const dedupKey = `${record.slideId || activeSlideId}:${record.speaker}:${cleanedText}`;
@@ -974,6 +1079,7 @@
 
       if (!hasDetectedCaptions) {
         hasDetectedCaptions = true;
+        clearCaptionRetryTimers();
         if (showCaptionsHint) {
           showCaptionsHint = false;
           renderPill();
@@ -1154,7 +1260,7 @@
       if (!pipDoc || !pipDoc.body) return;
       pipCaptionObserver = new MutationObserver(() => {
         if (isCapturing && !isPaused) {
-          scanMeetCaptions();
+          scheduleCaptionScan();
         }
       });
       pipCaptionObserver.observe(pipDoc.body, {
@@ -1178,6 +1284,16 @@
     }
   }
 
+  function scheduleCaptionScan() {
+    if (captionScanThrottleTimer !== null) return;
+    captionScanThrottleTimer = window.setTimeout(() => {
+      captionScanThrottleTimer = null;
+      if (isCapturing && !isPaused) {
+        scanMeetCaptions();
+      }
+    }, CAPTION_MUTATION_THROTTLE_MS);
+  }
+
   function startCaptionScraper() {
     stopCaptionScraper();
     hasDetectedCaptions = false;
@@ -1188,7 +1304,7 @@
 
     captionObserver = new MutationObserver(() => {
       if (isCapturing && !isPaused) {
-        scanMeetCaptions();
+        scheduleCaptionScan();
       }
     });
 
@@ -1234,6 +1350,11 @@
 
   function stopCaptionScraper() {
     flushAllPendingCaptions();
+    clearCaptionRetryTimers();
+    if (captionScanThrottleTimer !== null) {
+      window.clearTimeout(captionScanThrottleTimer);
+      captionScanThrottleTimer = null;
+    }
     if (captionObserver) {
       captionObserver.disconnect();
       captionObserver = null;
@@ -2128,8 +2249,11 @@
           const finalDuration = formatTime(seconds);
 
           // Flush a recently stabilized final slide (e.g. last slide before clicking Stop)
-          if (candidateDataUrl && candidateLuma && Date.now() - candidateSince >= 1000) {
-            await commitSlide(candidateDataUrl, candidateLuma);
+          if (candidateLuma && Date.now() - candidateSince >= 1000) {
+            const finalFrame = await sampleCurrentFrame({ allowFallback: false });
+            if (finalFrame && finalFrame.luma) {
+              await commitSlide(finalFrame.getDataUrl(), finalFrame.luma);
+            }
           }
           scanMeetCaptions();
 

@@ -82,14 +82,17 @@ const JotDownDB = (() => {
     await txDone(tx);
   }
 
+  let syncChannel = null;
+
   function broadcastSync(reason = "background-update") {
     if (typeof BroadcastChannel === "undefined") return;
     try {
-      const channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
-      channel.postMessage({ type: "DB_UPDATED", reason, ts: Date.now() });
-      channel.close();
+      if (!syncChannel) {
+        syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      }
+      syncChannel.postMessage({ type: "DB_UPDATED", reason, ts: Date.now() });
     } catch {
-      // ignore
+      syncChannel = null;
     }
   }
 

@@ -273,13 +273,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture) return { status: "not-found" };
 
-      // If an early caption created a placeholder Slide 1 without an image, attach snapshot directly
-      if (lecture.slides.length === 1 && !lecture.slides[0].imageDataUrl && imageDataUrl) {
-        lecture.slides[0].imageDataUrl = imageDataUrl;
-        if (time) lecture.slides[0].time = time;
-        if (title) lecture.slides[0].title = title;
+      // If an early caption created a placeholder Slide 1 without an image, OR if a second 00:00 snapshot
+      // races right after initial Slide 1 (before any captions arrived), update Slide 1 in place.
+      const firstSlide = lecture.slides[0];
+      const isInitialDuplicateRace =
+        lecture.slides.length === 1 &&
+        firstSlide &&
+        imageDataUrl &&
+        (!firstSlide.imageDataUrl ||
+          (parseTimeToSec(firstSlide.time) <= 2 &&
+            parseTimeToSec(time) <= 2 &&
+            (!firstSlide.transcript || firstSlide.transcript.length === 0)));
+
+      if (isInitialDuplicateRace) {
+        firstSlide.imageDataUrl = imageDataUrl;
+        if (time) firstSlide.time = time;
+        if (title) firstSlide.title = title;
         await JotDownDB.putLecture(lecture);
-        return { status: "saved", slideId: lecture.slides[0].id, slideNumber: 1 };
+        await chrome.storage.local.set({
+          slideCount: lecture.slides.length,
+          activeSlideId: firstSlide.id,
+          lastSyncAt: Date.now(),
+        });
+        JotDownDB.broadcastSync("slide-captured");
+        return { status: "saved", slideId: firstSlide.id, slideNumber: 1 };
       }
 
       const slideNumber = lecture.slides.length + 1;
@@ -309,6 +326,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       await chrome.storage.local.set({
         slideCount: lecture.slideCount,
         activeSlideId: slideId,
+        lastSyncAt: Date.now(),
       });
       JotDownDB.broadcastSync("slide-captured");
       chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId }).catch(() => {});
@@ -466,9 +484,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               lastSeg.avatarUrl = segment.avatarUrl;
             }
           } else {
+            const segTime =
+              parseTimeToSec(segment.time) >= parseTimeToSec(targetSlide.time)
+                ? segment.time || targetSlide.time || "00:00"
+                : targetSlide.time || segment.time || "00:00";
             targetSlide.transcript.push({
               id: segment.id,
-              time: segment.time || "00:00",
+              time: segTime,
               speaker: segment.speaker || "Speaker",
               avatarUrl: segment.avatarUrl || null,
               text: segment.text,
@@ -486,16 +508,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         lecture.instructor = segment.speaker;
       }
 
-      if (segment.time) lecture.duration = segment.time;
+      if (segment.time && parseTimeToSec(segment.time) >= parseTimeToSec(lecture.duration)) {
+        lecture.duration = segment.time;
+      }
       const wordCount = countLectureWords(lecture);
 
       await JotDownDB.putLecture(lecture);
       await chrome.storage.local.set({
         wordCount,
         slideCount: lecture.slideCount,
+        lastSyncAt: Date.now(),
       });
       JotDownDB.broadcastSync("caption-captured");
       return { status: "saved", wordCount };
+    })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ status: "error", error: String(err) }));
+    return true;
+  }
+
+  if (message.action === "UPDATE_SLIDE_FIELDS") {
+    const { lectureId, slideId, fields } = message;
+    if (!lectureId || !slideId || !fields) {
+      sendResponse({ status: "ignored" });
+      return false;
+    }
+
+    enqueueDbWrite(async () => {
+      const lecture = await JotDownDB.getLecture(lectureId);
+      if (!lecture) return { status: "not-found" };
+      const target = lecture.slides.find((s) => s.id === slideId);
+      if (!target) return { status: "slide-not-found" };
+
+      if (typeof fields.polished === "string") target.polished = fields.polished;
+      if (typeof fields.personal === "string") target.personal = fields.personal;
+      if (typeof fields.title === "string") target.title = fields.title;
+
+      await JotDownDB.putLecture(lecture);
+      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      JotDownDB.broadcastSync("slide-fields-updated");
+      return { status: "saved" };
     })
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ status: "error", error: String(err) }));

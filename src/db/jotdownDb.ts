@@ -177,14 +177,17 @@ export async function setMeta<T>(key: string, value: T): Promise<void> {
 }
 
 // --- Cross-context sync ---
+let sharedBroadcastChannel: BroadcastChannel | null = null;
+
 export function broadcastSync(reason = "db-updated"): void {
   if (typeof BroadcastChannel === "undefined") return;
   try {
-    const channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
-    channel.postMessage({ type: "DB_UPDATED", reason, ts: Date.now() });
-    channel.close();
+    if (!sharedBroadcastChannel) {
+      sharedBroadcastChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    }
+    sharedBroadcastChannel.postMessage({ type: "DB_UPDATED", reason, ts: Date.now() });
   } catch {
-    // ignore if unavailable
+    sharedBroadcastChannel = null;
   }
 }
 
@@ -411,7 +414,7 @@ export function sanitizeLectureTranscripts(lecture: Lecture): {
     }
 
     let slideChanged = false;
-    const nextTranscript = [];
+    const nextTranscript: typeof slide.transcript = [];
     for (const seg of slide.transcript) {
       const collapsed = collapseTranscriptStutterLoops(seg.text || "");
       const rawWords = collapsed.split(/\s+/).filter(Boolean);
@@ -468,7 +471,10 @@ export function sanitizeLectureTranscripts(lecture: Lecture): {
 }
 
 // --- Snapshot Read & Atomic Seed / Migration ---
-export async function readFullSnapshot(): Promise<JotDownSnapshot> {
+export async function readFullSnapshot(options?: {
+  skipWriteBackLectureId?: string | null;
+}): Promise<JotDownSnapshot> {
+  const skipId = options?.skipWriteBackLectureId || null;
   const [rawLectures, bookmarks, folders, rawAppearance, rawAiModel] = await Promise.all([
     getAllLectures(),
     getAllBookmarks(),
@@ -479,7 +485,9 @@ export async function readFullSnapshot(): Promise<JotDownSnapshot> {
 
   const lectures = rawLectures.map((item) => {
     const { lecture: cleaned, changed } = sanitizeLectureTranscripts(item);
-    if (changed) {
+    // Never write back the active live-capturing lecture from the Dashboard:
+    // background.js owns all writes to it via enqueueDbWrite (prevents overwriting incoming captions/slides).
+    if (changed && item.id !== skipId) {
       putLecture(cleaned).catch(() => {});
     }
     return cleaned;

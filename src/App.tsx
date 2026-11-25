@@ -920,15 +920,28 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const hydratedRef = useRef(false);
+  const liveLectureIdRef = useRef<string | null>(null);
+  const isLiveCapturingRef = useRef(false);
   const lastSyncedLectures = useRef<Lecture[]>(seedLectures);
   const lastSyncedBookmarks = useRef<BookmarkType[]>(seedBookmarks);
   const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
+  const refreshTriggerRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    liveLectureIdRef.current = liveLectureId;
+  }, [liveLectureId]);
+
+  useEffect(() => {
+    isLiveCapturingRef.current = isLiveCapturing;
+  }, [isLiveCapturing]);
 
   // Hydrate from IndexedDB (migrating legacy localStorage once if present) + subscribe to live DB updates
   useEffect(() => {
     let cancelled = false;
+    let refreshSeq = 0;
+    let refreshTimer: number | null = null;
 
     const applySnapshot = (snapshot: {
       lectures: Lecture[];
@@ -950,6 +963,28 @@ function App() {
       setAiModel(snapshot.aiModel);
     };
 
+    const runSnapshotRefresh = () => {
+      const seq = ++refreshSeq;
+      readFullSnapshot({
+        skipWriteBackLectureId: isLiveCapturingRef.current ? liveLectureIdRef.current : null,
+      })
+        .then((snapshot) => {
+          // Drop stale out-of-order reads so an older read can never overwrite a newer one
+          if (cancelled || seq !== refreshSeq) return;
+          applySnapshot(snapshot);
+        })
+        .catch(() => {});
+    };
+
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        runSnapshotRefresh();
+      }, 100);
+    };
+    refreshTriggerRef.current = scheduleRefresh;
+
     loadOrSeedDatabase(LEGACY_STORAGE_KEY)
       .then((snapshot) => {
         if (cancelled) return;
@@ -962,13 +997,19 @@ function App() {
       });
 
     const unsubscribe = subscribeSync(() => {
-      readFullSnapshot()
-        .then((snapshot) => applySnapshot(snapshot))
-        .catch(() => {});
+      scheduleRefresh();
     });
+
+    const onVisibility = () => {
+      if (!document.hidden) scheduleRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       cancelled = true;
+      refreshTriggerRef.current = null;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
       unsubscribe();
     };
   }, []);
@@ -1045,11 +1086,24 @@ function App() {
             setIsLivePaused(false);
             setLiveLectureId(null);
           }
+          refreshTriggerRef.current?.();
         } else if (changes.activeLectureId?.newValue) {
           setLiveLectureId(changes.activeLectureId.newValue);
           setLectureId(changes.activeLectureId.newValue);
+          refreshTriggerRef.current?.();
         } else if (changes.isPaused) {
           setIsLivePaused(Boolean(changes.isPaused.newValue));
+        }
+
+        // Reliable MV3 real-time sync channel: whenever background.js writes a slide or caption,
+        // chrome.storage.onChanged fires immediately even if BroadcastChannel was dropped.
+        if (
+          changes.lastSyncAt ||
+          changes.slideCount ||
+          changes.wordCount ||
+          changes.activeSlideId
+        ) {
+          refreshTriggerRef.current?.();
         }
       };
 
@@ -1074,7 +1128,13 @@ function App() {
   useEffect(() => {
     if (!hydratedRef.current || lectures === lastSyncedLectures.current) return;
     lastSyncedLectures.current = lectures;
-    syncLectures(lectures)
+    // Never overwrite the active live-capturing lecture from the Dashboard (background.js owns its writes)
+    const toPersist =
+      isLiveCapturingRef.current && liveLectureIdRef.current
+        ? lectures.filter((l) => l.id !== liveLectureIdRef.current)
+        : lectures;
+    if (toPersist.length === 0) return;
+    syncLectures(toPersist)
       .then(() => broadcastSync("lectures"))
       .catch(() => {});
   }, [lectures]);
@@ -1145,6 +1205,31 @@ function App() {
           : item,
       ),
     );
+    // If editing the active live lecture, route user field edits through background.js's atomic write queue
+    // so live transcript/slide writes are never clobbered.
+    if (
+      isLiveCapturing &&
+      liveLectureId &&
+      lecture.id === liveLectureId &&
+      typeof chrome !== "undefined" &&
+      chrome.runtime?.sendMessage
+    ) {
+      chrome.runtime.sendMessage(
+        {
+          action: "UPDATE_SLIDE_FIELDS",
+          lectureId: lecture.id,
+          slideId: nextSlide.id,
+          fields: {
+            polished: nextSlide.polished,
+            personal: nextSlide.personal,
+            title: nextSlide.title,
+          },
+        },
+        () => {
+          void chrome.runtime.lastError;
+        },
+      );
+    }
   };
 
   const addBookmark = (
@@ -1436,10 +1521,40 @@ function ReviewPage({
   const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
   const slide = lecture.slides[index] || lecture.slides[0];
 
+  const prevSlideCountRef = useRef(lecture.slides.length);
+  const prevLectureIdRef = useRef(lecture.id);
+
   useEffect(() => {
+    if (prevLectureIdRef.current !== lecture.id) {
+      prevLectureIdRef.current = lecture.id;
+      prevSlideCountRef.current = lecture.slides.length;
+      const nextIndex = lecture.slides.findIndex((item) => item.id === initialSlideId);
+      setIndex(nextIndex >= 0 ? nextIndex : Math.max(0, lecture.slides.length - 1));
+      return;
+    }
+
+    const prevCount = prevSlideCountRef.current;
+    const nextCount = lecture.slides.length;
+    prevSlideCountRef.current = nextCount;
+
+    // Smart auto-follow during live capture: if user was viewing the latest slide when a new slide arrived,
+    // follow along automatically. If user scrolled back to an earlier slide, preserve their reading position.
+    if (liveStatus === "active" && nextCount > prevCount) {
+      if (index >= prevCount - 1) {
+        const latestIdx = nextCount - 1;
+        setIndex(latestIdx);
+        onSlideChange(lecture.slides[latestIdx].id);
+        return;
+      }
+    }
+
     const nextIndex = lecture.slides.findIndex((item) => item.id === initialSlideId);
-    if (nextIndex >= 0) setIndex(nextIndex);
-  }, [initialSlideId, lecture.id, lecture.slides]);
+    if (nextIndex >= 0 && nextIndex !== index) {
+      setIndex(nextIndex);
+    } else if (index >= nextCount && nextCount > 0) {
+      setIndex(nextCount - 1);
+    }
+  }, [initialSlideId, lecture.id, lecture.slides, liveStatus]);
 
   useEffect(() => {
     const activeThumb = thumbStripRef.current?.querySelector(".slide-thumb-active");
