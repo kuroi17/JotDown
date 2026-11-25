@@ -115,7 +115,7 @@ JotDown consists of four integrated layers:
 
 ### Prerequisites
 - Node.js (version 20 or higher recommended)
-- npm or pnpm
+- npm
 - Google Chrome (or any Chromium-based browser)
 
 ### Setup Instructions
