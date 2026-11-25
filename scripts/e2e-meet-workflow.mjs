@@ -18,6 +18,7 @@
 // Uses persistent Chromium profile (.e2e-profile/) so Google sign-in persists across runs.
 
 import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -41,10 +42,33 @@ const YOUTUBE_URL = argValue(
 const LIVE_DURATION_SEC = Math.max(15, Number(argValue("--duration=", "75")) || 75);
 const SUBJECT_LABEL = argValue("--subject=", "Data Analysis");
 
+function ensureDistBuilt() {
+  if (!fs.existsSync(path.join(DIST_DIR, "manifest.json"))) {
+    console.log("[Setup] dist/ not found — running npm run build once...");
+    execSync("npm run build", { cwd: ROOT, stdio: "inherit" });
+  }
+}
+
 function findChromiumExecutable() {
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  const msPlaywright = path.join(localAppData, "ms-playwright");
-  if (fs.existsSync(msPlaywright)) {
+  // 1. Prefer Playwright's exact matched Chromium binary if already installed
+  try {
+    const defaultExe = chromium.executablePath();
+    if (defaultExe && fs.existsSync(defaultExe)) return defaultExe;
+  } catch {
+    // fall through to cached ms-playwright scan
+  }
+
+  // 2. Reuse any cached ms-playwright Chromium across Windows, macOS, and Linux
+  const cacheRoots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "ms-playwright"),
+    path.join(os.homedir(), "AppData", "Local", "ms-playwright"),
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+  ].filter(Boolean);
+
+  for (const msPlaywright of [...new Set(cacheRoots)]) {
+    if (!fs.existsSync(msPlaywright)) continue;
     const dirs = fs
       .readdirSync(msPlaywright)
       .filter((d) => /^chromium-\d+$/.test(d))
@@ -54,6 +78,10 @@ function findChromiumExecutable() {
       const candidates = [
         path.join(msPlaywright, dir, "chrome-win64", "chrome.exe"),
         path.join(msPlaywright, dir, "chrome-win", "chrome.exe"),
+        path.join(msPlaywright, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+        path.join(msPlaywright, dir, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+        path.join(msPlaywright, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(msPlaywright, dir, "chrome-linux64", "chrome"),
         path.join(msPlaywright, dir, "chrome-linux", "chrome"),
       ];
       for (const exe of candidates) {
@@ -62,6 +90,17 @@ function findChromiumExecutable() {
     }
   }
   return undefined;
+}
+
+function ensureChromiumExecutable() {
+  const existing = findChromiumExecutable();
+  if (existing) return existing;
+
+  console.log("[Setup] Playwright Chromium not found — downloading once (~150MB)...");
+  execSync("npx playwright-core install chromium", { cwd: ROOT, stdio: "inherit" });
+  const installed = findChromiumExecutable();
+  assert(installed, "Failed to install Playwright Chromium. Run: npx playwright-core install chromium");
+  return installed;
 }
 
 function buildSimulatedMeetHtml() {
@@ -203,9 +242,9 @@ async function getExtensionId(context) {
 
 async function runSimulatedE2E() {
   console.log("\n=== JotDown Automated E2E Workflow (Simulated Real-Meet Chromium) ===\n");
-  assert(fs.existsSync(path.join(DIST_DIR, "manifest.json")), "dist/ missing — run npm run build first.");
+  ensureDistBuilt();
 
-  const executablePath = findChromiumExecutable();
+  const executablePath = ensureChromiumExecutable();
   const tempProfile = fs.mkdtempSync(path.join(os.tmpdir(), "jotdown-e2e-"));
   const consoleErrors = [];
 
@@ -448,9 +487,9 @@ async function runSimulatedE2E() {
 
 async function runLiveMeetYouTubeWorkflow() {
   console.log("\n=== JotDown Live Workflow (Real Google Meet + Real YouTube Lecture) ===\n");
-  assert(fs.existsSync(path.join(DIST_DIR, "manifest.json")), "dist/ missing — run npm run build first.");
+  ensureDistBuilt();
 
-  const executablePath = findChromiumExecutable();
+  const executablePath = ensureChromiumExecutable();
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
 
   const context = await chromium.launchPersistentContext(PROFILE_DIR, {
