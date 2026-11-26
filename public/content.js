@@ -105,6 +105,7 @@
   let meetPromptReturnFocus = null;
   let disposeMeetPromptMascot = null;
   let meetPromptPollTimer = null;
+  let captionMountObserver = null;
   const MEET_PROMPT_NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
   let lastCaptionHotkeyAt = 0;
 
@@ -682,6 +683,12 @@
       window.clearTimeout(id);
     }
     captionRetryTimers = [];
+    if (captionMountObserver) {
+      try {
+        captionMountObserver.disconnect();
+      } catch {}
+      captionMountObserver = null;
+    }
   }
 
   function isElementVisiblyRendered(el, doc) {
@@ -758,6 +765,7 @@
       /\bclosed_caption_add\b/.test(text) ||
       /\bsubtitles\b/.test(text) ||
       /\bspeech_to_text\b/.test(text) ||
+      /\btranslate_cc\b/.test(text) ||
       /\bg_translate\b/.test(text) ||
       /\btranslate\b/.test(text)
     ) {
@@ -1033,13 +1041,46 @@
     if (!isMeetPage()) return;
     clearCaptionRetryTimers();
 
-    let hotkeyUsed = false;
-    let lastSubBarClickAt = 0;
-    let subBarClickAttempts = 0;
+    function findMeetCaptionsToggle(doc) {
+      const exact = doc.querySelector('button[aria-label="Captions and translation"]');
+      if (exact && !exact.closest("#jotdown-overlay-root") && isElementVisiblyRendered(exact, doc)) {
+        return exact;
+      }
+      const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
+      for (const btn of buttons) {
+        if (btn.closest("#jotdown-overlay-root")) continue;
+        if (!isElementVisiblyRendered(btn, doc)) continue;
+        if (isMeetCaptionToggleButton(btn, doc)) return btn;
+      }
+      return null;
+    }
+
+    function findSubBarTurnOnButton(doc) {
+      const exact =
+        doc.querySelector('.gPfPb button[jsname="RrG0hf"]') ||
+        doc.querySelector('button[jsname="RrG0hf"]') ||
+        doc.querySelector('button[aria-label="Turn on captions"]');
+      if (exact && !exact.closest("#jotdown-overlay-root") && isElementVisiblyRendered(exact, doc)) {
+        const lbl = (exact.getAttribute("aria-label") || "").toLowerCase();
+        if (!lbl.includes("turn off")) return exact;
+      }
+      return findExplicitTurnOnCaptionsControl(doc);
+    }
 
     function isCaptionConfirmedOn(docs) {
-      // CRITICAL: Check explicit "Turn on captions" FIRST — if visible in 2026 Meet's sub-bar, captions are definitely OFF!
       for (const doc of docs) {
+        // Live-verified 2026 Google Meet ON-state signal on the bottom toolbar button
+        const toggle = doc.querySelector('button[aria-label="Captions and translation"]');
+        if (toggle && toggle.getAttribute("aria-pressed") === "true") {
+          return true;
+        }
+        // Live-verified 2026 Google Meet sub-bar button ("Turn off live captions" when ON, "Turn on captions" when OFF)
+        const subBtn = doc.querySelector('button[jsname="RrG0hf"]');
+        if (subBtn && isElementVisiblyRendered(subBtn, doc)) {
+          const lbl = (subBtn.getAttribute("aria-label") || "").toLowerCase();
+          if (lbl.includes("turn off")) return true;
+          if (lbl.includes("turn on")) return false;
+        }
         if (findExplicitTurnOnCaptionsControl(doc)) return false;
       }
       if (isMeetCaptionsRegionVisible(docs)) return true;
@@ -1048,7 +1089,6 @@
         for (const btn of candidates) {
           if (!isElementVisiblyRendered(btn, doc)) continue;
           if (isExplicitTurnOffCaptionsButton(btn, doc)) return true;
-          // Legacy single-step Meet CC button (no submenu): aria-pressed="true" + caption label without aria-haspopup/expanded
           if (
             isMeetCaptionToggleButton(btn, doc) &&
             btn.getAttribute("aria-pressed") === "true" &&
@@ -1062,119 +1102,161 @@
       return false;
     }
 
-    function tryClickCaptionButton() {
-      if (!isCapturing || hasDetectedCaptions) return "confirmed";
-      try {
-        const docs = getActiveDocuments();
-
-        // Priority 1 (2026 Google Meet 2-step sub-bar): find visible "Turn on captions" pill (button, menuitem, or Wiz div)
-        if (Date.now() - lastSubBarClickAt >= 1400) {
-          for (const doc of docs) {
-            const turnOnEl = findExplicitTurnOnCaptionsControl(doc);
-            if (turnOnEl) {
-              lastSubBarClickAt = Date.now();
-              lastCaptionToggleAt = Date.now();
-              subBarClickAttempts++;
-              const mode = subBarClickAttempts === 1 ? "click" : subBarClickAttempts === 2 ? "hit" : "key";
-              dispatchRealButtonClick(turnOnEl, { mode });
-              return "clicked-enable";
-            }
-          }
-        }
-
-        if (isCaptionConfirmedOn(docs)) {
-          return "confirmed";
-        }
-
-        // Priority 2: Click the bottom-bar CC / 文A toggle button (opens the 2026 sub-bar or directly enables legacy CC)
-        if (Date.now() - lastCaptionToggleAt < 3500) return "waiting";
-
-        for (const doc of docs) {
-          const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
-          for (const btn of buttons) {
-            const rect = btn.getBoundingClientRect();
-            if (rect.width === 0 && rect.height === 0) continue;
-            if (!isMeetCaptionToggleButton(btn, doc)) continue;
-            if (isExplicitTurnOffCaptionsButton(btn, doc)) return "confirmed";
-
-            const label = getAccessibleButtonLabel(btn, doc);
-            const iconTok = getCaptionIconToken(btn);
-            const pressed = btn.getAttribute("aria-pressed");
-            const expanded = btn.getAttribute("aria-expanded");
-
-            // If a menu trigger button is already expanded, wait for Priority 1 to click its sub-bar item
-            if (expanded === "true") return "waiting";
-
-            if (
-              pressed === "false" ||
-              label.includes("turn on") ||
-              label.includes("i-on") ||
-              label.includes("enable") ||
-              label.includes("show caption") ||
-              iconTok === "off" ||
-              iconTok === "cc" ||
-              btn.getAttribute("jsname") === "r8qRAd"
-            ) {
-              lastCaptionToggleAt = Date.now();
-              dispatchRealButtonClick(btn);
-              return "clicked-toolbar";
-            }
-          }
-        }
-      } catch {
-        // Ignore
-      }
-      return "not-found";
-    }
-
     function tryHotkeyFallback() {
-      if (!isCapturing || hasDetectedCaptions || hotkeyUsed) return;
-      if (Date.now() - lastCaptionHotkeyAt < 10000) return;
+      if (!isCapturing || hasDetectedCaptions) return false;
+      if (Date.now() - lastCaptionHotkeyAt < 8000) return false;
       const docs = getActiveDocuments();
-      if (isCaptionConfirmedOn(docs)) return;
-      if (isEditableElementFocused()) return;
+      if (isCaptionConfirmedOn(docs)) return true;
+      if (isEditableElementFocused()) return false;
 
-      hotkeyUsed = true;
       lastCaptionHotkeyAt = Date.now();
       try {
-        const init = {
-          key: "c",
-          code: "KeyC",
-          keyCode: 67,
-          which: 67,
-          bubbles: true,
-          cancelable: true,
-        };
+        // Live-verified on 2026 Google Meet: single bubbling keydown 'c' toggles captions with zero UI flash!
         const target = document.body || document.documentElement;
-        target.dispatchEvent(new KeyboardEvent("keydown", init));
-        target.dispatchEvent(new KeyboardEvent("keyup", init));
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "c",
+            code: "KeyC",
+            keyCode: 67,
+            which: 67,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        return true;
       } catch {
-        // Ignore
+        return false;
       }
     }
 
-    const firstResult = tryClickCaptionButton();
-    if (firstResult === "confirmed") return;
+    // Live-verified 2026 Google Meet 2-step UI click flow:
+    // 1. Single native .click() on toggleBtn ("Captions and translation")
+    // 2. Observe .gPfPb (NOT .LuoWzc which Meet replaces!) for lazy-mounted button[jsname="RrG0hf"]
+    // 3. Single native .click() on button[jsname="RrG0hf"] (never followed by synthetic double-click!)
+    // 4. Close floating sub-bar via toggleBtn.click() while keeping captions ON
+    async function runMeetUiClickFlow() {
+      if (!isCapturing || hasDetectedCaptions) return true;
+      const docs = getActiveDocuments();
+      if (isCaptionConfirmedOn(docs)) return true;
 
-    // Fast 350ms follow-up for 2026 Google Meet's 2-step sub-bar ("文A" -> "Turn on captions"),
-    // with keyboard Enter retry on attempt #2 + 'c' hotkey fallback if captions still aren't visible.
-    for (const delay of [350, 950, 2200, 4200, 6800, 9800]) {
-      const tid = window.setTimeout(() => {
-        if (!isCapturing || hasDetectedCaptions) {
-          clearCaptionRetryTimers();
-          return;
+      for (const doc of docs) {
+        // Case A: Sub-bar "Turn on captions" is already visible
+        let turnOnBtn = findSubBarTurnOnButton(doc);
+        const toggleBtn = findMeetCaptionsToggle(doc);
+
+        if (!turnOnBtn && toggleBtn) {
+          if (toggleBtn.getAttribute("aria-pressed") === "true") return true;
+
+          // Legacy single-step Meet CC button (no dialog/sub-bar)
+          const isSubBarTrigger =
+            toggleBtn.getAttribute("aria-haspopup") === "dialog" ||
+            toggleBtn.hasAttribute("aria-expanded") ||
+            (toggleBtn.getAttribute("aria-label") || "").toLowerCase().includes("captions and translation");
+
+          if (toggleBtn.getAttribute("aria-expanded") !== "true") {
+            lastCaptionToggleAt = Date.now();
+            toggleBtn.click();
+          }
+
+          if (!isSubBarTrigger) {
+            return true;
+          }
+
+          // Wait for lazy-mounted button[jsname="RrG0hf"] inside .gPfPb / Call controls (never observe .LuoWzc!)
+          turnOnBtn = await new Promise((resolve) => {
+            const existing = findSubBarTurnOnButton(doc);
+            if (existing) {
+              resolve(existing);
+              return;
+            }
+            const container =
+              doc.querySelector(".gPfPb") ||
+              doc.querySelector('[aria-label="Call controls"]') ||
+              doc.body ||
+              doc.documentElement;
+            if (!container) {
+              resolve(null);
+              return;
+            }
+            if (captionMountObserver) {
+              try {
+                captionMountObserver.disconnect();
+              } catch {}
+            }
+            const obs = new MutationObserver(() => {
+              const found = findSubBarTurnOnButton(doc);
+              if (found) {
+                obs.disconnect();
+                if (captionMountObserver === obs) captionMountObserver = null;
+                resolve(found);
+              }
+            });
+            captionMountObserver = obs;
+            obs.observe(container, { childList: true, subtree: true });
+            const timeoutId = window.setTimeout(() => {
+              obs.disconnect();
+              if (captionMountObserver === obs) captionMountObserver = null;
+              resolve(findSubBarTurnOnButton(doc));
+            }, 1500);
+            captionRetryTimers.push(timeoutId);
+          });
         }
-        const status = tryClickCaptionButton();
-        if (status === "confirmed") {
-          clearCaptionRetryTimers();
-          return;
+
+        if (!isCapturing || hasDetectedCaptions) return true;
+        if (turnOnBtn) {
+          const label = (turnOnBtn.getAttribute("aria-label") || "").toLowerCase();
+          if (!label.includes("turn off")) {
+            lastCaptionToggleAt = Date.now();
+            turnOnBtn.click();
+          }
+
+          // Close the floating sub-bar cleanly after captions activate while keeping captions ON
+          await new Promise((r) => {
+            const tid = window.setTimeout(r, 180);
+            captionRetryTimers.push(tid);
+          });
+          if (
+            isCapturing &&
+            toggleBtn &&
+            toggleBtn.isConnected &&
+            toggleBtn.getAttribute("aria-expanded") === "true" &&
+            isCaptionConfirmedOn(getActiveDocuments())
+          ) {
+            toggleBtn.click();
+          }
+          return true;
         }
-        if (delay >= 4200 && status !== "clicked-enable" && status !== "clicked-toolbar") {
-          tryHotkeyFallback();
-        }
-      }, delay);
-      captionRetryTimers.push(tid);
+      }
+      return false;
     }
+
+    const initialDocs = getActiveDocuments();
+    if (isCaptionConfirmedOn(initialDocs)) return;
+
+    // Layer 1 (t = 0ms): Instant zero-UI-flash 'c' shortcut when not typing in an input
+    const firedShortcut = tryHotkeyFallback();
+
+    // Layer 2 (t = 280ms if shortcut was attempted, else immediate): Exact live-verified 2026 Meet UI click flow
+    const t1 = window.setTimeout(() => {
+      if (!isCapturing || hasDetectedCaptions) return;
+      if (isCaptionConfirmedOn(getActiveDocuments())) {
+        clearCaptionRetryTimers();
+        return;
+      }
+      void runMeetUiClickFlow();
+    }, firedShortcut ? 280 : 0);
+    captionRetryTimers.push(t1);
+
+    // Layer 3 (t = 2800ms): Single safety verification retry in case Meet toolbar finished mounting late
+    const t2 = window.setTimeout(() => {
+      if (!isCapturing || hasDetectedCaptions) return;
+      if (isCaptionConfirmedOn(getActiveDocuments())) {
+        clearCaptionRetryTimers();
+        return;
+      }
+      void runMeetUiClickFlow();
+    }, 2800);
+    captionRetryTimers.push(t2);
   }
 
   function extractCaptionEntries(container) {
@@ -3056,6 +3138,7 @@
       const fastSelectors = [
         'button[aria-label*="Leave call" i]',
         'button[aria-label*="End call" i]',
+        'button[aria-label="Captions and translation"]',
         'button[aria-label*="Present now" i]',
         'button[aria-label*="Share screen" i]',
         'button[aria-label*="Turn on captions" i]',
@@ -3086,7 +3169,7 @@
           label.includes("share screen") ||
           label.includes("turn on caption") ||
           label.includes("turn off caption") ||
-          /\b(?:call_end|closed_caption_off|closed_caption|present_to_all)\b/.test(rawText)
+          /\b(?:call_end|translate_cc|closed_caption_off|closed_caption|present_to_all)\b/.test(rawText)
         ) {
           return true;
         }

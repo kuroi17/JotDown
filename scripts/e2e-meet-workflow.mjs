@@ -151,21 +151,12 @@ function buildSimulatedMeetHtml() {
     <div class="nMcdL"><div class="NWpY1d">Speaker</div><div class="ygicle">language</div></div>
   </div>
 
-  <div id="cc-subbar" style="display:none; justify-content:center; gap:10px; padding:8px; background:#292a2d; border-top:1px solid #3c4043;">
-    <div id="cc-turn-on-btn" role="menuitem" tabindex="0" jsaction="click:cOuCgd" style="display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:20px; background:#3c4043; color:#fff; font-size:13px; cursor:pointer;">
-      <span class="google-material-icons" aria-hidden="true">closed_caption_add</span>
-      <span id="cc-turn-on-label">Turn on captions</span>
+  <div class="toolbar" id="meet-toolbar" role="region" aria-label="Call controls">
+    <div class="gPfPb" jsname="TUXR0d" style="position:fixed; bottom:72px; left:50%; transform:translateX(-50%);">
+      <div class="LuoWzc"></div>
     </div>
-    <div id="cc-translate-speech-btn" role="menuitem" tabindex="0" style="display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:20px; background:#3c4043; color:#fff; font-size:13px; cursor:pointer;">
-      <span>Translate speech</span>
-    </div>
-    <button aria-label="Caption settings" type="button">⚙</button>
-  </div>
-
-  <div class="toolbar" id="meet-toolbar">
-    <span id="cc-tooltip-label" style="display:none">Captions and translation</span>
     <button aria-label="Caption settings" data-tooltip="Caption settings">Settings</button>
-    <button id="cc-btn" aria-labelledby="cc-tooltip-label" aria-pressed="false" aria-expanded="false"><span class="google-material-icons">translate</span></button>
+    <button id="cc-btn" aria-label="Captions and translation" role="button" aria-haspopup="dialog" aria-pressed="false" aria-expanded="false"><i class="google-symbols" aria-hidden="true">translate_cc</i></button>
     <button id="leave-call-btn" aria-label="Leave call"><span class="google-material-icons">call_end</span></button>
   </div>
 
@@ -221,35 +212,57 @@ function buildSimulatedMeetHtml() {
 
     window.__simState = { ccEnabled: false, slideIdx: 0 };
 
-    // Exact 2026 Google Meet 2-step UI:
-    // Step 1: Clicking 文A (#cc-btn) opens the floating sub-bar (#cc-subbar) with "Turn on captions" | "Translate speech" | "⚙"
-    // Step 2: Clicking "Turn on captions" (#cc-turn-on-btn) actually turns captions ON!
-    const ccSubbar = document.getElementById("cc-subbar");
-    const ccTurnOnBtn = document.getElementById("cc-turn-on-btn");
-    const ccTurnOnLabel = document.getElementById("cc-turn-on-label");
+    // Exact 2026 Google Meet 2-step UI (live-verified on meet.google.com):
+    // - Clicking "Captions and translation" (#cc-btn) asynchronously (~25ms) replaces .LuoWzc inside .gPfPb
+    //   and mounts <button jsname="RrG0hf" aria-label="Turn on captions">
+    // - Clicking button[jsname="RrG0hf"] turns captions ON, switches label to "Turn off live captions",
+    //   and keeps the sub-bar open until #cc-btn is clicked again to close it!
+    const gPfPb = document.querySelector(".gPfPb");
     const leaveCallBtn = document.getElementById("leave-call-btn");
 
-    ccBtn.addEventListener("click", () => {
-      const open = ccSubbar.style.display === "none";
-      ccSubbar.style.display = open ? "flex" : "none";
-      ccBtn.setAttribute("aria-expanded", String(open));
-      ccBtn.setAttribute("aria-pressed", String(open));
-    });
+    function renderSubBar(open) {
+      const nextLuo = document.createElement("div");
+      nextLuo.className = "LuoWzc";
+      if (open) {
+        const isOn = window.__simState.ccEnabled;
+        nextLuo.innerHTML =
+          '<div class="AU8rGd WYbxac" style="display:flex;gap:10px;padding:8px 14px;background:#292a2d;border-radius:24px;">' +
+            '<button id="cc-turn-on-btn" jsname="RrG0hf" aria-label="' + (isOn ? "Turn off live captions" : "Turn on captions") + '" style="display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:20px;border:0;background:#3c4043;color:#fff;cursor:pointer;">' +
+              '<i class="google-symbols" aria-hidden="true">' + (isOn ? "check" : "closed_caption_off") + '</i>' +
+              '<span jsname="V67aGc" aria-hidden="true">' + (isOn ? "Live captions" : "Turn on captions") + '</span>' +
+            '</button>' +
+            '<button jsname="YpX94b" aria-label="Turn on speech translation" style="padding:6px 14px;border-radius:20px;border:0;background:#3c4043;color:#fff;">Translate speech</button>' +
+          '</div>';
+      }
+      gPfPb.innerHTML = "";
+      gPfPb.appendChild(nextLuo);
+      gPfPb.setAttribute("role", open ? "dialog" : "");
+      const turnOnBtn = nextLuo.querySelector('button[jsname="RrG0hf"]');
+      if (turnOnBtn) {
+        turnOnBtn.addEventListener("click", () => {
+          const next = !window.__simState.ccEnabled;
+          window.__simState.ccEnabled = next;
+          ccBtn.setAttribute("aria-pressed", String(next));
+          capRegion.style.display = next ? "flex" : "none";
+          turnOnBtn.setAttribute("aria-label", next ? "Turn off live captions" : "Turn on captions");
+          const lblSpan = turnOnBtn.querySelector('span[jsname="V67aGc"]');
+          if (lblSpan) lblSpan.textContent = next ? "Live captions" : "Turn on captions";
+        });
+      }
+    }
 
-    ccTurnOnBtn.addEventListener("click", () => {
-      const next = !window.__simState.ccEnabled;
-      window.__simState.ccEnabled = next;
-      if (ccTurnOnLabel) ccTurnOnLabel.textContent = next ? "Turn off captions" : "Turn on captions";
-      ccSubbar.style.display = "none";
-      ccBtn.setAttribute("aria-expanded", "false");
-      ccBtn.setAttribute("aria-pressed", String(next));
-      capRegion.style.display = next ? "flex" : "none";
+    ccBtn.addEventListener("click", () => {
+      const open = ccBtn.getAttribute("aria-expanded") !== "true";
+      setTimeout(() => {
+        ccBtn.setAttribute("aria-expanded", String(open));
+        renderSubBar(open);
+      }, 25);
     });
 
     leaveCallBtn.addEventListener("click", () => {
       document.querySelector(".stage").style.display = "none";
       document.getElementById("meet-toolbar").style.display = "none";
-      ccSubbar.style.display = "none";
+      gPfPb.innerHTML = "";
       capRegion.style.display = "none";
       document.getElementById("call-ended-screen").style.display = "flex";
       // Mimic Google Meet SPA navigation from /room-code -> /home after leaving call
@@ -384,9 +397,12 @@ async function runSimulatedE2E() {
     await meetPage.bringToFront();
     console.log("      PASS: The recording popup opens directly with Jot listening.");
 
-    // Verify auto-enable Google Meet captions clicked the real CC button (and skipped Caption settings!)
-    await meetPage.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
-    console.log("      PASS: JotDown automatically enabled Google Meet CC button!");
+    // Verify auto-enable Google Meet captions clicked live 2026 sub-bar button[jsname="RrG0hf"] AND closed the sub-bar!
+    await meetPage.waitForFunction(
+      () => window.__simState?.ccEnabled === true && document.getElementById("cc-btn")?.getAttribute("aria-expanded") === "false",
+      { timeout: 6000 },
+    );
+    console.log("      PASS: JotDown automatically enabled 2026 Google Meet captions & closed sub-bar cleanly!");
 
     // Open Dashboard in a background tab to verify real-time live sync WITHOUT hard refresh
     const dashPage = await context.newPage();
