@@ -5,6 +5,7 @@ const DEFAULT_STATE = {
   isCapturing: false,
   isPaused: false,
   capturingTabId: null,
+  capturedMeetRoomCode: "",
   activeLectureId: null,
   activeSlideId: null,
   lastCompletedLectureId: null,
@@ -351,6 +352,28 @@ function countLectureWords(lecture) {
   return total;
 }
 
+function extractMeetRoomCodeFromUrl(urlStr) {
+  try {
+    const u = new URL(urlStr || "");
+    if (u.hostname !== "meet.google.com") return "";
+    const seg = (u.pathname || "").replace(/^\/+/, "").split("/")[0] || "";
+    return /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(seg) || /^jot-test/i.test(seg) ? seg.toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function formatDurationFromStart(startTime) {
+  const totalSec = startTime ? Math.max(0, Math.floor((Date.now() - startTime) / 1000)) : 0;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(Object.keys(DEFAULT_STATE), (existing) => {
     chrome.storage.local.set({
@@ -359,6 +382,7 @@ chrome.runtime.onInstalled.addListener(() => {
       isCapturing: false,
       isPaused: false,
       capturingTabId: null,
+      capturedMeetRoomCode: "",
       activeLectureId: null,
       activeSlideId: null,
     });
@@ -501,6 +525,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isCapturing: true,
         isPaused: false,
         capturingTabId: tabId,
+        capturedMeetRoomCode: message.meetRoomCode || extractMeetRoomCodeFromUrl(sender.tab?.url) || "",
         activeLectureId: lectureId,
         activeSlideId: null,
         slideCount: 0,
@@ -910,6 +935,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isCapturing: false,
         isPaused: false,
         capturingTabId: null,
+        capturedMeetRoomCode: "",
         activeLectureId: null,
         activeSlideId: null,
         lastCompletedLectureId: finalId,
@@ -1264,20 +1290,76 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
+// Auto-stop & open Review Dashboard if the capturing Meet tab navigates away from the meeting room (e.g. meet.google.com/home)
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!changeInfo.url) return;
+  chrome.storage.local.get(
+    ["isCapturing", "capturingTabId", "capturedMeetRoomCode", "activeLectureId", "startTime"],
+    (result) => {
+      if (!result.isCapturing || result.capturingTabId !== tabId || !result.capturedMeetRoomCode) return;
+      const nextRoom = extractMeetRoomCodeFromUrl(changeInfo.url);
+      if (nextRoom === result.capturedMeetRoomCode) return;
+
+      enqueueDbWrite(async () => {
+        const fresh = await chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId", "startTime"]);
+        if (!fresh.isCapturing || fresh.capturingTabId !== tabId) return;
+        const finalId = fresh.activeLectureId || result.activeLectureId || null;
+        await stopOffscreenDocument().catch(() => {});
+        toggleMeetBackgroundKeepAlive(tabId, false);
+        if (chrome.action?.setBadgeText) {
+          chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+          chrome.action.setTitle({ tabId, title: "JotDown Lecture Capture" }).catch(() => {});
+        }
+        if (finalId) {
+          const lecture = await JotDownDB.getLecture(finalId);
+          if (lecture) {
+            lecture.duration = formatDurationFromStart(fresh.startTime || result.startTime);
+            lecture.slideCount = lecture.slides.length;
+            await JotDownDB.putLecture(lecture);
+          }
+        }
+        await chrome.storage.local.set({
+          isCapturing: false,
+          isPaused: false,
+          capturingTabId: null,
+          capturedMeetRoomCode: "",
+          activeLectureId: null,
+          activeSlideId: null,
+          lastCompletedLectureId: finalId,
+        });
+        JotDownDB.broadcastSync("meet-left-redirect");
+        await openOrFocusDashboard(true, finalId).catch(() => {});
+      });
+    },
+  );
+});
+
 // Auto-cleanup capture session if the user closes the capturing tab directly
 chrome.tabs.onRemoved.addListener((closedTabId) => {
-  chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId"], (result) => {
+  chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId", "startTime"], (result) => {
     if (result.isCapturing && result.capturingTabId === closedTabId) {
-      stopOffscreenDocument().catch(() => {});
-      chrome.storage.local.set({
-        isCapturing: false,
-        isPaused: false,
-        capturingTabId: null,
-        activeLectureId: null,
-        activeSlideId: null,
-        lastCompletedLectureId: result.activeLectureId || null,
+      enqueueDbWrite(async () => {
+        const finalId = result.activeLectureId || null;
+        await stopOffscreenDocument().catch(() => {});
+        if (finalId) {
+          const lecture = await JotDownDB.getLecture(finalId);
+          if (lecture) {
+            lecture.duration = formatDurationFromStart(result.startTime);
+            lecture.slideCount = lecture.slides.length;
+            await JotDownDB.putLecture(lecture);
+          }
+        }
+        await chrome.storage.local.set({
+          isCapturing: false,
+          isPaused: false,
+          capturingTabId: null,
+          capturedMeetRoomCode: "",
+          activeLectureId: null,
+          activeSlideId: null,
+          lastCompletedLectureId: finalId,
+        });
+        JotDownDB.broadcastSync("tab-closed-cleanup");
       });
-      JotDownDB.broadcastSync("tab-closed-cleanup");
     }
   });
 });

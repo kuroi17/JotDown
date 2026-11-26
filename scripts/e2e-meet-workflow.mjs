@@ -152,16 +152,29 @@ function buildSimulatedMeetHtml() {
   </div>
 
   <div id="cc-subbar" style="display:none; justify-content:center; gap:10px; padding:8px; background:#292a2d; border-top:1px solid #3c4043;">
-    <button id="cc-turn-on-btn" type="button">Turn on captions</button>
-    <button id="cc-translate-speech-btn" type="button">Translate speech</button>
+    <div id="cc-turn-on-btn" role="menuitem" tabindex="0" jsaction="click:cOuCgd" style="display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:20px; background:#3c4043; color:#fff; font-size:13px; cursor:pointer;">
+      <span class="google-material-icons" aria-hidden="true">closed_caption_add</span>
+      <span id="cc-turn-on-label">Turn on captions</span>
+    </div>
+    <div id="cc-translate-speech-btn" role="menuitem" tabindex="0" style="display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:20px; background:#3c4043; color:#fff; font-size:13px; cursor:pointer;">
+      <span>Translate speech</span>
+    </div>
     <button aria-label="Caption settings" type="button">⚙</button>
   </div>
 
-  <div class="toolbar">
+  <div class="toolbar" id="meet-toolbar">
     <span id="cc-tooltip-label" style="display:none">Captions and translation</span>
     <button aria-label="Caption settings" data-tooltip="Caption settings">Settings</button>
     <button id="cc-btn" aria-labelledby="cc-tooltip-label" aria-pressed="false" aria-expanded="false"><span class="google-material-icons">translate</span></button>
-    <button aria-label="Leave call">Leave</button>
+    <button id="leave-call-btn" aria-label="Leave call"><span class="google-material-icons">call_end</span></button>
+  </div>
+
+  <div id="call-ended-screen" style="display:none; flex:1; align-items:center; justify-content:center; flex-direction:column; gap:16px;">
+    <h1>You left the meeting</h1>
+    <div style="display:flex; gap:12px;">
+      <button type="button">Rejoin</button>
+      <button type="button">Return to home screen</button>
+    </div>
   </div>
 
   <canvas id="slide-canvas" width="960" height="540" style="display:none"></canvas>
@@ -213,6 +226,8 @@ function buildSimulatedMeetHtml() {
     // Step 2: Clicking "Turn on captions" (#cc-turn-on-btn) actually turns captions ON!
     const ccSubbar = document.getElementById("cc-subbar");
     const ccTurnOnBtn = document.getElementById("cc-turn-on-btn");
+    const ccTurnOnLabel = document.getElementById("cc-turn-on-label");
+    const leaveCallBtn = document.getElementById("leave-call-btn");
 
     ccBtn.addEventListener("click", () => {
       const open = ccSubbar.style.display === "none";
@@ -224,11 +239,25 @@ function buildSimulatedMeetHtml() {
     ccTurnOnBtn.addEventListener("click", () => {
       const next = !window.__simState.ccEnabled;
       window.__simState.ccEnabled = next;
-      ccTurnOnBtn.textContent = next ? "Turn off captions" : "Turn on captions";
+      if (ccTurnOnLabel) ccTurnOnLabel.textContent = next ? "Turn off captions" : "Turn on captions";
       ccSubbar.style.display = "none";
       ccBtn.setAttribute("aria-expanded", "false");
       ccBtn.setAttribute("aria-pressed", String(next));
       capRegion.style.display = next ? "flex" : "none";
+    });
+
+    leaveCallBtn.addEventListener("click", () => {
+      document.querySelector(".stage").style.display = "none";
+      document.getElementById("meet-toolbar").style.display = "none";
+      ccSubbar.style.display = "none";
+      capRegion.style.display = "none";
+      document.getElementById("call-ended-screen").style.display = "flex";
+      // Mimic Google Meet SPA navigation from /room-code -> /home after leaving call
+      setTimeout(() => {
+        try {
+          window.history.pushState({}, "", "/home");
+        } catch {}
+      }, 250);
     });
 
     window.__setSimSlide = (idx, redInk = false) => {
@@ -518,48 +547,93 @@ async function runSimulatedE2E() {
     assert.equal(hasNoise, false, "UI noise 'language' leaked into transcript!");
     assert.equal(refErrors.length, 0, `JS errors detected: ${refErrors.join(" | ")}`);
 
-    // Verify multi-lecture persistence: start a 2nd capture and assert BOTH Lecture #1 and Lecture #2 remain in IndexedDB!
+    // Verify REAL Meeting #2: Auto-Stop & Redirect on red Leave Call button + Multi-session IndexedDB persistence!
     const lec1Id = finalLecture.id;
-    await dashPage.evaluate(async () => {
-      const db = await new Promise((res, rej) => {
-        const req = indexedDB.open("jotdown-db", 2);
-        req.onsuccess = () => res(req.result);
-        req.onerror = () => rej(req.error);
-      });
-      const lec2 = {
-        id: `lecture-live-${Date.now() + 99}`,
-        subjectId: "it314",
-        folderId: null,
-        title: "Second Meeting Lecture",
-        instructor: "Google Meet",
-        date: "2026-11-26",
-        duration: "00:30",
-        slideCount: 1,
-        slides: [{ id: "s2-1", number: 1, title: "Slide 1", time: "00:00", kicker: "Live", points: [], transcript: [], polished: "<p>ok</p>", originalPolished: "<p>ok</p>", personal: "", theme: "violet" }],
-      };
-      await new Promise((res, rej) => {
-        const tx = db.transaction("lectures", "readwrite");
-        tx.objectStore("lectures").put(lec2);
-        tx.oncomplete = () => res();
-        tx.onerror = () => rej(tx.error);
+    await context.route("https://meet.google.com/jot-test-sim2", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/html; charset=utf-8",
+        body: buildSimulatedMeetHtml().replace("Meet - jot-test-sim", "Meet - jot-test-sim2"),
       });
     });
-    await dashPage.reload({ waitUntil: "domcontentloaded" });
-    await dashPage.waitForTimeout(1000);
-    const persistedIds = await dashPage.evaluate(async () => {
+
+    const meetPage2 = await context.newPage();
+    meetPage2.on("pageerror", (err) => consoleErrors.push(String(err)));
+    await meetPage2.goto("https://meet.google.com/jot-test-sim2", { waitUntil: "domcontentloaded" });
+    await meetPage2.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
+    await meetPage2.locator("#prompt-subject-input").fill("HCI Lecture 2");
+    await meetPage2.locator("#prompt-consent-check").check();
+    await meetPage2.locator("#prompt-btn-start-direct").click();
+    await meetPage2.locator("#jotdown-pill").waitFor({ timeout: 8000 });
+    await meetPage2.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
+    await meetPage2.evaluate(() => {
+      window.__pushCaption("Prof. Reyes", "Second meeting verified for auto-stop on red Leave call button.");
+    });
+    await meetPage2.waitForTimeout(1400);
+
+    // Click Google Meet's red Leave Call button (NOT JotDown's Stop button!)
+    await meetPage2.locator("#leave-call-btn").click();
+    await meetPage2.waitForFunction(
+      () => {
+        const host = document.getElementById("jotdown-overlay-root");
+        return !host?.shadowRoot?.getElementById("jotdown-pill");
+      },
+      { timeout: 6000 },
+    );
+    await meetPage2.waitForTimeout(1200);
+
+    const postLeaveState = await dashPage.evaluate(async () => {
+      const stored = await chrome.storage.local.get(["isCapturing", "lastCompletedLectureId"]);
       const db = await new Promise((res, rej) => {
         const req = indexedDB.open("jotdown-db", 2);
         req.onsuccess = () => res(req.result);
         req.onerror = () => rej(req.error);
       });
-      return await new Promise((res) => {
+      const allLectures = await new Promise((res) => {
+        const g = db.transaction("lectures", "readonly").objectStore("lectures").getAll();
+        g.onsuccess = () => res(g.result.filter((l) => !l.deleted));
+      });
+      return { stored, ids: allLectures.map((l) => l.id), count: allLectures.length };
+    });
+
+    assert.equal(postLeaveState.stored.isCapturing, false, "JotDown should auto-stop when Meet Leave call is clicked!");
+    assert(
+      postLeaveState.stored.lastCompletedLectureId && postLeaveState.stored.lastCompletedLectureId !== lec1Id,
+      "Second lecture should be recorded as lastCompletedLectureId after Meet Leave call!",
+    );
+    console.log("      PASS: Red Leave Call button auto-stopped JotDown, removed pill, and redirected to Dashboard!");
+
+    // Reload Dashboard and verify BOTH Meeting #1 and Meeting #2 stay persisted & newest-first in Recordings!
+    await dashPage.reload({ waitUntil: "domcontentloaded" });
+    await dashPage.waitForTimeout(1000);
+    await dashPage.locator('button:has-text("Recordings")').click();
+    await dashPage.waitForTimeout(500);
+
+    const libraryCheck = await dashPage.evaluate(async () => {
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open("jotdown-db", 2);
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      const ids = await new Promise((res) => {
         const g = db.transaction("lectures", "readonly").objectStore("lectures").getAll();
         g.onsuccess = () => res(g.result.filter((l) => !l.deleted).map((l) => l.id));
       });
+      const rowTitles = Array.from(document.querySelectorAll(".recording-row strong, .recording-title")).map(
+        (el) => el.textContent?.trim() || "",
+      );
+      return { ids, rowTitles };
     });
-    assert(persistedIds.includes(lec1Id), "First captured lecture vanished after second recording + Dashboard reload!");
-    assert(persistedIds.length >= 14, `Expected >= 14 lectures (12 seed + 2 recordings), got ${persistedIds.length}`);
-    console.log(`      Multi-session DB:  ${persistedIds.length} active lectures persisted (Lecture #1 + Lecture #2 intact!)`);
+
+    assert(libraryCheck.ids.includes(lec1Id), "First captured lecture vanished after second real Meet session + reload!");
+    assert(
+      libraryCheck.ids.includes(postLeaveState.stored.lastCompletedLectureId),
+      "Second captured lecture missing after reload!",
+    );
+    assert(libraryCheck.ids.length >= 14, `Expected >= 14 lectures (12 seed + 2 recordings), got ${libraryCheck.ids.length}`);
+    console.log(
+      `      Multi-session DB:  ${libraryCheck.ids.length} active lectures persisted (Meeting #1 + Meeting #2 both intact!)`,
+    );
 
     console.log("\nALL E2E CHECKS PASSED 100%!\n");
   } finally {

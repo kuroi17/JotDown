@@ -55,7 +55,12 @@
 
   let isCapturing = false;
   let isStartingCapture = false;
+  let isFinishingCapture = false;
   let isPaused = false;
+  let capturedMeetRoomCode = "";
+  let meetLeaveClickHandler = null;
+  let callEndWatchTimer = null;
+  let callEndCheckTimers = [];
   let seconds = 0;
   let slideCount = 0;
   let wordCount = 0;
@@ -676,6 +681,22 @@
     captionRetryTimers = [];
   }
 
+  function isElementVisiblyRendered(el, doc) {
+    if (!el || !el.isConnected) return false;
+    const style = doc.defaultView?.getComputedStyle?.(el);
+    if (
+      style &&
+      (style.display === "none" ||
+        style.visibility === "hidden" ||
+        parseFloat(style.opacity || "1") < 0.05 ||
+        style.pointerEvents === "none")
+    ) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   function isMeetCaptionsRegionVisible(docs) {
     for (const doc of docs) {
       const regions = doc.querySelectorAll(
@@ -683,12 +704,20 @@
       );
       for (const el of regions) {
         if (el.closest("#jotdown-overlay-root")) continue;
-        const style = doc.defaultView?.getComputedStyle?.(el);
-        if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) {
+        if (!isElementVisiblyRendered(el, doc)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 40 || rect.height <= 16) continue;
+        // Never mistake the 2026 Meet "Turn on captions | Translate speech" sub-bar for active captions!
+        const rawText = (el.innerText || el.textContent || "").toLowerCase();
+        if (rawText.includes("turn on captions") || rawText.includes("translate speech")) {
           continue;
         }
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 40 && rect.height > 16) {
+        // Require either a real caption block inside OR a caption region with non-empty content/height
+        if (
+          el.querySelector(".nMcdL, .TBMuR, .iOzk7, .ygicle, [data-speaker-id]") ||
+          rawText.trim().length > 0 ||
+          el.matches('[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i]')
+        ) {
           return true;
         }
       }
@@ -749,38 +778,172 @@
     );
   }
 
+  function getVisibleElementText(el) {
+    let raw = "";
+    try {
+      const clone = el.cloneNode(true);
+      clone
+        .querySelectorAll(
+          '[aria-hidden="true"], svg, .google-material-icons, .material-icons, [class*="material-symbols"]'
+        )
+        .forEach((n) => n.remove());
+      raw = clone.textContent || "";
+    } catch {
+      raw = (typeof el.innerText === "string" && el.innerText) || el.textContent || "";
+    }
+    if (!raw.trim()) {
+      raw = (typeof el.innerText === "string" && el.innerText) || el.textContent || "";
+    }
+    return raw
+      .replace(/\b[a-z]+_[a-z_]+\b/gi, " ")
+      .replace(/\b(?:subtitles|translate|captions?)\b(?=\s+turn\s+(?:on|off))/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
   function getButtonCombinedText(btn, doc) {
     const label = getAccessibleButtonLabel(btn, doc);
-    const text = (btn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-    return `${label} ${text}`.trim();
+    const text = getVisibleElementText(btn);
+    return `${label} ${text}`.replace(/\s+/g, " ").trim();
+  }
+
+  function isReasonableControlSize(rect) {
+    return rect.width >= 20 && rect.width <= 480 && rect.height >= 18 && rect.height <= 96;
   }
 
   function isExplicitTurnOnCaptionsButton(btn, doc) {
     if (btn.closest("#jotdown-overlay-root")) return false;
-    const combined = getButtonCombinedText(btn, doc);
-    if (isExcludedCaptionControl(combined)) return false;
-    if (combined.includes("translate speech")) return false;
-    return (
-      combined.includes("turn on captions") ||
-      combined.includes("turn on live captions") ||
-      combined.includes("show captions") ||
-      combined.includes("enable captions") ||
-      combined.includes("i-on ang mga caption")
-    );
+    const text = getVisibleElementText(btn);
+    const label = getAccessibleButtonLabel(btn, doc);
+    if (text.includes("translate speech") || label.includes("translate speech")) return false;
+    if (isExcludedCaptionControl(label)) return false;
+
+    const exactTexts = [
+      "turn on captions",
+      "turn on live captions",
+      "show captions",
+      "enable captions",
+      "i-on ang mga caption",
+    ];
+    if (text.length <= 64 && exactTexts.some((t) => text === t || text.includes(t))) {
+      return true;
+    }
+    if (exactTexts.some((t) => label.includes(t)) && !label.includes("setting")) {
+      return true;
+    }
+    return false;
   }
 
   function isExplicitTurnOffCaptionsButton(btn, doc) {
     if (btn.closest("#jotdown-overlay-root")) return false;
-    const combined = getButtonCombinedText(btn, doc);
-    if (isExcludedCaptionControl(combined)) return false;
-    if (combined.includes("translate speech")) return false;
-    return (
-      combined.includes("turn off captions") ||
-      combined.includes("turn off live captions") ||
-      combined.includes("hide captions") ||
-      combined.includes("disable captions") ||
-      combined.includes("i-off ang mga caption")
-    );
+    const text = getVisibleElementText(btn);
+    const label = getAccessibleButtonLabel(btn, doc);
+    if (text.includes("translate speech") || label.includes("translate speech")) return false;
+    if (isExcludedCaptionControl(label)) return false;
+
+    const exactTexts = [
+      "turn off captions",
+      "turn off live captions",
+      "hide captions",
+      "disable captions",
+      "i-off ang mga caption",
+    ];
+    if (text.length <= 64 && exactTexts.some((t) => text === t || text.includes(t))) {
+      return true;
+    }
+    if (exactTexts.some((t) => label.includes(t)) && !label.includes("setting")) {
+      return true;
+    }
+    return false;
+  }
+
+  function findExplicitTurnOnCaptionsControl(doc) {
+    const semanticSelector =
+      'button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="switch"]';
+
+    function pickBestMatching(selector) {
+      const candidates = Array.from(doc.querySelectorAll(selector));
+      let best = null;
+      let bestArea = Infinity;
+      for (const el of candidates) {
+        if (el.closest("#jotdown-overlay-root")) continue;
+        if (!isElementVisiblyRendered(el, doc)) continue;
+        const rect = el.getBoundingClientRect();
+        if (!isReasonableControlSize(rect)) continue;
+        if (!isExplicitTurnOnCaptionsButton(el, doc)) continue;
+        const area = rect.width * rect.height;
+        // Pick the innermost (smallest) interactive pill, never a giant toolbar wrapper
+        if (area < bestArea) {
+          best = el;
+          bestArea = area;
+        }
+      }
+      return best;
+    }
+
+    // Pass 1: Prefer true semantic interactive controls (<button>, [role="button"], [role="menuitem"], [role="switch"])
+    const semanticBest = pickBestMatching(semanticSelector);
+    if (semanticBest) return semanticBest;
+
+    // Pass 2: Material 3 / Wiz non-button interactive containers ([jsaction], [tabindex="0"])
+    const wizBest = pickBestMatching('[jsaction], [tabindex="0"]');
+    if (wizBest) {
+      const outerSemantic = wizBest.closest(semanticSelector);
+      if (outerSemantic && isElementVisiblyRendered(outerSemantic, doc) && isReasonableControlSize(outerSemantic.getBoundingClientRect())) {
+        return outerSemantic;
+      }
+      return wizBest;
+    }
+
+    // Pass 3 (TreeWalker fallback): locate the literal "Turn on captions" text node and walk up to its clickable pill
+    try {
+      const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const t = (node.nodeValue || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (
+          t === "turn on captions" ||
+          t === "turn on live captions" ||
+          t === "show captions" ||
+          t === "enable captions" ||
+          t === "i-on ang mga caption"
+        ) {
+          const parent = node.parentElement;
+          if (!parent || parent.closest("#jotdown-overlay-root")) continue;
+          if (!isElementVisiblyRendered(parent, doc)) continue;
+
+          // Prefer nearest semantic control first, then Wiz [jsaction]/tabindex container
+          const semanticAncestor = parent.closest(semanticSelector);
+          if (
+            semanticAncestor &&
+            !semanticAncestor.closest("#jotdown-overlay-root") &&
+            isElementVisiblyRendered(semanticAncestor, doc) &&
+            isReasonableControlSize(semanticAncestor.getBoundingClientRect())
+          ) {
+            return semanticAncestor;
+          }
+
+          let el = parent;
+          while (el && el !== doc.body) {
+            const rect = el.getBoundingClientRect();
+            const isInteractive =
+              el.tagName === "BUTTON" ||
+              el.hasAttribute("role") ||
+              el.hasAttribute("jsaction") ||
+              el.tabIndex >= 0;
+            if (isInteractive && isElementVisiblyRendered(el, doc) && isReasonableControlSize(rect)) {
+              return el;
+            }
+            el = el.parentElement;
+          }
+          return parent;
+        }
+      }
+    } catch {
+      // Ignore TreeWalker errors
+    }
+    return null;
   }
 
   function isMeetCaptionToggleButton(btn, doc) {
@@ -803,16 +966,52 @@
     return false;
   }
 
-  function dispatchRealButtonClick(btn) {
+  function dispatchRealButtonClick(btn, options = {}) {
+    const rect = btn.getBoundingClientRect();
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + rect.height / 2);
+    const win = btn.ownerDocument?.defaultView || window;
+    const base = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: win,
+      clientX: cx,
+      clientY: cy,
+      button: 0,
+      buttons: 1,
+    };
+
+    if (options.mode === "key") {
+      try {
+        btn.focus?.();
+        btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        btn.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      } catch {}
+      return;
+    }
+
+    let target = btn;
+    if (options.mode === "hit") {
+      try {
+        const hit = btn.ownerDocument?.elementFromPoint?.(cx, cy);
+        if (hit && !hit.closest("#jotdown-overlay-root") && (btn.contains(hit) || hit.contains(btn))) {
+          target = hit;
+        }
+      } catch {}
+    }
+
     try {
-      btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
-      btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-      btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
-      btn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+      target.dispatchEvent(new PointerEvent("pointerover", base));
+      target.dispatchEvent(new MouseEvent("mouseover", base));
+      target.dispatchEvent(new PointerEvent("pointerdown", base));
+      target.dispatchEvent(new MouseEvent("mousedown", base));
+      target.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0 }));
+      target.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0 }));
     } catch {
       // Fall back directly to native click
     }
-    btn.click();
+    target.click?.();
   }
 
   function isEditableElementFocused() {
@@ -833,22 +1032,20 @@
 
     let hotkeyUsed = false;
     let lastSubBarClickAt = 0;
+    let subBarClickAttempts = 0;
 
     function isCaptionConfirmedOn(docs) {
+      // CRITICAL: Check explicit "Turn on captions" FIRST — if visible in 2026 Meet's sub-bar, captions are definitely OFF!
+      for (const doc of docs) {
+        if (findExplicitTurnOnCaptionsControl(doc)) return false;
+      }
       if (isMeetCaptionsRegionVisible(docs)) return true;
       for (const doc of docs) {
-        const candidates = doc.querySelectorAll('button, [role="button"]');
+        const candidates = doc.querySelectorAll('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]');
         for (const btn of candidates) {
-          const rect = btn.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) continue;
-          // If an explicit "Turn on captions" button is visible (e.g. inside 2026 Meet's sub-bar), captions are NOT on yet!
-          if (isExplicitTurnOnCaptionsButton(btn, doc)) return false;
-        }
-        for (const btn of candidates) {
-          const rect = btn.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) continue;
+          if (!isElementVisiblyRendered(btn, doc)) continue;
           if (isExplicitTurnOffCaptionsButton(btn, doc)) return true;
-          // Legacy single-step Meet CC button (no submenu): aria-pressed="true" + caption label without aria-haspopup
+          // Legacy single-step Meet CC button (no submenu): aria-pressed="true" + caption label without aria-haspopup/expanded
           if (
             isMeetCaptionToggleButton(btn, doc) &&
             btn.getAttribute("aria-pressed") === "true" &&
@@ -867,20 +1064,17 @@
       try {
         const docs = getActiveDocuments();
 
-        // Priority 1 (2026 Google Meet 2-step sub-bar): if an explicit "Turn on captions" button is visible, click it IMMEDIATELY!
-        // Uses its own cooldown so clicking the 文A toolbar button 300ms earlier NEVER blocks Step 2.
-        if (Date.now() - lastSubBarClickAt >= 2500) {
+        // Priority 1 (2026 Google Meet 2-step sub-bar): find visible "Turn on captions" pill (button, menuitem, or Wiz div)
+        if (Date.now() - lastSubBarClickAt >= 1400) {
           for (const doc of docs) {
-            const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
-            for (const btn of buttons) {
-              const rect = btn.getBoundingClientRect();
-              if (rect.width === 0 && rect.height === 0) continue;
-              if (isExplicitTurnOnCaptionsButton(btn, doc)) {
-                lastSubBarClickAt = Date.now();
-                lastCaptionToggleAt = Date.now();
-                dispatchRealButtonClick(btn);
-                return "clicked-enable";
-              }
+            const turnOnEl = findExplicitTurnOnCaptionsControl(doc);
+            if (turnOnEl) {
+              lastSubBarClickAt = Date.now();
+              lastCaptionToggleAt = Date.now();
+              subBarClickAttempts++;
+              const mode = subBarClickAttempts === 1 ? "click" : subBarClickAttempts === 2 ? "hit" : "key";
+              dispatchRealButtonClick(turnOnEl, { mode });
+              return "clicked-enable";
             }
           }
         }
@@ -905,7 +1099,7 @@
             const pressed = btn.getAttribute("aria-pressed");
             const expanded = btn.getAttribute("aria-expanded");
 
-            // If a menu trigger button is already expanded, wait for Priority 1 to click its sub-bar button
+            // If a menu trigger button is already expanded, wait for Priority 1 to click its sub-bar item
             if (expanded === "true") return "waiting";
 
             if (
@@ -960,8 +1154,8 @@
     if (firstResult === "confirmed") return;
 
     // Fast 350ms follow-up for 2026 Google Meet's 2-step sub-bar ("文A" -> "Turn on captions"),
-    // plus verification & 'c' hotkey fallback if captions still aren't visible.
-    for (const delay of [350, 900, 1800, 3200, 5200]) {
+    // with keyboard Enter retry on attempt #2 + 'c' hotkey fallback if captions still aren't visible.
+    for (const delay of [350, 950, 2200, 4200, 6800, 9800]) {
       const tid = window.setTimeout(() => {
         if (!isCapturing || hasDetectedCaptions) {
           clearCaptionRetryTimers();
@@ -972,7 +1166,7 @@
           clearCaptionRetryTimers();
           return;
         }
-        if (delay >= 3200 && status !== "clicked-enable" && status !== "clicked-toolbar") {
+        if (delay >= 4200 && status !== "clicked-enable" && status !== "clicked-toolbar") {
           tryHotkeyFallback();
         }
       }, delay);
@@ -2423,15 +2617,18 @@
     try {
       const captureSubject = (typeof subject === "string" ? subject.trim() : "") || "Computer science";
       const hasExtension = typeof chrome !== "undefined" && chrome.runtime?.sendMessage;
+      const roomCode = isMeetRoomUrl() ? getMeetRoomCode() : "";
       const result = await sendBgMessage({
         action: "START_CAPTURE_SESSION",
         subject: captureSubject,
         tabTitle: document.title,
+        meetRoomCode: roomCode,
       });
       if (hasExtension && result?.status !== "started") return result ?? { status: "error" };
 
       isCapturing = true;
       isPaused = false;
+      capturedMeetRoomCode = roomCode;
       dismissMeetJoinPrompt(false);
       seconds = 0;
       slideCount = 0;
@@ -2448,6 +2645,7 @@
       createHost();
       startTimer();
       renderPill();
+      startCallEndWatcher();
       // Start the live detectors after the first slide attempt, even if that frame was unavailable.
       const lectureId = activeLectureId;
       captureImmediateFirstSlide().catch(() => {}).then(() => {
@@ -2458,6 +2656,181 @@
       return { status: "started", lectureId };
     } finally {
       isStartingCapture = false;
+    }
+  }
+
+  function clearCallEndCheckTimers() {
+    for (const id of callEndCheckTimers) {
+      window.clearTimeout(id);
+    }
+    callEndCheckTimers = [];
+  }
+
+  function detachMeetLeaveListener() {
+    clearCallEndCheckTimers();
+    if (callEndWatchTimer !== null) {
+      window.clearInterval(callEndWatchTimer);
+      callEndWatchTimer = null;
+    }
+    if (meetLeaveClickHandler) {
+      document.removeEventListener("click", meetLeaveClickHandler, true);
+      meetLeaveClickHandler = null;
+    }
+  }
+
+  function isMeetCallEndedScreen() {
+    if (!isMeetPage()) return false;
+    if (isInActiveMeetCall()) return false;
+    try {
+      const buttons = document.querySelectorAll('button, [role="button"], a[role="button"]');
+      for (const btn of buttons) {
+        if (btn.closest("#jotdown-overlay-root")) continue;
+        if (!isElementVisiblyRendered(btn, document)) continue;
+        const text = getButtonCombinedText(btn, document);
+        if (
+          text === "rejoin" ||
+          text.includes("return to home screen") ||
+          text.includes("rejoin meeting") ||
+          text.includes("rejoin call")
+        ) {
+          return true;
+        }
+      }
+      const headings = document.querySelectorAll('h1, h2, [role="heading"], [data-call-ended="true"]');
+      for (const h of headings) {
+        if (h.closest("#jotdown-overlay-root")) continue;
+        if (!isElementVisiblyRendered(h, document)) continue;
+        if (h.getAttribute("data-call-ended") === "true") return true;
+        const t = (h.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (
+          t.includes("you left the meeting") ||
+          t.includes("you've left the meeting") ||
+          t.includes("you left the call") ||
+          t.includes("the meeting has ended") ||
+          t.includes("call ended") ||
+          t.includes("returning to home screen") ||
+          t.includes("removed from the meeting")
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  function isMeetLeaveButtonElement(el) {
+    if (!el || el.closest("#jotdown-overlay-root")) return false;
+    const btn = el.closest('button, [role="button"]') || el;
+    if (!btn || btn.closest("#jotdown-overlay-root")) return false;
+    const label = getAccessibleButtonLabel(btn, document);
+    const combined = getButtonCombinedText(btn, document);
+    const rawText = (btn.textContent || "").toLowerCase();
+    return (
+      btn.getAttribute("jsname") === "CQylAd" ||
+      label.includes("leave call") ||
+      label.includes("end call") ||
+      label.includes("hang up") ||
+      combined.includes("just leave the call") ||
+      combined.includes("end the call for everyone") ||
+      /\bcall_end\b/.test(rawText)
+    );
+  }
+
+  function startCallEndWatcher() {
+    detachMeetLeaveListener();
+    if (!isMeetPage() || !isCapturing) return;
+
+    const checkIfCallEnded = () => {
+      if (!isCapturing || isFinishingCapture) return false;
+      if (capturedMeetRoomCode && getMeetRoomCode() !== capturedMeetRoomCode) {
+        void finishCaptureAndOpenDashboard();
+        return true;
+      }
+      if (isMeetCallEndedScreen()) {
+        void finishCaptureAndOpenDashboard();
+        return true;
+      }
+      return false;
+    };
+
+    meetLeaveClickHandler = (event) => {
+      if (!isCapturing || isFinishingCapture) return;
+      if (!isMeetLeaveButtonElement(event.target)) return;
+
+      const btn = event.target.closest?.('button, [role="button"]') || event.target;
+      const combined = getButtonCombinedText(btn, document);
+      const isFinalHostChoice =
+        combined.includes("just leave the call") ||
+        combined.includes("end the call for everyone");
+
+      clearCallEndCheckTimers();
+      for (const delay of isFinalHostChoice ? [350, 900] : [550, 1200, 2200]) {
+        const tid = window.setTimeout(() => {
+          if (!isCapturing || isFinishingCapture) return;
+          if (isFinalHostChoice || !isInActiveMeetCall() || isMeetCallEndedScreen() || (capturedMeetRoomCode && getMeetRoomCode() !== capturedMeetRoomCode)) {
+            void finishCaptureAndOpenDashboard();
+          }
+        }, delay);
+        callEndCheckTimers.push(tid);
+      }
+    };
+
+    document.addEventListener("click", meetLeaveClickHandler, true);
+    callEndWatchTimer = window.setInterval(checkIfCallEnded, 1000);
+  }
+
+  async function finishCaptureAndOpenDashboard() {
+    if (isFinishingCapture || !isCapturing) return;
+    isFinishingCapture = true;
+    try {
+      const finalLectureId = activeLectureId;
+      const finalDuration = formatTime(seconds);
+
+      // Flush a recently stabilized final slide (e.g. last slide before stopping or hanging up)
+      if (candidateLuma && Date.now() - candidateSince >= 1000) {
+        const finalFrame = await sampleCurrentFrame({ allowFallback: false }).catch(() => null);
+        if (finalFrame && finalFrame.luma) {
+          await commitSlide(finalFrame.getDataUrl(), finalFrame.luma).catch(() => {});
+        }
+      }
+      try {
+        scanMeetCaptions();
+      } catch {}
+
+      detachMeetLeaveListener();
+      stopCaptionScraper();
+      stopSlideDetector();
+      stopTimer();
+
+      isCapturing = false;
+      isPaused = false;
+      showConfirmModal = false;
+      activeLectureId = null;
+      activeSlideId = null;
+      capturedMeetRoomCode = "";
+
+      renderStopConfirmation();
+      renderPill();
+
+      if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+        await sendBgMessage({
+          action: "STOP_CAPTURE_SESSION",
+          lectureId: finalLectureId,
+          duration: finalDuration,
+        });
+        await sendBgMessage({
+          action: "OPEN_DASHBOARD",
+          afterCapture: true,
+          lectureId: finalLectureId,
+        });
+      } else {
+        localStorage.removeItem("jotdown-extension-state");
+        window.open("/index.html?captured=1", "_blank");
+      }
+    } finally {
+      isFinishingCapture = false;
     }
   }
 
@@ -2506,47 +2879,8 @@
 
     const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
     if (confirmBtn) {
-      confirmBtn.onclick = async () => {
-        const finalLectureId = activeLectureId;
-        const finalDuration = formatTime(seconds);
-
-        // Flush a recently stabilized final slide (e.g. last slide before clicking Stop)
-        if (candidateLuma && Date.now() - candidateSince >= 1000) {
-          const finalFrame = await sampleCurrentFrame({ allowFallback: false });
-          if (finalFrame && finalFrame.luma) {
-            await commitSlide(finalFrame.getDataUrl(), finalFrame.luma);
-          }
-        }
-        scanMeetCaptions();
-
-        stopCaptionScraper();
-        stopSlideDetector();
-        stopTimer();
-
-        isCapturing = false;
-        isPaused = false;
-        showConfirmModal = false;
-        activeLectureId = null;
-        activeSlideId = null;
-
-        renderStopConfirmation();
-        renderPill();
-
-        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-          await sendBgMessage({
-            action: "STOP_CAPTURE_SESSION",
-            lectureId: finalLectureId,
-            duration: finalDuration,
-          });
-          await sendBgMessage({
-            action: "OPEN_DASHBOARD",
-            afterCapture: true,
-            lectureId: finalLectureId,
-          });
-        } else {
-          localStorage.removeItem("jotdown-extension-state");
-          window.open("/index.html?captured=1", "_blank");
-        }
+      confirmBtn.onclick = () => {
+        void finishCaptureAndOpenDashboard();
       };
     }
   }
@@ -2802,6 +3136,7 @@
   }
 
   function cleanupSession() {
+    detachMeetLeaveListener();
     stopCaptionScraper();
     stopSlideDetector();
     stopTimer();
@@ -2810,6 +3145,7 @@
     showConfirmModal = false;
     activeLectureId = null;
     activeSlideId = null;
+    capturedMeetRoomCode = "";
     renderStopConfirmation();
     renderPill();
   }
@@ -2853,12 +3189,36 @@
             "wordCount",
             "startTime",
             "audioFallbackActive",
+            "capturedMeetRoomCode",
           ],
           (result) => {
             audioFallbackActive = Boolean(result.audioFallbackActive);
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
+              const savedRoom = result.capturedMeetRoomCode || "";
+              const currentRoom = isMeetRoomUrl() ? getMeetRoomCode() : "";
+              if (savedRoom && currentRoom !== savedRoom) {
+                // Tab navigated out of the Meet room (e.g. meet.google.com/home) -> auto-finish & open Dashboard!
+                const elapsed = result.startTime
+                  ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
+                  : 0;
+                sendBgMessage({
+                  action: "STOP_CAPTURE_SESSION",
+                  lectureId: result.activeLectureId,
+                  duration: formatTime(elapsed),
+                })
+                  .then(() =>
+                    sendBgMessage({
+                      action: "OPEN_DASHBOARD",
+                      afterCapture: true,
+                      lectureId: result.activeLectureId,
+                    })
+                  )
+                  .catch(() => {});
+                return;
+              }
               isCapturing = true;
               isPaused = Boolean(result.isPaused);
+              capturedMeetRoomCode = savedRoom || currentRoom;
               dismissMeetJoinPrompt(false);
               activeLectureId = result.activeLectureId;
               activeSlideId = result.activeSlideId || null;
@@ -2870,6 +3230,7 @@
               createHost();
               startTimer();
               renderPill();
+              startCallEndWatcher();
               startSlideDetector();
               startCaptionScraper();
             }

@@ -3027,7 +3027,9 @@ function LibraryPage({
       lecture.title.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) =>
-      sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
+      sort === "name"
+        ? a.title.localeCompare(b.title)
+        : b.date.localeCompare(a.date) || b.id.localeCompare(a.id),
     );
 
   const folderLectures = (folderId: string) =>
@@ -3056,7 +3058,9 @@ function LibraryPage({
       lecture.title.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) =>
-      sort === "name" ? a.title.localeCompare(b.title) : b.date.localeCompare(a.date),
+      sort === "name"
+        ? a.title.localeCompare(b.title)
+        : b.date.localeCompare(a.date) || b.id.localeCompare(a.id),
     );
 
   const startCreate = () => {

@@ -181,9 +181,10 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
   const war = manifest.web_accessible_resources?.[0]?.resources || [];
   assert(war.includes("jot/*") && war.includes("logo.png"), "manifest web_accessible_resources must expose jot/* and logo.png");
   assert(contentSrc.includes("getCaptionIconToken") && contentSrc.includes("tryHotkeyFallback"), "content.js missing 3-layer auto-caption engine");
-  assert(contentSrc.includes("isMeetCaptionToggleButton") && contentSrc.includes("isExplicitTurnOnCaptionsButton"), "content.js missing 2026 Meet 2-step translated-captions support");
+  assert(contentSrc.includes("isMeetCaptionToggleButton") && contentSrc.includes("isExplicitTurnOnCaptionsButton") && contentSrc.includes("findExplicitTurnOnCaptionsControl"), "content.js missing 2026 Meet 2-step translated-captions & Wiz menuitem support");
+  assert(contentSrc.includes("startCallEndWatcher") && contentSrc.includes("finishCaptureAndOpenDashboard") && contentSrc.includes("isMeetCallEndedScreen"), "content.js missing auto-stop & Dashboard redirect on Meet call end");
   assert(contentSrc.includes("startMeetJoinWatcher") && contentSrc.includes("jotdown-meet-prompt") && contentSrc.includes("DISMISS_MEET_PROMPT"), "content.js missing single-modal Workflow 1 & 2 support");
-  assert(bgSrc.includes("MEET_CALL_STATUS"), "background.js missing Meet badge handler");
+  assert(bgSrc.includes("MEET_CALL_STATUS") && bgSrc.includes("extractMeetRoomCodeFromUrl"), "background.js missing Meet badge & room-exit redirect handler");
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
