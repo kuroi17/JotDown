@@ -417,6 +417,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "OPEN_POPUP_FROM_MEET") {
+    const targetTabId = sender.tab?.id;
+    (async () => {
+      try {
+        if (chrome.action?.openPopup) {
+          const opts = sender.tab?.windowId ? { windowId: sender.tab.windowId } : undefined;
+          await chrome.action.openPopup(opts);
+          sendResponse({ opened: true });
+          return;
+        }
+      } catch {
+        // Chrome may reject openPopup if window lacks focus or policy restricts it
+      }
+      if (typeof targetTabId === "number" && chrome.action?.setBadgeText) {
+        chrome.action.setBadgeBackgroundColor({ tabId: targetTabId, color: "#6d28d9" }).catch(() => {});
+        chrome.action.setBadgeText({ tabId: targetTabId, text: "!" }).catch(() => {});
+      }
+      sendResponse({ opened: false });
+    })();
+    return true;
+  }
+
+  if (message.action === "MEET_CALL_STATUS") {
+    const tabId = sender.tab?.id;
+    if (typeof tabId === "number" && chrome.action?.setBadgeText) {
+      if (message.state === "prompt") {
+        chrome.action.setBadgeBackgroundColor({ tabId, color: "#6d28d9" }).catch(() => {});
+        chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+        chrome.action.setTitle({ tabId, title: "JotDown — Click to capture this Google Meet lecture" }).catch(() => {});
+      } else if (message.state === "capturing") {
+        chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
+        chrome.action.setBadgeText({ tabId, text: "REC" }).catch(() => {});
+        chrome.action.setTitle({ tabId, title: "JotDown — Recording lecture" }).catch(() => {});
+      } else {
+        chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+        chrome.action.setTitle({ tabId, title: "JotDown Lecture Capture" }).catch(() => {});
+      }
+    }
+    sendResponse({ status: "ok" });
+    return false;
+  }
+
   if (message.action === "GET_TAB_ID") {
     sendResponse({ tabId: sender.tab?.id ?? null });
     return false;
@@ -450,6 +492,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       await JotDownDB.putLecture(newLecture);
       toggleMeetBackgroundKeepAlive(tabId, true);
+      if (typeof tabId === "number" && chrome.action?.setBadgeText) {
+        chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
+        chrome.action.setBadgeText({ tabId, text: "REC" }).catch(() => {});
+        chrome.action.setTitle({ tabId, title: "JotDown — Recording lecture" }).catch(() => {});
+      }
       await chrome.storage.local.set({
         isCapturing: true,
         isPaused: false,
@@ -462,17 +509,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         startTime,
       });
 
-      // Attach any primed tab-audio stream immediately for automatic per-slide Taglish Whisper + Local AI Polish
-      if (whisperMode !== "off" && (await hasOffscreenDocument())) {
-        sendOffscreenMessage({
-          action: "OFFSCREEN_ATTACH_SESSION",
-          lectureId,
-          lectureTitle: title,
-          activeSlideId: null,
-          startTime,
-          whisperMode,
-          aiModel,
-        }).catch(() => {});
+      // Attach primed audio stream, or attempt to prime cleanly when capture started from the centered Meet modal
+      if (whisperMode !== "off") {
+        const hasOffscreen = await hasOffscreenDocument();
+        if (!hasOffscreen && typeof tabId === "number") {
+          await primeCaptureAudio(tabId, whisperMode).catch(() => {});
+        }
+        if (await hasOffscreenDocument()) {
+          sendOffscreenMessage({
+            action: "OFFSCREEN_ATTACH_SESSION",
+            lectureId,
+            lectureTitle: title,
+            activeSlideId: null,
+            startTime,
+            whisperMode,
+            aiModel,
+          }).catch(() => {});
+        }
       }
 
       JotDownDB.broadcastSync("session-started");
@@ -837,6 +890,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const stored = await chrome.storage.local.get(["activeLectureId", "capturingTabId"]);
       if (stored.capturingTabId) {
         toggleMeetBackgroundKeepAlive(stored.capturingTabId, false);
+      if (typeof stored.capturingTabId === "number" && chrome.action?.setBadgeText) {
+        chrome.action.setBadgeText({ tabId: stored.capturingTabId, text: "" }).catch(() => {});
+        chrome.action.setTitle({ tabId: stored.capturingTabId, title: "JotDown Lecture Capture" }).catch(() => {});
+      }
       }
       const finalId = lectureId || stored.activeLectureId || null;
 

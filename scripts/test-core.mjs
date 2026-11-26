@@ -176,5 +176,15 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   );
 });
 
+test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across manifest, background, and content", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"));
+  const war = manifest.web_accessible_resources?.[0]?.resources || [];
+  assert(war.includes("jot/*") && war.includes("logo.png"), "manifest web_accessible_resources must expose jot/* and logo.png");
+  assert(contentSrc.includes("getCaptionIconToken") && contentSrc.includes("tryHotkeyFallback"), "content.js missing 3-layer auto-caption engine");
+  assert(contentSrc.includes("isMeetCaptionToggleButton") && contentSrc.includes("isExplicitTurnOnCaptionsButton"), "content.js missing 2026 Meet 2-step translated-captions support");
+  assert(contentSrc.includes("startMeetJoinWatcher") && contentSrc.includes("jotdown-meet-prompt") && contentSrc.includes("DISMISS_MEET_PROMPT"), "content.js missing single-modal Workflow 1 & 2 support");
+  assert(bgSrc.includes("MEET_CALL_STATUS"), "background.js missing Meet badge handler");
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
 if (failed > 0) process.exit(1);

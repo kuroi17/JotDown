@@ -44,7 +44,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["index.html", "assets/*"],
+      "resources": ["index.html", "assets/*", "logo.png", "jot/*"],
       "matches": ["<all_urls>"]
     }
   ]

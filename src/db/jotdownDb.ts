@@ -702,26 +702,35 @@ export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotD
         parsed.bookmarks || seedBookmarks,
       );
 
-      const migrated = await importBackupJson({
-        lectures: mergedLectures,
-        bookmarks: mergedBookmarks,
-        folders: savedFolders,
-        appearance: parsed.appearance,
-      });
+      await Promise.all([
+        upsertStore("lectures", mergedLectures),
+        upsertStore("bookmarks", mergedBookmarks),
+        upsertStore("folders", savedFolders),
+        setMeta("appearance", normalizeAppearance(parsed.appearance)),
+        setMeta("aiModel", "Qwen2.5-0.5B-Instruct"),
+        setMeta("whisperMode", "auto"),
+        setMeta("seeded", true),
+      ]);
 
       localStorage.removeItem(legacyStorageKey);
-      return migrated;
+      broadcastSync("legacy-migration");
+      return readFullSnapshot();
     }
   } catch {
     // Fall back to clean seed below if legacy storage is malformed
   }
 
-  // Fresh first-run seed (preserving any live-captured records)
+  // Non-destructive first-run seed (NEVER clears existing lectures/bookmarks in IndexedDB!)
   const { mergedLectures, mergedBookmarks } = mergeWithExisting(seedLectures, seedBookmarks);
-  return importBackupJson({
-    lectures: mergedLectures,
-    bookmarks: mergedBookmarks,
-    folders: seedFolders,
-    appearance: defaultAppearance,
-  });
+  await Promise.all([
+    upsertStore("lectures", mergedLectures),
+    upsertStore("bookmarks", mergedBookmarks),
+    upsertStore("folders", seedFolders),
+    setMeta("appearance", defaultAppearance),
+    setMeta("aiModel", "Qwen2.5-0.5B-Instruct"),
+    setMeta("whisperMode", "auto"),
+    setMeta("seeded", true),
+  ]);
+  broadcastSync("initial-seed");
+  return readFullSnapshot();
 }

@@ -181,6 +181,7 @@ import {
 } from "./data";
 import {
   broadcastSync,
+  deleteLectureAudio,
   exportBackupJson,
   getLectureAudioSlideIds,
   importBackupJson,
@@ -3145,6 +3146,7 @@ function LibraryPage({
   };
 
   const confirmDeleteLecture = (lecture: Lecture) => {
+    void deleteLectureAudio(lecture.id);
     onChange(lectures.map((item) => (item.id === lecture.id ? { ...item, deleted: true } : item)));
     toast({
       message: "Lecture deleted.",

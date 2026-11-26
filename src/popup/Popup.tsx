@@ -84,6 +84,10 @@ export default function Popup() {
       if (disposed) return;
       setTab(activeTab ?? {});
       if (typeof activeTab?.id === "number") {
+        // Prevent double-popup: if the centered Meet modal was open, hide it cleanly when user opens toolbar Popup
+        if (getHostname(activeTab.url) === "meet.google.com") {
+          chrome.tabs.sendMessage(activeTab.id, { action: "DISMISS_MEET_PROMPT" }).catch(() => {});
+        }
         const { failedCaptureTabId } = await chrome.storage.session.get("failedCaptureTabId").catch(() => ({}));
         if (!disposed && failedCaptureTabId === activeTab.id) setError(CAPTURE_START_ERROR);
       }

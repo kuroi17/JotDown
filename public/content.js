@@ -91,8 +91,14 @@
   const pendingCaptionFlushes = new Map();
   let lastCommittedKey = "";
 
-  // Modal states
+  // Modal & anti-forget Meet prompt states
   let showConfirmModal = false;
+  let showMeetJoinPrompt = false;
+  let meetPromptConsentChecked = false;
+  let meetPromptSubject = "Computer science";
+  let meetPromptCopied = false;
+  let meetPromptPollTimer = null;
+  let lastCaptionHotkeyAt = 0;
 
   // Draggable pill state
   let pillX = null;
@@ -670,84 +676,307 @@
     captionRetryTimers = [];
   }
 
+  function isMeetCaptionsRegionVisible(docs) {
+    for (const doc of docs) {
+      const regions = doc.querySelectorAll(
+        '[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i], .a4cQT'
+      );
+      for (const el of regions) {
+        if (el.closest("#jotdown-overlay-root")) continue;
+        const style = doc.defaultView?.getComputedStyle?.(el);
+        if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) {
+          continue;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 40 && rect.height > 16) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function getAccessibleButtonLabel(btn, doc) {
+    const parts = [
+      btn.getAttribute("aria-label") || "",
+      btn.getAttribute("data-tooltip") || "",
+      btn.getAttribute("title") || "",
+    ];
+    const labelledBy = btn.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        const ref = id ? doc.getElementById(id) : null;
+        if (ref?.textContent) parts.push(ref.textContent);
+      }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  function getCaptionIconToken(btn) {
+    const text = (btn.textContent || "").toLowerCase();
+    if (
+      /\bclosed_caption_off\b/.test(text) ||
+      /\bclosed_caption_disabled\b/.test(text) ||
+      /\bsubtitles_off\b/.test(text)
+    ) {
+      return "off";
+    }
+    if (
+      /\bclosed_caption\b/.test(text) ||
+      /\bclosed_caption_add\b/.test(text) ||
+      /\bsubtitles\b/.test(text) ||
+      /\bspeech_to_text\b/.test(text) ||
+      /\bg_translate\b/.test(text) ||
+      /\btranslate\b/.test(text)
+    ) {
+      return "cc";
+    }
+    return "";
+  }
+
+  function isExcludedCaptionControl(label) {
+    return (
+      label.includes("setting") ||
+      label.includes("language") ||
+      label.includes("font") ||
+      label.includes("size") ||
+      label.includes("color") ||
+      label.includes("option") ||
+      label.includes("menu") ||
+      label.includes("format") ||
+      label.includes("background") ||
+      label.includes("customize")
+    );
+  }
+
+  function getButtonCombinedText(btn, doc) {
+    const label = getAccessibleButtonLabel(btn, doc);
+    const text = (btn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    return `${label} ${text}`.trim();
+  }
+
+  function isExplicitTurnOnCaptionsButton(btn, doc) {
+    if (btn.closest("#jotdown-overlay-root")) return false;
+    const combined = getButtonCombinedText(btn, doc);
+    if (isExcludedCaptionControl(combined)) return false;
+    if (combined.includes("translate speech")) return false;
+    return (
+      combined.includes("turn on captions") ||
+      combined.includes("turn on live captions") ||
+      combined.includes("show captions") ||
+      combined.includes("enable captions") ||
+      combined.includes("i-on ang mga caption")
+    );
+  }
+
+  function isExplicitTurnOffCaptionsButton(btn, doc) {
+    if (btn.closest("#jotdown-overlay-root")) return false;
+    const combined = getButtonCombinedText(btn, doc);
+    if (isExcludedCaptionControl(combined)) return false;
+    if (combined.includes("translate speech")) return false;
+    return (
+      combined.includes("turn off captions") ||
+      combined.includes("turn off live captions") ||
+      combined.includes("hide captions") ||
+      combined.includes("disable captions") ||
+      combined.includes("i-off ang mga caption")
+    );
+  }
+
+  function isMeetCaptionToggleButton(btn, doc) {
+    if (btn.closest("#jotdown-overlay-root")) return false;
+    const label = getAccessibleButtonLabel(btn, doc);
+    const combined = getButtonCombinedText(btn, doc);
+    if (isExcludedCaptionControl(label) || combined.includes("translate speech")) return false;
+
+    const iconTok = getCaptionIconToken(btn);
+    if (btn.getAttribute("jsname") === "r8qRAd") return true;
+    if (label.includes("caption") || label.includes("subtitle")) return true;
+
+    // 2026 Google Meet bottom toolbar uses the 文A (translate/captions) button!
+    // Only match translate/speech icons when located in the bottom call toolbar (never settings dialogs).
+    const rect = btn.getBoundingClientRect();
+    const inBottomBar = rect.top > (doc.defaultView?.innerHeight || window.innerHeight) * 0.65;
+    if (inBottomBar && (iconTok === "off" || iconTok === "cc" || label.includes("translat"))) {
+      return true;
+    }
+    return false;
+  }
+
+  function dispatchRealButtonClick(btn) {
+    try {
+      btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+      btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
+      btn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+    } catch {
+      // Fall back directly to native click
+    }
+    btn.click();
+  }
+
+  function isEditableElementFocused() {
+    const active = document.activeElement;
+    if (!active) return false;
+    const tag = active.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      Boolean(active.isContentEditable)
+    );
+  }
+
   function ensureMeetCaptionsEnabled() {
     if (!isMeetPage()) return;
     clearCaptionRetryTimers();
 
-    function tryClickCaptionButton() {
-      if (!isCapturing || hasDetectedCaptions) return true;
-      // Never click twice within 4s (Meet may not have updated aria state yet -> would toggle captions back off)
-      if (Date.now() - lastCaptionToggleAt < 4000) return true;
+    let hotkeyUsed = false;
+    let lastSubBarClickAt = 0;
 
+    function isCaptionConfirmedOn(docs) {
+      if (isMeetCaptionsRegionVisible(docs)) return true;
+      for (const doc of docs) {
+        const candidates = doc.querySelectorAll('button, [role="button"]');
+        for (const btn of candidates) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) continue;
+          // If an explicit "Turn on captions" button is visible (e.g. inside 2026 Meet's sub-bar), captions are NOT on yet!
+          if (isExplicitTurnOnCaptionsButton(btn, doc)) return false;
+        }
+        for (const btn of candidates) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) continue;
+          if (isExplicitTurnOffCaptionsButton(btn, doc)) return true;
+          // Legacy single-step Meet CC button (no submenu): aria-pressed="true" + caption label without aria-haspopup
+          if (
+            isMeetCaptionToggleButton(btn, doc) &&
+            btn.getAttribute("aria-pressed") === "true" &&
+            !btn.getAttribute("aria-haspopup") &&
+            !btn.getAttribute("aria-expanded")
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function tryClickCaptionButton() {
+      if (!isCapturing || hasDetectedCaptions) return "confirmed";
       try {
         const docs = getActiveDocuments();
-        for (const doc of docs) {
-          // Only match real clickable buttons — never generic [data-tooltip] wrappers or caption settings buttons
-          const buttons = Array.from(
-            doc.querySelectorAll(
-              'button[jsname="r8qRAd"], button[aria-label*="caption" i], button[aria-label*="subtitle" i], [role="button"][aria-label*="caption" i]'
-            )
-          );
-          for (const btn of buttons) {
-            if (btn.closest("#jotdown-overlay-root")) continue;
-            const label = (
-              btn.getAttribute("aria-label") ||
-              btn.getAttribute("data-tooltip") ||
-              ""
-            ).toLowerCase();
-            // Skip caption settings / language / formatting buttons
-            if (
-              label.includes("setting") ||
-              label.includes("language") ||
-              label.includes("font") ||
-              label.includes("size") ||
-              label.includes("color") ||
-              label.includes("translat") ||
-              label.includes("option") ||
-              label.includes("menu")
-            ) {
-              continue;
-            }
 
-            const pressed = btn.getAttribute("aria-pressed");
-            // Already enabled -> done
-            if (
-              pressed === "true" ||
-              label.includes("turn off") ||
-              label.includes("i-off") ||
-              label.includes("disable")
-            ) {
-              return true;
+        // Priority 1 (2026 Google Meet 2-step sub-bar): if an explicit "Turn on captions" button is visible, click it IMMEDIATELY!
+        // Uses its own cooldown so clicking the 文A toolbar button 300ms earlier NEVER blocks Step 2.
+        if (Date.now() - lastSubBarClickAt >= 2500) {
+          for (const doc of docs) {
+            const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
+            for (const btn of buttons) {
+              const rect = btn.getBoundingClientRect();
+              if (rect.width === 0 && rect.height === 0) continue;
+              if (isExplicitTurnOnCaptionsButton(btn, doc)) {
+                lastSubBarClickAt = Date.now();
+                lastCaptionToggleAt = Date.now();
+                dispatchRealButtonClick(btn);
+                return "clicked-enable";
+              }
             }
-            // Currently off -> click to enable
+          }
+        }
+
+        if (isCaptionConfirmedOn(docs)) {
+          return "confirmed";
+        }
+
+        // Priority 2: Click the bottom-bar CC / 文A toggle button (opens the 2026 sub-bar or directly enables legacy CC)
+        if (Date.now() - lastCaptionToggleAt < 3500) return "waiting";
+
+        for (const doc of docs) {
+          const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
+          for (const btn of buttons) {
+            const rect = btn.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) continue;
+            if (!isMeetCaptionToggleButton(btn, doc)) continue;
+            if (isExplicitTurnOffCaptionsButton(btn, doc)) return "confirmed";
+
+            const label = getAccessibleButtonLabel(btn, doc);
+            const iconTok = getCaptionIconToken(btn);
+            const pressed = btn.getAttribute("aria-pressed");
+            const expanded = btn.getAttribute("aria-expanded");
+
+            // If a menu trigger button is already expanded, wait for Priority 1 to click its sub-bar button
+            if (expanded === "true") return "waiting";
+
             if (
               pressed === "false" ||
               label.includes("turn on") ||
               label.includes("i-on") ||
               label.includes("enable") ||
+              label.includes("show caption") ||
+              iconTok === "off" ||
+              iconTok === "cc" ||
               btn.getAttribute("jsname") === "r8qRAd"
             ) {
               lastCaptionToggleAt = Date.now();
-              btn.click();
-              return true;
+              dispatchRealButtonClick(btn);
+              return "clicked-toolbar";
             }
           }
         }
       } catch {
         // Ignore
       }
-      return false;
+      return "not-found";
     }
 
-    if (!tryClickCaptionButton()) {
-      for (const delay of [500, 1500, 3000, 5500, 8500]) {
-        const tid = window.setTimeout(() => {
-          if (tryClickCaptionButton()) {
-            clearCaptionRetryTimers();
-          }
-        }, delay);
-        captionRetryTimers.push(tid);
+    function tryHotkeyFallback() {
+      if (!isCapturing || hasDetectedCaptions || hotkeyUsed) return;
+      if (Date.now() - lastCaptionHotkeyAt < 10000) return;
+      const docs = getActiveDocuments();
+      if (isCaptionConfirmedOn(docs)) return;
+      if (isEditableElementFocused()) return;
+
+      hotkeyUsed = true;
+      lastCaptionHotkeyAt = Date.now();
+      try {
+        const init = {
+          key: "c",
+          code: "KeyC",
+          keyCode: 67,
+          which: 67,
+          bubbles: true,
+          cancelable: true,
+        };
+        const target = document.body || document.documentElement;
+        target.dispatchEvent(new KeyboardEvent("keydown", init));
+        target.dispatchEvent(new KeyboardEvent("keyup", init));
+      } catch {
+        // Ignore
       }
+    }
+
+    const firstResult = tryClickCaptionButton();
+    if (firstResult === "confirmed") return;
+
+    // Fast 350ms follow-up for 2026 Google Meet's 2-step sub-bar ("文A" -> "Turn on captions"),
+    // plus verification & 'c' hotkey fallback if captions still aren't visible.
+    for (const delay of [350, 900, 1800, 3200, 5200]) {
+      const tid = window.setTimeout(() => {
+        if (!isCapturing || hasDetectedCaptions) {
+          clearCaptionRetryTimers();
+          return;
+        }
+        const status = tryClickCaptionButton();
+        if (status === "confirmed") {
+          clearCaptionRetryTimers();
+          return;
+        }
+        if (delay >= 3200 && status !== "clicked-enable" && status !== "clicked-toolbar") {
+          tryHotkeyFallback();
+        }
+      }, delay);
+      captionRetryTimers.push(tid);
     }
   }
 
@@ -1714,8 +1943,211 @@
         .modal-btn-stop:hover {
           background: #1e293b;
         }
+
+        .meet-prompt-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(15, 23, 42, 0.45);
+          backdrop-filter: blur(3px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 16px;
+          pointer-events: auto;
+          z-index: 2147483647;
+          animation: fadeIn 0.2s ease;
+        }
+
+        .meet-prompt-card {
+          position: relative;
+          width: 430px;
+          max-width: 100%;
+          background: #ffffff;
+          border: 1px solid #e5ddfb;
+          border-radius: 20px;
+          padding: 28px 26px 24px;
+          box-shadow: 0 24px 56px rgba(24, 22, 60, 0.28), 0 6px 18px rgba(95, 69, 219, 0.14);
+          pointer-events: auto;
+          animation: popUp 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+          color: #18163c;
+          text-align: center;
+        }
+
+        .meet-prompt-close {
+          position: absolute;
+          top: 14px;
+          right: 14px;
+          background: #f8fafc;
+          color: #64748b;
+          border: 1px solid #e2e8f0;
+          width: 30px;
+          height: 30px;
+          border-radius: 9px;
+          font-size: 14px;
+          font-weight: 600;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+
+        .meet-prompt-close:hover {
+          background: #f1f5f9;
+          color: #0f172a;
+        }
+
+        .meet-prompt-avatar {
+          width: 68px;
+          height: 68px;
+          border-radius: 18px;
+          object-fit: contain;
+          background: #f3ecff;
+          padding: 6px;
+          margin: 0 auto 14px;
+          display: block;
+          box-shadow: 0 4px 12px rgba(109, 40, 217, 0.12);
+        }
+
+        .meet-prompt-title {
+          font-size: 19px;
+          font-weight: 700;
+          color: #18163c;
+          line-height: 1.3;
+          letter-spacing: -0.02em;
+        }
+
+        .meet-prompt-desc {
+          font-size: 14px;
+          color: #475569;
+          line-height: 1.5;
+          margin-top: 8px;
+          padding: 0 6px;
+        }
+
+        .meet-prompt-field {
+          margin-top: 16px;
+          text-align: left;
+        }
+
+        .meet-prompt-label {
+          display: block;
+          font-size: 11px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+          color: #64748b;
+          margin-bottom: 6px;
+        }
+
+        .meet-prompt-input {
+          width: 100%;
+          padding: 10px 12px;
+          border-radius: 10px;
+          border: 1px solid #cbd5e1;
+          background: #ffffff;
+          color: #18163c;
+          font-size: 14px;
+          font-weight: 600;
+          outline: none;
+          font-family: inherit;
+        }
+
+        .meet-prompt-input:focus {
+          border-color: #6d28d9;
+          box-shadow: 0 0 0 3px rgba(109, 40, 217, 0.14);
+        }
+
+        .meet-prompt-consent {
+          display: flex;
+          align-items: flex-start;
+          gap: 10px;
+          margin-top: 14px;
+          padding: 11px 13px;
+          border-radius: 12px;
+          background: #f8f5ff;
+          border: 1px solid #e6dcff;
+          font-size: 13px;
+          color: #334155;
+          line-height: 1.45;
+          text-align: left;
+          cursor: pointer;
+        }
+
+        .meet-prompt-consent input {
+          width: 16px;
+          height: 16px;
+          margin-top: 2px;
+          accent-color: #6d28d9;
+          flex-shrink: 0;
+        }
+
+        .meet-prompt-notice-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-top: 10px;
+          font-size: 12px;
+          color: #64748b;
+        }
+
+        .meet-prompt-copy {
+          background: transparent;
+          border: 0;
+          color: #6d28d9;
+          font-size: 12px;
+          font-weight: 700;
+          padding: 2px 4px;
+          border-radius: 6px;
+        }
+
+        .meet-prompt-copy:hover {
+          background: #f3ecff;
+        }
+
+        .meet-prompt-actions {
+          display: grid;
+          grid-template-columns: 1fr 1.35fr;
+          gap: 10px;
+          margin-top: 20px;
+        }
+
+        .meet-prompt-later {
+          background: #ffffff;
+          color: #334155;
+          border: 1px solid #cbd5e1;
+          padding: 11px 16px;
+          border-radius: 12px;
+          font-size: 14px;
+          font-weight: 600;
+        }
+
+        .meet-prompt-later:hover {
+          background: #f8fafc;
+          color: #0f172a;
+        }
+
+        .meet-prompt-use {
+          background: linear-gradient(155deg, #742bd5, #5918bb);
+          color: #ffffff;
+          border: 0;
+          padding: 11px 18px;
+          border-radius: 12px;
+          font-size: 14px;
+          font-weight: 700;
+          box-shadow: 0 4px 12px rgba(95, 69, 219, 0.28);
+        }
+
+        .meet-prompt-use:hover:not(:disabled) {
+          background: #4517a9;
+        }
+
+        .meet-prompt-use:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
       </style>
       <div id="pill-slot"></div>
+      <div id="prompt-slot"></div>
       <div id="modal-slot"></div>
     `;
 
@@ -1787,6 +2219,8 @@
     if (showConfirmModal) {
       showConfirmModal = false;
       renderStopConfirmation();
+    } else if (showMeetJoinPrompt) {
+      dismissMeetJoinPrompt(true);
     }
   }
 
@@ -1998,6 +2432,7 @@
 
       isCapturing = true;
       isPaused = false;
+      dismissMeetJoinPrompt(false);
       seconds = 0;
       slideCount = 0;
       wordCount = 0;
@@ -2116,6 +2551,256 @@
     }
   }
 
+  function getMeetRoomCode() {
+    try {
+      const seg = (window.location.pathname || "").replace(/^\/+/, "").split("/")[0] || "";
+      return seg.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+
+  function isMeetRoomUrl() {
+    if (!isMeetPage()) return false;
+    const code = getMeetRoomCode();
+    return /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(code) || /^jot-test/i.test(code);
+  }
+
+  function isInActiveMeetCall() {
+    if (!isMeetRoomUrl()) return false;
+    try {
+      const fastSelectors = [
+        'button[aria-label*="Leave call" i]',
+        'button[aria-label*="End call" i]',
+        'button[aria-label*="Present now" i]',
+        'button[aria-label*="Share screen" i]',
+        'button[aria-label*="Turn on captions" i]',
+        'button[aria-label*="Turn off captions" i]',
+        'button[jsname="r8qRAd"]',
+        'button[jsname="CQylAd"]',
+        '[data-call-ended="false"]',
+      ];
+      for (const sel of fastSelectors) {
+        const el = document.querySelector(sel);
+        if (el && !el.closest("#jotdown-overlay-root")) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) return true;
+        }
+      }
+      // Also match modern Google Meet toolbar buttons using aria-labelledby tooltips or Material icon tokens
+      const buttons = document.querySelectorAll('button, [role="button"]');
+      for (const btn of buttons) {
+        if (btn.closest("#jotdown-overlay-root")) continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        const label = getAccessibleButtonLabel(btn, document);
+        const rawText = (btn.textContent || "").toLowerCase();
+        if (
+          label.includes("leave call") ||
+          label.includes("end call") ||
+          label.includes("present now") ||
+          label.includes("share screen") ||
+          label.includes("turn on caption") ||
+          label.includes("turn off caption") ||
+          /\b(?:call_end|closed_caption_off|closed_caption|present_to_all)\b/.test(rawText)
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  function getPromptDismissKey() {
+    return `jotdown-meet-prompt-dismissed:${getMeetRoomCode()}`;
+  }
+
+  function isMeetPromptDismissed() {
+    try {
+      return sessionStorage.getItem(getPromptDismissKey()) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissMeetJoinPrompt(persist = true) {
+    showMeetJoinPrompt = false;
+    meetPromptConsentChecked = false;
+    meetPromptCopied = false;
+    if (meetPromptPollTimer) {
+      window.clearInterval(meetPromptPollTimer);
+      meetPromptPollTimer = null;
+    }
+    if (persist) {
+      try {
+        sessionStorage.setItem(getPromptDismissKey(), "1");
+      } catch {}
+      sendBgMessage({ action: "MEET_CALL_STATUS", state: "idle" }).catch(() => {});
+    }
+    renderMeetJoinPrompt();
+  }
+
+  function renderMeetJoinPrompt() {
+    if (!shadowRoot) return;
+    const slot = shadowRoot.getElementById("prompt-slot");
+    if (!slot) return;
+
+    if (!showMeetJoinPrompt || isCapturing) {
+      slot.innerHTML = "";
+      return;
+    }
+
+    const mascotUrl =
+      typeof chrome !== "undefined" && chrome.runtime?.getURL
+        ? chrome.runtime.getURL("jot/02_Ready_to_Record.bubble.webp")
+        : "";
+    const logoFallback =
+      typeof chrome !== "undefined" && chrome.runtime?.getURL
+        ? chrome.runtime.getURL("logo.png")
+        : "";
+    const escapedSubject = (meetPromptSubject || "Computer science")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+    // Single-modal Workflow 1: complete confirmation & direct start right in the center of Meet (ZERO double popup!)
+    slot.innerHTML = `
+      <div id="meet-prompt-backdrop" class="meet-prompt-backdrop">
+        <div id="jotdown-meet-prompt" class="meet-prompt-card" role="dialog" aria-modal="true" aria-label="Capture this lecture with JotDown">
+          <button id="prompt-btn-close" class="meet-prompt-close" title="Dismiss for this meeting" aria-label="Dismiss">✕</button>
+          ${mascotUrl ? `<img class="meet-prompt-avatar" src="${mascotUrl}" onerror="this.src='${logoFallback}'" alt="" />` : ""}
+          <div class="meet-prompt-title">Capture this lecture with JotDown?</div>
+          <div class="meet-prompt-desc">Auto-enables captions and saves slides &amp; notes privately on your device.</div>
+
+          <div class="meet-prompt-field">
+            <label class="meet-prompt-label" for="prompt-subject-input">Course / Subject</label>
+            <input id="prompt-subject-input" class="meet-prompt-input" type="text" value="${escapedSubject}" placeholder="e.g. HCI, Data Analysis..." />
+          </div>
+
+          <label class="meet-prompt-consent">
+            <input id="prompt-consent-check" type="checkbox" ${meetPromptConsentChecked ? "checked" : ""} />
+            <span>The instructor has allowed capture for personal study.</span>
+          </label>
+
+          <div class="meet-prompt-notice-row">
+            <span>Need to notify the class?</span>
+            <button id="prompt-btn-copy" type="button" class="meet-prompt-copy">${meetPromptCopied ? "Copied ✓" : "Copy notice"}</button>
+          </div>
+
+          <div class="meet-prompt-actions">
+            <button id="prompt-btn-later" type="button" class="meet-prompt-later">Not now</button>
+            <button id="prompt-btn-start-direct" type="button" class="meet-prompt-use" ${meetPromptConsentChecked ? "" : "disabled"}>Start Capture</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const backdrop = shadowRoot.getElementById("meet-prompt-backdrop");
+    if (backdrop) {
+      backdrop.onclick = (e) => {
+        if (e.target === backdrop) dismissMeetJoinPrompt(true);
+      };
+    }
+
+    const closeBtn = shadowRoot.getElementById("prompt-btn-close");
+    if (closeBtn) closeBtn.onclick = () => dismissMeetJoinPrompt(true);
+
+    const laterBtn = shadowRoot.getElementById("prompt-btn-later");
+    if (laterBtn) laterBtn.onclick = () => dismissMeetJoinPrompt(true);
+
+    const subjectInput = shadowRoot.getElementById("prompt-subject-input");
+    if (subjectInput) {
+      subjectInput.oninput = (e) => {
+        meetPromptSubject = e.target.value;
+      };
+      subjectInput.onkeydown = (e) => {
+        e.stopPropagation();
+      };
+    }
+
+    const consentBox = shadowRoot.getElementById("prompt-consent-check");
+    if (consentBox) {
+      consentBox.onchange = (e) => {
+        meetPromptConsentChecked = Boolean(e.target.checked);
+        const startDirectBtn = shadowRoot.getElementById("prompt-btn-start-direct");
+        if (startDirectBtn) startDirectBtn.disabled = !meetPromptConsentChecked;
+      };
+    }
+
+    const copyBtn = shadowRoot.getElementById("prompt-btn-copy");
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(
+            "I'm capturing captions and shared slides with JotDown for personal study."
+          );
+          meetPromptCopied = true;
+          copyBtn.textContent = "Copied ✓";
+          window.setTimeout(() => {
+            meetPromptCopied = false;
+            if (copyBtn.isConnected) copyBtn.textContent = "Copy notice";
+          }, 2000);
+        } catch {}
+      };
+    }
+
+    const startDirectBtn = shadowRoot.getElementById("prompt-btn-start-direct");
+    if (startDirectBtn) {
+      startDirectBtn.onclick = async () => {
+        if (!meetPromptConsentChecked) return;
+        startDirectBtn.disabled = true;
+        startDirectBtn.textContent = "Starting…";
+        const cleanedSubject = (meetPromptSubject || "").trim() || "Computer science";
+        try {
+          if (chrome.storage?.local) {
+            await chrome.storage.local.set({ subject: cleanedSubject });
+          }
+        } catch {}
+        const res = await startCaptureSession(cleanedSubject);
+        if (res?.status !== "started") {
+          startDirectBtn.disabled = false;
+          startDirectBtn.textContent = "Start Capture";
+          showToast("Could not start capture. Please try again.");
+        }
+      };
+    }
+  }
+
+  function startMeetJoinWatcher() {
+    if (!isMeetPage() || isCapturing) return;
+    if (meetPromptPollTimer) return;
+
+    const checkAndShowPrompt = () => {
+      if (isCapturing || showMeetJoinPrompt) return;
+      if (!isMeetRoomUrl() || isMeetPromptDismissed()) return;
+      if (!isInActiveMeetCall()) return;
+
+      const showNow = (savedSubject) => {
+        if (isCapturing || showMeetJoinPrompt || isMeetPromptDismissed()) return;
+        if (savedSubject) meetPromptSubject = savedSubject;
+        createHost();
+        showMeetJoinPrompt = true;
+        renderMeetJoinPrompt();
+        sendBgMessage({ action: "MEET_CALL_STATUS", state: "prompt" }).catch(() => {});
+      };
+
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.get(["isCapturing", "subject"], (st) => {
+          if (!st?.isCapturing) showNow(st?.subject);
+        });
+      } else {
+        showNow();
+      }
+    };
+
+    // Short delay so Meet toolbar finishes mounting; stays lightweight to catch SPA navigation from meet.google.com/ -> /xxx-yyyy-zzz
+    window.setTimeout(checkAndShowPrompt, 1200);
+    meetPromptPollTimer = window.setInterval(checkAndShowPrompt, 2500);
+  }
+
   function cleanupSession() {
     stopCaptionScraper();
     stopSlideDetector();
@@ -2132,6 +2817,11 @@
   // Extension runtime wiring
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (message.action === "DISMISS_MEET_PROMPT") {
+        if (showMeetJoinPrompt) dismissMeetJoinPrompt(false);
+        sendResponse({ status: "dismissed" });
+        return false;
+      }
       if (message.action !== "START_CONFIRMED_CAPTURE") return;
       if (message.permissionConfirmed !== true) {
         sendResponse({ status: "permission_required" });
@@ -2142,6 +2832,9 @@
         .catch(() => sendResponse({ status: "error" }));
       return true;
     });
+
+    // Always start the Anti-Forgot Meet call watcher independently (never blocked if GET_TAB_ID wakes service worker late)
+    startMeetJoinWatcher();
 
     // Restore active capture if this tab was reloaded mid-session
     chrome.runtime.sendMessage({ action: "GET_TAB_ID" }, (res) => {
@@ -2166,6 +2859,7 @@
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               isCapturing = true;
               isPaused = Boolean(result.isPaused);
+              dismissMeetJoinPrompt(false);
               activeLectureId = result.activeLectureId;
               activeSlideId = result.activeSlideId || null;
               slideCount = result.slideCount || 0;
@@ -2189,6 +2883,9 @@
         if (areaName !== "local") return;
         if (changes.audioFallbackActive) {
           audioFallbackActive = Boolean(changes.audioFallbackActive.newValue);
+        }
+        if (changes.isCapturing && changes.isCapturing.newValue === true && showMeetJoinPrompt) {
+          dismissMeetJoinPrompt(false);
         }
         if (changes.isCapturing && changes.isCapturing.newValue === false) {
           cleanupSession();

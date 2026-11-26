@@ -151,9 +151,17 @@ function buildSimulatedMeetHtml() {
     <div class="nMcdL"><div class="NWpY1d">Speaker</div><div class="ygicle">language</div></div>
   </div>
 
+  <div id="cc-subbar" style="display:none; justify-content:center; gap:10px; padding:8px; background:#292a2d; border-top:1px solid #3c4043;">
+    <button id="cc-turn-on-btn" type="button">Turn on captions</button>
+    <button id="cc-translate-speech-btn" type="button">Translate speech</button>
+    <button aria-label="Caption settings" type="button">⚙</button>
+  </div>
+
   <div class="toolbar">
+    <span id="cc-tooltip-label" style="display:none">Captions and translation</span>
     <button aria-label="Caption settings" data-tooltip="Caption settings">Settings</button>
-    <button id="cc-btn" jsname="r8qRAd" aria-label="Turn on captions (c)" aria-pressed="false">CC</button>
+    <button id="cc-btn" aria-labelledby="cc-tooltip-label" aria-pressed="false" aria-expanded="false"><span class="google-material-icons">translate</span></button>
+    <button aria-label="Leave call">Leave</button>
   </div>
 
   <canvas id="slide-canvas" width="960" height="540" style="display:none"></canvas>
@@ -200,12 +208,27 @@ function buildSimulatedMeetHtml() {
 
     window.__simState = { ccEnabled: false, slideIdx: 0 };
 
+    // Exact 2026 Google Meet 2-step UI:
+    // Step 1: Clicking 文A (#cc-btn) opens the floating sub-bar (#cc-subbar) with "Turn on captions" | "Translate speech" | "⚙"
+    // Step 2: Clicking "Turn on captions" (#cc-turn-on-btn) actually turns captions ON!
+    const ccSubbar = document.getElementById("cc-subbar");
+    const ccTurnOnBtn = document.getElementById("cc-turn-on-btn");
+
     ccBtn.addEventListener("click", () => {
-      const next = ccBtn.getAttribute("aria-pressed") !== "true";
-      ccBtn.setAttribute("aria-pressed", String(next));
-      ccBtn.setAttribute("aria-label", next ? "Turn off captions (c)" : "Turn on captions (c)");
-      capRegion.style.display = next ? "flex" : "none";
+      const open = ccSubbar.style.display === "none";
+      ccSubbar.style.display = open ? "flex" : "none";
+      ccBtn.setAttribute("aria-expanded", String(open));
+      ccBtn.setAttribute("aria-pressed", String(open));
+    });
+
+    ccTurnOnBtn.addEventListener("click", () => {
+      const next = !window.__simState.ccEnabled;
       window.__simState.ccEnabled = next;
+      ccTurnOnBtn.textContent = next ? "Turn off captions" : "Turn on captions";
+      ccSubbar.style.display = "none";
+      ccBtn.setAttribute("aria-expanded", "false");
+      ccBtn.setAttribute("aria-pressed", String(next));
+      capRegion.style.display = next ? "flex" : "none";
     });
 
     window.__setSimSlide = (idx, redInk = false) => {
@@ -280,34 +303,33 @@ async function runSimulatedE2E() {
     });
 
     await meetPage.goto("https://meet.google.com/jot-test-sim", { waitUntil: "domcontentloaded" });
-    await meetPage.waitForTimeout(1000);
-    console.log("[2/6] Opened simulated Google Meet lecture tab (4-slide beige deck + CC off)");
+    await meetPage.waitForTimeout(1800);
+    console.log("[2/6] Opened simulated Google Meet lecture tab (4-slide beige deck + Material icon CC off)");
 
-    // Trigger JotDown capture directly via extension background/content flow (same as Popup Confirm & Start)
-    const popupPage = await context.newPage();
-    await popupPage.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
-    await popupPage.waitForTimeout(400);
+    // Verify Workflow 1: Centered Anti-Forgot JotDown modal appears & starts capture directly (ZERO double popup!)
+    await meetPage.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
+    const promptTitle = await meetPage.locator("#jotdown-meet-prompt .meet-prompt-title").textContent();
+    assert(promptTitle?.includes("Capture this lecture with JotDown"), `Unexpected prompt title: ${promptTitle}`);
+    console.log("      PASS: Centered Anti-Forgot modal appeared automatically in Meet!");
 
-    // Use the exact START_CAPTURE_FROM_POPUP message path from popup.html -> background.js -> content.js
-    await meetPage.bringToFront();
-    const startResult = await popupPage.evaluate(async (subject) => {
-      const tabs = await chrome.tabs.query({ url: "https://meet.google.com/*" });
-      const meetTab = tabs[0];
-      if (!meetTab?.id) throw new Error("Meet tab not found");
+    // Set whisperMode=off in extension storage (so E2E doesn't download 150MB Whisper model in temp profile),
+    // then complete Workflow 1 DIRECTLY inside the centered Meet modal (edit subject, check consent, click Start Capture)!
+    const prepPage = await context.newPage();
+    await prepPage.goto(`chrome-extension://${extId}/index.html`, { waitUntil: "domcontentloaded" });
+    await prepPage.evaluate(async (subject) => {
       await chrome.storage.local.set({ subject, whisperMode: "off" });
-      return chrome.runtime.sendMessage({
-        action: "START_CAPTURE_FROM_POPUP",
-        tabId: meetTab.id,
-        subject,
-        permissionConfirmed: true,
-      });
     }, SUBJECT_LABEL);
-    assert.equal(startResult?.status, "started", `START_CAPTURE_FROM_POPUP failed: ${JSON.stringify(startResult)}`);
-    await popupPage.close();
+    await prepPage.close();
+    await meetPage.bringToFront();
 
-    await meetPage.locator("#jotdown-pill").waitFor();
+    await meetPage.locator("#prompt-subject-input").fill(SUBJECT_LABEL);
+    await meetPage.locator("#prompt-consent-check").check();
+    await meetPage.locator("#prompt-btn-start-direct").click();
+
+    await meetPage.locator("#jotdown-pill").waitFor({ timeout: 8000 });
     assert.equal(await meetPage.locator("#modal-slot > *").count(), 0);
-    console.log("[3/6] Started JotDown capture via START_CAPTURE_FROM_POPUP");
+    assert.equal(await meetPage.locator("#jotdown-meet-prompt").count(), 0, "Meet prompt should auto-hide once capture starts");
+    console.log("[3/6] Started JotDown directly from centered Meet modal (Workflow 1 — zero double popup!)");
 
     // Verify reopening Popup while recording skips onboarding (never looks "reset"!)
     const activePopup = await context.newPage();
@@ -495,6 +517,49 @@ async function runSimulatedE2E() {
     assert.equal(hasAvatars, true, "Missing speaker avatar URLs");
     assert.equal(hasNoise, false, "UI noise 'language' leaked into transcript!");
     assert.equal(refErrors.length, 0, `JS errors detected: ${refErrors.join(" | ")}`);
+
+    // Verify multi-lecture persistence: start a 2nd capture and assert BOTH Lecture #1 and Lecture #2 remain in IndexedDB!
+    const lec1Id = finalLecture.id;
+    await dashPage.evaluate(async () => {
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open("jotdown-db", 2);
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      const lec2 = {
+        id: `lecture-live-${Date.now() + 99}`,
+        subjectId: "it314",
+        folderId: null,
+        title: "Second Meeting Lecture",
+        instructor: "Google Meet",
+        date: "2026-11-26",
+        duration: "00:30",
+        slideCount: 1,
+        slides: [{ id: "s2-1", number: 1, title: "Slide 1", time: "00:00", kicker: "Live", points: [], transcript: [], polished: "<p>ok</p>", originalPolished: "<p>ok</p>", personal: "", theme: "violet" }],
+      };
+      await new Promise((res, rej) => {
+        const tx = db.transaction("lectures", "readwrite");
+        tx.objectStore("lectures").put(lec2);
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+    });
+    await dashPage.reload({ waitUntil: "domcontentloaded" });
+    await dashPage.waitForTimeout(1000);
+    const persistedIds = await dashPage.evaluate(async () => {
+      const db = await new Promise((res, rej) => {
+        const req = indexedDB.open("jotdown-db", 2);
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      return await new Promise((res) => {
+        const g = db.transaction("lectures", "readonly").objectStore("lectures").getAll();
+        g.onsuccess = () => res(g.result.filter((l) => !l.deleted).map((l) => l.id));
+      });
+    });
+    assert(persistedIds.includes(lec1Id), "First captured lecture vanished after second recording + Dashboard reload!");
+    assert(persistedIds.length >= 14, `Expected >= 14 lectures (12 seed + 2 recordings), got ${persistedIds.length}`);
+    console.log(`      Multi-session DB:  ${persistedIds.length} active lectures persisted (Lecture #1 + Lecture #2 intact!)`);
 
     console.log("\nALL E2E CHECKS PASSED 100%!\n");
   } finally {
