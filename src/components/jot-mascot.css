@@ -1,0 +1,41 @@
+.jot-mascot {
+  --jot-size: 132px;
+  position: relative;
+  display: block;
+  width: var(--jot-size);
+  height: var(--jot-size);
+  margin-inline: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.jot-mascot img,
+.jot-mascot-body {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.jot-mascot-body { transform-origin: 49.4% 85%; }
+.jot-mascot-shadow { transform-origin: 49.4% 86.5%; }
+.jot-mascot-wave { transform-origin: 49.43% 46.49%; }
+
+.jot-mascot-halo {
+  position: absolute;
+  left: 49.43%;
+  top: 46.49%;
+  width: 144%;
+  height: 144%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #fff0 50%, #ffffffd9 53.5%, #efe5ffa6 57%, #cdb8ff5c 64%, #a98af92e 73%, #a98af900 84%);
+  filter: blur(calc(var(--jot-size) * 0.014));
+}
+
+.jot-mascot[data-mood="error"] .jot-mascot-halo { opacity: 0.45; }
