@@ -442,33 +442,6 @@ export default function Popup() {
                   />
                 </div>
 
-                {/* Hybrid Local Whisper Verification Mode */}
-                <div className="bg-slate-50/70 border border-slate-200/80 rounded-lg p-3">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="whisper-mode-select" className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase block">
-                      Hybrid Whisper Assist
-                    </label>
-                    <span className="text-[10px] font-medium text-indigo-600">On-Device</span>
-                  </div>
-                  <select
-                    id="whisper-mode-select"
-                    value={whisperMode}
-                    onChange={(e) => {
-                      const next = e.target.value as "auto" | "live" | "post" | "off";
-                      setWhisperMode(next);
-                      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-                        chrome.storage.local.set({ whisperMode: next });
-                      }
-                    }}
-                    className="mt-1.5 w-full text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md px-2 py-1.5 outline-none focus:border-indigo-600 cursor-pointer"
-                  >
-                    <option value="auto">Adaptive (WebGPU Live / CPU Post-Lecture)</option>
-                    <option value="live">Live Assist (Verify gibberish live)</option>
-                    <option value="post">Post-Lecture Only (Zero live CPU load)</option>
-                    <option value="off">Off (Google Meet captions only)</option>
-                  </select>
-                </div>
-
                 {/* Non-Meet Tab Warning */}
                 {!isMeetTab && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
