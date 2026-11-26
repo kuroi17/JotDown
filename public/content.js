@@ -99,10 +99,13 @@
   // Modal & anti-forget Meet prompt states
   let showConfirmModal = false;
   let showMeetJoinPrompt = false;
+  let meetPromptStep = "invitation";
   let meetPromptConsentChecked = false;
   let meetPromptSubject = "Computer science";
-  let meetPromptCopied = false;
+  let meetPromptReturnFocus = null;
+  let disposeMeetPromptMascot = null;
   let meetPromptPollTimer = null;
+  const MEET_PROMPT_NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
   let lastCaptionHotkeyAt = 0;
 
   // Draggable pill state
@@ -2141,203 +2144,344 @@
         .meet-prompt-backdrop {
           position: fixed;
           inset: 0;
-          background: rgba(15, 23, 42, 0.45);
-          backdrop-filter: blur(3px);
-          display: flex;
-          align-items: center;
-          justify-content: center;
+          display: grid;
+          place-items: center;
           padding: 16px;
+          background: rgba(24, 22, 42, 0.48);
+          backdrop-filter: blur(5px);
           pointer-events: auto;
           z-index: 2147483647;
           animation: fadeIn 0.2s ease;
         }
 
         .meet-prompt-card {
+          --meet-prompt-accent: #6216ca;
+          --meet-prompt-text: #171633;
+          --meet-prompt-muted: #505471;
+          --meet-prompt-line: #d9d6eb;
+          --meet-prompt-heading-size: 22px;
+          --meet-prompt-subheading-size: 16px;
+          --meet-prompt-description-size: 14px;
+          --meet-prompt-padding: 16px;
+          --meet-prompt-gap: 13px;
+          --meet-prompt-mascot-height: 127px;
+          --meet-prompt-mascot-size: 147px;
+          --meet-prompt-button-height: 46px;
+          --meet-prompt-icon-size: 44px;
+          --meet-prompt-info-padding: 8px;
+          --meet-prompt-info-gap: 8px;
+          --meet-prompt-permission-gap: 17px;
           position: relative;
-          width: 430px;
-          max-width: 100%;
-          background: #ffffff;
-          border: 1px solid #e5ddfb;
+          inline-size: min(100%, 360px);
+          max-block-size: calc(100dvh - 32px);
+          overflow: auto;
+          scrollbar-width: none;
+          padding: var(--meet-prompt-padding) 18px;
+          border: 1px solid #e6e0ef;
           border-radius: 20px;
-          padding: 28px 26px 24px;
-          box-shadow: 0 24px 56px rgba(24, 22, 60, 0.28), 0 6px 18px rgba(95, 69, 219, 0.14);
-          pointer-events: auto;
-          animation: popUp 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-          color: #18163c;
+          background: linear-gradient(150deg, #fdfaff, #f8f4fc);
+          box-shadow: 0 20px 48px rgba(25, 18, 49, 0.28);
+          color: var(--meet-prompt-text);
+          color-scheme: light;
+          font: var(--meet-prompt-description-size)/1.35 "Segoe UI", system-ui, sans-serif;
+          -webkit-font-smoothing: antialiased;
           text-align: center;
+          outline: none;
+          animation: popUp 0.22s ease;
+        }
+
+        @media (max-height: 700px) {
+          .meet-prompt-card {
+            --meet-prompt-padding: 12px;
+            --meet-prompt-gap: 8px;
+            --meet-prompt-mascot-height: 91px;
+            --meet-prompt-mascot-size: 111px;
+            --meet-prompt-button-height: 44px;
+            --meet-prompt-icon-size: 36px;
+            --meet-prompt-info-padding: 5px;
+            --meet-prompt-info-gap: 6px;
+            --meet-prompt-permission-gap: 12px;
+          }
+        }
+
+        .meet-prompt-panel { animation: meetPromptStepIn 0.18s ease; }
+
+        @keyframes meetPromptStepIn {
+          from { opacity: 0; transform: translateY(6px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+
+        .meet-prompt-card button:focus-visible,
+        .meet-prompt-card input:focus-visible {
+          outline: 2px solid #9b6ce9;
+          outline-offset: 2px;
         }
 
         .meet-prompt-close {
           position: absolute;
           top: 14px;
-          right: 14px;
-          background: #f8fafc;
-          color: #64748b;
-          border: 1px solid #e2e8f0;
-          width: 30px;
-          height: 30px;
-          border-radius: 9px;
-          font-size: 14px;
-          font-weight: 600;
+          right: 16px;
+          z-index: 1;
+          display: grid;
+          width: 32px;
+          height: 32px;
+          place-items: center;
+          border: 1px solid #e1deef;
+          border-radius: 11px;
+          background: #f3f0fa;
+          color: var(--meet-prompt-muted);
+        }
+
+        .meet-prompt-close:hover { background: #eae4f7; }
+
+        .meet-prompt-mascot {
           display: flex;
           align-items: center;
           justify-content: center;
+          block-size: var(--meet-prompt-mascot-height);
+          margin: 0 auto;
+          contain: size layout;
         }
 
-        .meet-prompt-close:hover {
-          background: #f1f5f9;
-          color: #0f172a;
+        .meet-prompt-card[data-step="invitation"] .meet-prompt-mascot {
+          --meet-prompt-mascot-size: calc(var(--meet-prompt-mascot-height) - 8px);
+          margin-bottom: var(--meet-prompt-gap);
         }
 
-        .meet-prompt-avatar {
-          width: 68px;
-          height: 68px;
-          border-radius: 18px;
-          object-fit: contain;
-          background: #f3ecff;
-          padding: 6px;
-          margin: 0 auto 14px;
-          display: block;
-          box-shadow: 0 4px 12px rgba(109, 40, 217, 0.12);
+        .meet-prompt-mascot-art {
+          position: relative;
+          inline-size: var(--meet-prompt-mascot-size);
+          block-size: var(--meet-prompt-mascot-size);
+          pointer-events: none;
+        }
+
+        .meet-prompt-mascot-art img, .meet-prompt-mascot-body {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+        }
+
+        .meet-prompt-mascot-body { transform-origin: 49.4% 85%; }
+        .meet-prompt-mascot-shadow { transform-origin: 49.4% 86.5%; }
+        .meet-prompt-mascot-halo {
+          position: absolute;
+          left: 49.43%;
+          top: 46.49%;
+          width: 144%;
+          height: 144%;
+          translate: -50% -50%;
+          border-radius: 50%;
+          background: radial-gradient(closest-side, #fff0 50%, #ffffffd9 53.5%, #efe5ffa6 57%, #cdb8ff5c 64%, #a98af92e 73%, #a98af900 84%);
+          filter: blur(calc(var(--meet-prompt-mascot-size) * 0.014));
+          opacity: 0.36;
         }
 
         .meet-prompt-title {
-          font-size: 19px;
-          font-weight: 700;
-          color: #18163c;
-          line-height: 1.3;
-          letter-spacing: -0.02em;
+          color: var(--meet-prompt-text);
+          font-size: var(--meet-prompt-heading-size);
+          font-weight: 760;
+          line-height: 1.16;
+          letter-spacing: -0.045em;
+        }
+
+        .meet-prompt-card[data-step="invitation"] .meet-prompt-title {
+          max-width: 260px;
+          margin-inline: auto;
         }
 
         .meet-prompt-desc {
-          font-size: 14px;
-          color: #475569;
-          line-height: 1.5;
-          margin-top: 8px;
-          padding: 0 6px;
+          margin-top: 6px;
+          color: var(--meet-prompt-muted);
+          font-size: var(--meet-prompt-description-size);
         }
 
-        .meet-prompt-field {
-          margin-top: 16px;
+        .meet-prompt-card[data-step="invitation"] .meet-prompt-desc {
+          max-width: 280px;
+          margin-inline: auto;
+        }
+
+        .meet-prompt-info-cards {
+          display: grid;
+          gap: var(--meet-prompt-info-gap);
+          margin-top: var(--meet-prompt-gap);
           text-align: left;
         }
 
-        .meet-prompt-label {
-          display: block;
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-          color: #64748b;
-          margin-bottom: 6px;
+        .meet-prompt-info-card {
+          display: flex;
+          align-items: center;
+          gap: 13px;
+          padding: var(--meet-prompt-info-padding) 13px;
+          border-radius: 14px;
+          background: #f0e9fa;
         }
+
+        .meet-prompt-info-icon {
+          display: grid;
+          flex: 0 0 var(--meet-prompt-icon-size);
+          block-size: var(--meet-prompt-icon-size);
+          place-items: center;
+          border-radius: 10px;
+          background: #e8dcf8;
+          color: var(--meet-prompt-accent);
+        }
+
+        .meet-prompt-info-icon svg { width: 56%; height: 56%; }
+
+        .meet-prompt-info-card h3,
+        .meet-prompt-notice strong {
+          font-size: var(--meet-prompt-subheading-size);
+          font-weight: 740;
+          line-height: 1.2;
+        }
+
+        .meet-prompt-info-card p { margin-top: 2px; line-height: 1.33; }
+
+        .meet-prompt-note {
+          margin: var(--meet-prompt-gap) auto 0;
+          max-width: 296px;
+          color: var(--meet-prompt-muted);
+          font-size: 13px;
+        }
+
+        .meet-prompt-field {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-top: 4px;
+          padding: 7px 14px;
+          border: 1px solid var(--meet-prompt-line);
+          border-radius: 14px;
+          text-align: left;
+        }
+
+        .meet-prompt-field > div { flex: 1; min-width: 0; }
+        .meet-prompt-label { display: block; color: var(--meet-prompt-muted); line-height: 1.25; }
 
         .meet-prompt-input {
+          display: block;
           width: 100%;
-          padding: 10px 12px;
-          border-radius: 10px;
-          border: 1px solid #cbd5e1;
-          background: #ffffff;
-          color: #18163c;
-          font-size: 14px;
-          font-weight: 600;
-          outline: none;
+          min-width: 0;
+          padding: 0;
+          border: 0;
+          background: transparent;
+          color: inherit;
+          caret-color: var(--meet-prompt-accent);
           font-family: inherit;
+          font-size: var(--meet-prompt-subheading-size);
+          font-weight: 700;
+          line-height: 1.4;
+          text-overflow: ellipsis;
         }
 
-        .meet-prompt-input:focus {
-          border-color: #6d28d9;
-          box-shadow: 0 0 0 3px rgba(109, 40, 217, 0.14);
-        }
+        .meet-prompt-input:read-only { cursor: default; }
+        .meet-prompt-card .meet-prompt-input:focus-visible { outline: none; }
 
         .meet-prompt-consent {
           display: flex;
           align-items: flex-start;
           gap: 10px;
-          margin-top: 14px;
-          padding: 11px 13px;
-          border-radius: 12px;
-          background: #f8f5ff;
-          border: 1px solid #e6dcff;
-          font-size: 13px;
-          color: #334155;
-          line-height: 1.45;
+          margin-top: var(--meet-prompt-permission-gap);
+          padding-inline: 7px;
+          color: var(--meet-prompt-text);
           text-align: left;
           cursor: pointer;
         }
 
         .meet-prompt-consent input {
-          width: 16px;
-          height: 16px;
+          flex: none;
+          width: 17px;
+          height: 17px;
           margin-top: 2px;
-          accent-color: #6d28d9;
-          flex-shrink: 0;
+          accent-color: var(--meet-prompt-accent);
         }
 
-        .meet-prompt-notice-row {
-          display: flex;
+        .meet-prompt-notice {
+          display: grid;
+          gap: 5px;
+          margin-top: var(--meet-prompt-permission-gap);
+          padding: 10px 14px 8px;
+          border-radius: 14px;
+          background: #f0e8fa;
+          text-align: left;
+        }
+
+        .meet-prompt-notice p { font-style: italic; }
+
+        .meet-prompt-text-button {
+          display: inline-flex;
           align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          margin-top: 10px;
-          font-size: 12px;
-          color: #64748b;
-        }
-
-        .meet-prompt-copy {
-          background: transparent;
-          border: 0;
-          color: #6d28d9;
-          font-size: 12px;
-          font-weight: 700;
-          padding: 2px 4px;
+          justify-content: center;
+          gap: 6px;
+          min-height: 29px;
+          padding: 2px 5px;
           border-radius: 6px;
+          background: transparent;
+          color: var(--meet-prompt-accent);
+          font-size: var(--meet-prompt-description-size);
+          font-weight: 700;
         }
 
-        .meet-prompt-copy:hover {
-          background: #f3ecff;
-        }
+        .meet-prompt-text-button:hover:not(:disabled) { background: #e9dcfb; }
+        .meet-prompt-notice .meet-prompt-text-button { justify-self: end; margin-top: 3px; }
 
         .meet-prompt-actions {
           display: grid;
-          grid-template-columns: 1fr 1.35fr;
+          grid-template-columns: 1fr 1.3fr;
           gap: 10px;
-          margin-top: 20px;
+          margin-top: var(--meet-prompt-gap);
         }
 
-        .meet-prompt-later {
-          background: #ffffff;
-          color: #334155;
-          border: 1px solid #cbd5e1;
-          padding: 11px 16px;
-          border-radius: 12px;
-          font-size: 14px;
-          font-weight: 600;
+        .meet-prompt-card[data-step="permission"] .meet-prompt-actions {
+          grid-template-columns: 1fr 1.76fr;
+          margin-top: calc(var(--meet-prompt-permission-gap) + 5px);
         }
 
-        .meet-prompt-later:hover {
-          background: #f8fafc;
-          color: #0f172a;
+        .meet-prompt-primary,
+        .meet-prompt-secondary,
+        .meet-prompt-dashboard {
+          display: flex;
+          min-width: 0;
+          min-height: var(--meet-prompt-button-height);
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          padding: 7px 10px;
+          border: 1px solid transparent;
+          border-radius: 13px;
+          font-size: var(--meet-prompt-subheading-size);
+          font-weight: 740;
+          line-height: 1.2;
         }
 
-        .meet-prompt-use {
-          background: linear-gradient(155deg, #742bd5, #5918bb);
-          color: #ffffff;
-          border: 0;
-          padding: 11px 18px;
-          border-radius: 12px;
-          font-size: 14px;
-          font-weight: 700;
-          box-shadow: 0 4px 12px rgba(95, 69, 219, 0.28);
+        .meet-prompt-primary { background: linear-gradient(155deg, #7724db, #5615bf); color: #fff; }
+        .meet-prompt-primary:hover:not(:disabled) { background: #5314b7; }
+        .meet-prompt-primary:disabled { background: #9b72d8; color: #fff; opacity: 1; }
+
+        .meet-prompt-secondary { border-color: #c9c7de; background: transparent; color: #474866; }
+        .meet-prompt-secondary:hover:not(:disabled) { background: #efebf8; }
+
+        .meet-prompt-dashboard {
+          width: 100%;
+          margin-top: var(--meet-prompt-gap);
+          border-color: #c39cf2;
+          background: transparent;
+          color: var(--meet-prompt-accent);
         }
 
-        .meet-prompt-use:hover:not(:disabled) {
-          background: #4517a9;
+        .meet-prompt-dashboard:hover { background: #f0e8fa; }
+        .meet-prompt-card button svg { flex: none; }
+
+        .meet-prompt-error {
+          margin-top: 10px;
+          color: #9a294a;
+          font-size: 13px;
+          text-align: left;
         }
 
-        .meet-prompt-use:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
+        @media (prefers-reduced-motion: reduce) {
+          .meet-prompt-backdrop, .meet-prompt-card, .meet-prompt-panel { animation: none; transition: none; }
         }
       </style>
       <div id="pill-slot"></div>
@@ -2593,8 +2737,7 @@
     if (stopBtn) {
       stopBtn.onclick = (e) => {
         e.stopPropagation();
-        showConfirmModal = true;
-        renderStopConfirmation();
+        openStopConfirmation(activeLectureId);
       };
     }
   }
@@ -2834,6 +2977,13 @@
     }
   }
 
+  function openStopConfirmation(lectureId) {
+    if (!isCapturing || isFinishingCapture || !lectureId || lectureId !== activeLectureId) return false;
+    showConfirmModal = true;
+    renderStopConfirmation();
+    return true;
+  }
+
   function renderStopConfirmation() {
     if (!shadowRoot) return;
     const slot = shadowRoot.getElementById("modal-slot");
@@ -2961,8 +3111,8 @@
 
   function dismissMeetJoinPrompt(persist = true) {
     showMeetJoinPrompt = false;
+    meetPromptStep = "invitation";
     meetPromptConsentChecked = false;
-    meetPromptCopied = false;
     if (meetPromptPollTimer) {
       window.clearInterval(meetPromptPollTimer);
       meetPromptPollTimer = null;
@@ -2976,131 +3126,274 @@
     renderMeetJoinPrompt();
   }
 
+  function meetPromptIcon(path, size = 18) {
+    return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+  }
+
+  function meetPromptMascot(step) {
+    const idle = step === "onboarding";
+    const invitation = step === "invitation";
+    const asset = idle ? "01_Idle_Default" : "02_Ready_to_Record";
+    const base = chrome.runtime.getURL(`jot/${asset}`);
+    return `
+      <div class="meet-prompt-mascot" aria-hidden="true">
+        <span class="meet-prompt-mascot-art" data-mood="${idle ? "idle" : "ready"}">
+          ${invitation ? "" : `<img class="meet-prompt-mascot-shadow" src="${base}.shadow.webp" alt="" />`}
+          <span class="meet-prompt-mascot-body">
+            <span class="meet-prompt-mascot-halo"></span>
+            <img src="${base}.bubble.webp" data-mascot-bubble alt="" />
+            ${idle ? `<img src="${base}.eyes.webp" data-mascot-eyes alt="" />` : ""}
+          </span>
+        </span>
+      </div>
+    `;
+  }
+
+  async function animateMeetPromptMascot(card) {
+    const mascot = card.querySelector(".meet-prompt-mascot-art");
+    const bubble = mascot.querySelector("[data-mascot-bubble]");
+    bubble.onerror = () => {
+      bubble.onerror = null;
+      bubble.src = chrome.runtime.getURL("logo.png");
+    };
+
+    try {
+      const { animateJot } = await import(chrome.runtime.getURL("assets/jot-motion.js"));
+      if (!mascot.isConnected) return;
+      const { dispose } = animateJot(mascot.dataset.mood, {
+        body: mascot.querySelector(".meet-prompt-mascot-body"),
+        shadow: mascot.querySelector(".meet-prompt-mascot-shadow"),
+        eyes: mascot.querySelector("[data-mascot-eyes]"),
+        halo: mascot.querySelector(".meet-prompt-mascot-halo"),
+      });
+      disposeMeetPromptMascot = dispose;
+    } catch {
+      // Keep the still mascot if the animation module is unavailable.
+    }
+  }
+
+  function setMeetPromptStep(step) {
+    meetPromptStep = step;
+    meetPromptConsentChecked = false;
+    renderMeetJoinPrompt();
+  }
+
   function renderMeetJoinPrompt() {
-    if (!shadowRoot) return;
-    const slot = shadowRoot.getElementById("prompt-slot");
+    disposeMeetPromptMascot?.();
+    disposeMeetPromptMascot = null;
+    const slot = shadowRoot?.getElementById("prompt-slot");
     if (!slot) return;
 
     if (!showMeetJoinPrompt || isCapturing) {
-      slot.innerHTML = "";
+      const hadFocus = slot.contains(shadowRoot.activeElement);
+      slot.replaceChildren();
+      if (hadFocus && meetPromptReturnFocus?.isConnected) {
+        meetPromptReturnFocus.focus({ preventScroll: true });
+      }
+      meetPromptReturnFocus = null;
       return;
     }
 
-    const mascotUrl =
-      typeof chrome !== "undefined" && chrome.runtime?.getURL
-        ? chrome.runtime.getURL("jot/02_Ready_to_Record.bubble.webp")
-        : "";
-    const logoFallback =
-      typeof chrome !== "undefined" && chrome.runtime?.getURL
-        ? chrome.runtime.getURL("logo.png")
-        : "";
-    const escapedSubject = (meetPromptSubject || "Computer science")
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-
-    // Single-modal Workflow 1: complete confirmation & direct start right in the center of Meet (ZERO double popup!)
-    slot.innerHTML = `
-      <div id="meet-prompt-backdrop" class="meet-prompt-backdrop">
-        <div id="jotdown-meet-prompt" class="meet-prompt-card" role="dialog" aria-modal="true" aria-label="Capture this lecture with JotDown">
-          <button id="prompt-btn-close" class="meet-prompt-close" title="Dismiss for this meeting" aria-label="Dismiss">✕</button>
-          ${mascotUrl ? `<img class="meet-prompt-avatar" src="${mascotUrl}" onerror="this.src='${logoFallback}'" alt="" />` : ""}
-          <div class="meet-prompt-title">Capture this lecture with JotDown?</div>
-          <div class="meet-prompt-desc">Auto-enables captions and saves slides &amp; notes privately on your device.</div>
-
-          <div class="meet-prompt-field">
-            <label class="meet-prompt-label" for="prompt-subject-input">Course / Subject</label>
-            <input id="prompt-subject-input" class="meet-prompt-input" type="text" value="${escapedSubject}" placeholder="e.g. HCI, Data Analysis..." />
-          </div>
-
-          <label class="meet-prompt-consent">
-            <input id="prompt-consent-check" type="checkbox" ${meetPromptConsentChecked ? "checked" : ""} />
-            <span>The instructor has allowed capture for personal study.</span>
-          </label>
-
-          <div class="meet-prompt-notice-row">
-            <span>Need to notify the class?</span>
-            <button id="prompt-btn-copy" type="button" class="meet-prompt-copy">${meetPromptCopied ? "Copied ✓" : "Copy notice"}</button>
-          </div>
-
-          <div class="meet-prompt-actions">
-            <button id="prompt-btn-later" type="button" class="meet-prompt-later">Not now</button>
-            <button id="prompt-btn-start-direct" type="button" class="meet-prompt-use" ${meetPromptConsentChecked ? "" : "disabled"}>Start Capture</button>
-          </div>
+    let card = shadowRoot.getElementById("jotdown-meet-prompt");
+    if (!card) {
+      meetPromptReturnFocus = document.activeElement;
+      slot.innerHTML = `
+        <div id="meet-prompt-backdrop" class="meet-prompt-backdrop">
+          <div id="jotdown-meet-prompt" class="meet-prompt-card" role="dialog" aria-modal="true" tabindex="-1"></div>
         </div>
-      </div>
-    `;
-
-    const backdrop = shadowRoot.getElementById("meet-prompt-backdrop");
-    if (backdrop) {
-      backdrop.onclick = (e) => {
-        if (e.target === backdrop) dismissMeetJoinPrompt(true);
+      `;
+      const backdrop = shadowRoot.getElementById("meet-prompt-backdrop");
+      backdrop.onclick = (event) => {
+        if (event.target === backdrop) dismissMeetJoinPrompt(true);
       };
-    }
-
-    const closeBtn = shadowRoot.getElementById("prompt-btn-close");
-    if (closeBtn) closeBtn.onclick = () => dismissMeetJoinPrompt(true);
-
-    const laterBtn = shadowRoot.getElementById("prompt-btn-later");
-    if (laterBtn) laterBtn.onclick = () => dismissMeetJoinPrompt(true);
-
-    const subjectInput = shadowRoot.getElementById("prompt-subject-input");
-    if (subjectInput) {
-      subjectInput.oninput = (e) => {
-        meetPromptSubject = e.target.value;
-      };
-      subjectInput.onkeydown = (e) => {
-        e.stopPropagation();
-      };
-    }
-
-    const consentBox = shadowRoot.getElementById("prompt-consent-check");
-    if (consentBox) {
-      consentBox.onchange = (e) => {
-        meetPromptConsentChecked = Boolean(e.target.checked);
-        const startDirectBtn = shadowRoot.getElementById("prompt-btn-start-direct");
-        if (startDirectBtn) startDirectBtn.disabled = !meetPromptConsentChecked;
-      };
-    }
-
-    const copyBtn = shadowRoot.getElementById("prompt-btn-copy");
-    if (copyBtn) {
-      copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(
-            "I'm capturing captions and shared slides with JotDown for personal study."
-          );
-          meetPromptCopied = true;
-          copyBtn.textContent = "Copied ✓";
-          window.setTimeout(() => {
-            meetPromptCopied = false;
-            if (copyBtn.isConnected) copyBtn.textContent = "Copy notice";
-          }, 2000);
-        } catch {}
-      };
-    }
-
-    const startDirectBtn = shadowRoot.getElementById("prompt-btn-start-direct");
-    if (startDirectBtn) {
-      startDirectBtn.onclick = async () => {
-        if (!meetPromptConsentChecked) return;
-        startDirectBtn.disabled = true;
-        startDirectBtn.textContent = "Starting…";
-        const cleanedSubject = (meetPromptSubject || "").trim() || "Computer science";
-        try {
-          if (chrome.storage?.local) {
-            await chrome.storage.local.set({ subject: cleanedSubject });
-          }
-        } catch {}
-        const res = await startCaptureSession(cleanedSubject);
-        if (res?.status !== "started") {
-          startDirectBtn.disabled = false;
-          startDirectBtn.textContent = "Start Capture";
-          showToast("Could not start capture. Please try again.");
+      card = shadowRoot.getElementById("jotdown-meet-prompt");
+      card.onkeydown = (event) => {
+        if (event.key !== "Tab") return;
+        const controls = card.querySelectorAll('button:not(:disabled), input:not(:disabled):not([tabindex="-1"])');
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        const focused = shadowRoot.activeElement;
+        if (event.shiftKey && (focused === first || focused === card)) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && focused === last) {
+          event.preventDefault();
+          first?.focus();
         }
       };
     }
+
+    const next = meetPromptIcon('<path d="m9 6 6 6-6 6"/>');
+    card.dataset.step = meetPromptStep;
+    card.removeAttribute("aria-busy");
+    card.removeAttribute("aria-label");
+    card.setAttribute("aria-labelledby", "meet-prompt-heading");
+
+    if (meetPromptStep === "invitation") {
+      card.innerHTML = `
+        <button id="prompt-btn-close" class="meet-prompt-close" type="button" title="Dismiss for this meeting" aria-label="Dismiss">
+          ${meetPromptIcon('<path d="m6 6 12 12M18 6 6 18"/>')}
+        </button>
+        <div class="meet-prompt-panel">
+          ${meetPromptMascot(meetPromptStep)}
+          <h2 id="meet-prompt-heading" class="meet-prompt-title">Capture this lecture with JotDown?</h2>
+          <p class="meet-prompt-desc">Auto-enable captions and save slides and notes on your device.</p>
+          <div class="meet-prompt-actions">
+            <button id="prompt-btn-later" class="meet-prompt-secondary" type="button">Not now</button>
+            <button id="prompt-btn-setup" class="meet-prompt-primary" type="button">Set Up Capture</button>
+          </div>
+        </div>
+      `;
+      card.querySelector("#prompt-btn-close").onclick = () => dismissMeetJoinPrompt(true);
+      card.querySelector("#prompt-btn-later").onclick = () => dismissMeetJoinPrompt(true);
+      card.querySelector("#prompt-btn-setup").onclick = () => setMeetPromptStep("onboarding");
+    } else if (meetPromptStep === "onboarding") {
+      const captions = meetPromptIcon('<path d="M6 7h12M6 11h8M6 15h4"/><path d="M21 15a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2z"/>');
+      const videoOff = meetPromptIcon('<path d="m2 2 20 20M9 4h5a2 2 0 0 1 2 2v3l4.5-3 1.5 1v10M16 16v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1"/>');
+      const storage = meetPromptIcon('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>');
+      card.innerHTML = `
+        <div class="meet-prompt-panel">
+          ${meetPromptMascot(meetPromptStep)}
+          <h2 id="meet-prompt-heading" class="meet-prompt-title">Your lecture, on your device.</h2>
+          <p class="meet-prompt-desc">Automatic captions and smarter lecture notes.</p>
+          <div class="meet-prompt-info-cards">
+            <section class="meet-prompt-info-card">
+              <span class="meet-prompt-info-icon">${captions}</span>
+              <div><h3>Captured</h3><p>Live captions and shared slides from the meeting.</p></div>
+            </section>
+            <section class="meet-prompt-info-card">
+              <span class="meet-prompt-info-icon">${videoOff}</span>
+              <div><h3>Not captured</h3><p>No microphone or camera recordings.</p></div>
+            </section>
+            <section class="meet-prompt-info-card">
+              <span class="meet-prompt-info-icon">${storage}</span>
+              <div><h3>Stored locally</h3><p>Captures and notes are processed on this device.</p></div>
+            </section>
+          </div>
+          <p class="meet-prompt-note">Confirm the instructor has allowed capture for personal study.</p>
+          <div class="meet-prompt-actions">
+            <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
+            <button id="prompt-btn-continue" class="meet-prompt-primary" type="button">Continue ${next}</button>
+          </div>
+        </div>
+      `;
+      card.querySelector("#prompt-btn-back").onclick = () => setMeetPromptStep("invitation");
+      card.querySelector("#prompt-btn-continue").onclick = () => setMeetPromptStep("permission");
+    } else {
+      card.removeAttribute("aria-labelledby");
+      card.setAttribute("aria-label", "Capture permission");
+      renderMeetPromptPermission(card, next);
+    }
+
+    void animateMeetPromptMascot(card);
+    card.scrollTop = 0;
+    card.focus({ preventScroll: true });
+  }
+
+  function renderMeetPromptPermission(card, nextIcon) {
+    const edit = meetPromptIcon('<path d="m14 6 4 4M3 21l4.5-1 13-13a1.5 1.5 0 0 0-4-4l-13 13z"/>');
+    const copy = meetPromptIcon('<rect width="13" height="14" x="8" y="8" rx="2"/><path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>');
+    const copied = meetPromptIcon('<path d="m5 12 4 4L19 6"/>');
+    const external = meetPromptIcon('<path d="M13 5h6v6m0-6-8 8m6 0v6H5V7h6"/>');
+    card.innerHTML = `
+      <div class="meet-prompt-panel">
+        ${meetPromptMascot("permission")}
+        <div class="meet-prompt-field">
+          <div>
+            <label class="meet-prompt-label" for="prompt-subject-input">Subject</label>
+            <input id="prompt-subject-input" class="meet-prompt-input" type="text" readonly tabindex="-1" />
+          </div>
+          <button id="prompt-btn-edit" class="meet-prompt-text-button" type="button" aria-label="Edit subject" aria-pressed="false">${edit} Edit</button>
+        </div>
+        <label class="meet-prompt-consent">
+          <input id="prompt-consent-check" type="checkbox" />
+          <span>The instructor has allowed capture for personal study.</span>
+        </label>
+        <div class="meet-prompt-notice">
+          <strong>Notice to share when required</strong>
+          <p>“${MEET_PROMPT_NOTICE}”</p>
+          <button id="prompt-btn-copy" type="button" class="meet-prompt-text-button">${copy} Copy notice</button>
+        </div>
+        <p class="meet-prompt-error" role="alert" hidden></p>
+        <div class="meet-prompt-actions">
+          <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
+          <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture ${nextIcon}</button>
+        </div>
+        <button id="prompt-btn-dashboard" class="meet-prompt-dashboard" type="button">Open Lecture Dashboard ${external}</button>
+      </div>
+    `;
+
+    const subjectInput = card.querySelector("#prompt-subject-input");
+    const editButton = card.querySelector("#prompt-btn-edit");
+    const backButton = card.querySelector("#prompt-btn-back");
+    const consentBox = card.querySelector("#prompt-consent-check");
+    const copyButton = card.querySelector("#prompt-btn-copy");
+    const startButton = card.querySelector("#prompt-btn-start-direct");
+    const dashboardButton = card.querySelector("#prompt-btn-dashboard");
+    const error = card.querySelector(".meet-prompt-error");
+
+    subjectInput.value = meetPromptSubject;
+    let savedSubject = meetPromptSubject;
+    function setSubjectEditing(editing) {
+      if (editing) {
+        savedSubject = meetPromptSubject;
+      } else {
+        meetPromptSubject = subjectInput.value.trim() || "Computer science";
+        subjectInput.value = meetPromptSubject;
+      }
+      subjectInput.readOnly = !editing;
+      subjectInput.tabIndex = editing ? 0 : -1;
+      editButton.setAttribute("aria-pressed", String(editing));
+      if (editing) subjectInput.focus();
+    }
+    editButton.onclick = () => setSubjectEditing(subjectInput.readOnly);
+    subjectInput.oninput = () => { meetPromptSubject = subjectInput.value; };
+    subjectInput.onblur = (event) => {
+      if (!subjectInput.readOnly && event.relatedTarget !== editButton) setSubjectEditing(false);
+    };
+    subjectInput.onkeydown = (event) => {
+      if (event.key === "Tab") return;
+      event.stopPropagation();
+      if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+      event.preventDefault();
+      if (event.key === "Escape") subjectInput.value = savedSubject;
+      setSubjectEditing(false);
+      editButton.focus();
+    };
+
+    backButton.onclick = () => setMeetPromptStep("onboarding");
+    consentBox.onchange = () => {
+      meetPromptConsentChecked = consentBox.checked;
+      startButton.disabled = !meetPromptConsentChecked;
+    };
+    copyButton.onclick = async () => {
+      error.hidden = true;
+      try {
+        await navigator.clipboard.writeText(MEET_PROMPT_NOTICE);
+        copyButton.innerHTML = `${copied} Copy notice`;
+        window.setTimeout(() => {
+          if (copyButton.isConnected) copyButton.innerHTML = `${copy} Copy notice`;
+        }, 2000);
+      } catch {
+        error.textContent = "Could not copy the notice. You can select and copy the text.";
+        error.hidden = false;
+      }
+    };
+    dashboardButton.onclick = () => { void sendBgMessage({ action: "OPEN_DASHBOARD" }); };
+    startButton.onclick = async () => {
+      if (meetPromptStep !== "permission" || !meetPromptConsentChecked || !consentBox.checked || isStartingCapture) return;
+      const controls = [editButton, consentBox, copyButton, backButton, startButton, dashboardButton];
+      for (const control of controls) control.disabled = true;
+      card.setAttribute("aria-busy", "true");
+      error.hidden = true;
+      const result = await startCaptureSession(meetPromptSubject).catch(() => null);
+      if (result?.status === "started" || !card.isConnected) return;
+      card.removeAttribute("aria-busy");
+      for (const control of controls) control.disabled = false;
+      startButton.disabled = !consentBox.checked;
+      error.textContent = "Could not start capture. Please try again.";
+      error.hidden = false;
+    };
   }
 
   function startMeetJoinWatcher() {
@@ -3156,6 +3449,10 @@
       if (message.action === "DISMISS_MEET_PROMPT") {
         if (showMeetJoinPrompt) dismissMeetJoinPrompt(false);
         sendResponse({ status: "dismissed" });
+        return false;
+      }
+      if (message.action === "SHOW_STOP_CAPTURE_CONFIRMATION") {
+        sendResponse({ status: openStopConfirmation(message.lectureId) ? "shown" : "inactive" });
         return false;
       }
       if (message.action !== "START_CONFIRMED_CAPTURE") return;

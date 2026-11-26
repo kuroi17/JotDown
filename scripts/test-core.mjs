@@ -151,9 +151,10 @@ test("Manifest grants unlimitedStorage & Popup awaits START_CAPTURE_FROM_POPUP b
     "Popup startCapture() must await START_CAPTURE_FROM_POPUP before calling window.close()",
   );
   assert(
-    popupSrc.includes("!isActive && (manualOnboarding"),
+    popupSrc.includes("const showingOnboarding = !isActive"),
     "Popup must skip onboarding automatically when capture is already active",
   );
+  assert(!popupSrc.includes("hasSeenOnboarding"), "Popup must restart onboarding on every idle open");
 });
 
 test("Local AI polisher drops previousSummary bleed & blocks invented HCI acronym expansions", () => {

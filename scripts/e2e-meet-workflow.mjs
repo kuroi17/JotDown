@@ -292,6 +292,23 @@ async function getExtensionId(context) {
   return match[1];
 }
 
+async function startFromMeetPrompt(meetPage, subject) {
+  const prompt = meetPage.locator("#jotdown-meet-prompt");
+  await prompt.getByRole("button", { name: "Set Up Capture" }).click();
+  await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
+  await prompt.getByRole("button", { name: "Continue" }).click();
+
+  const start = prompt.getByRole("button", { name: "Start Capture" });
+  await start.waitFor();
+  assert(await start.isDisabled(), "Meet capture should require instructor consent");
+  await prompt.getByRole("button", { name: "Edit subject" }).click();
+  const input = prompt.locator("#prompt-subject-input");
+  await input.fill(subject);
+  await input.press("Enter");
+  await prompt.getByRole("checkbox").check();
+  await start.click();
+}
+
 async function runSimulatedE2E() {
   console.log("\n=== JotDown Automated E2E Workflow (Simulated Real-Meet Chromium) ===\n");
   ensureDistBuilt();
@@ -351,24 +368,21 @@ async function runSimulatedE2E() {
     await prepPage.close();
     await meetPage.bringToFront();
 
-    await meetPage.locator("#prompt-subject-input").fill(SUBJECT_LABEL);
-    await meetPage.locator("#prompt-consent-check").check();
-    await meetPage.locator("#prompt-btn-start-direct").click();
+    await startFromMeetPrompt(meetPage, SUBJECT_LABEL);
 
     await meetPage.locator("#jotdown-pill").waitFor({ timeout: 8000 });
     assert.equal(await meetPage.locator("#modal-slot > *").count(), 0);
     assert.equal(await meetPage.locator("#jotdown-meet-prompt").count(), 0, "Meet prompt should auto-hide once capture starts");
-    console.log("[3/6] Started JotDown directly from centered Meet modal (Workflow 1 — zero double popup!)");
+    console.log("[3/6] Completed the three-step Meet prompt and started capture");
 
-    // Verify reopening Popup while recording skips onboarding (never looks "reset"!)
+    // Verify opening the popup during capture shows the recording view.
     const activePopup = await context.newPage();
     await activePopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
-    await activePopup.waitForSelector('main.popup[data-view="capture"]', { timeout: 5000 });
-    const activeBanner = await activePopup.locator(".capture-banner h2").textContent();
-    assert.equal(activeBanner?.trim(), "Capture in progress", `Popup should show active state, got "${activeBanner}"`);
-    await activePopup.close();
+    await activePopup.getByRole("heading", { name: "Capturing your lecture…" }).waitFor({ timeout: 5000 });
+    assert.equal(await activePopup.locator(".jot-mascot").getAttribute("data-mood"), "listening");
+    await activePopup.locator(".recording-status .tab-details p").filter({ hasText: meetPage.url() }).waitFor({ timeout: 5000 });
     await meetPage.bringToFront();
-    console.log("      PASS: Reopening Popup during recording skips onboarding & shows 'Capture in progress'!");
+    console.log("      PASS: The recording popup opens directly with Jot listening.");
 
     // Verify auto-enable Google Meet captions clicked the real CC button (and skipped Caption settings!)
     await meetPage.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
@@ -477,17 +491,21 @@ async function runSimulatedE2E() {
       `      Per-slide Taglish Whisper upgrade: status=${liveDashInfo.taglishApply?.status} (Slide ${liveDashInfo.taglishApply?.slideNumber})`,
     );
 
-    // Stop & Review on Meet pill
-    await meetPage.bringToFront();
-    await meetPage.evaluate(() => {
-      const host = document.getElementById("jotdown-overlay-root");
-      host.shadowRoot.getElementById("btn-stop").click();
-    });
-    await meetPage.waitForTimeout(400);
-    await meetPage.evaluate(() => {
-      const host = document.getElementById("jotdown-overlay-root");
-      host.shadowRoot.getElementById("modal-btn-confirm").click();
-    });
+    // Verify the open recording view received updated counts without a refresh, then stop from it.
+    await activePopup.bringToFront();
+    const metrics = activePopup.locator(".recording-metrics dd");
+    assert.equal(await metrics.first().textContent(), "4");
+    assert(Number(await metrics.nth(1).textContent()) > 0, "Recording popup did not receive the live word count");
+
+    const editedSubject = "Database Systems";
+    await activePopup.getByRole("button", { name: "Edit subject" }).click();
+    const subjectInput = activePopup.getByRole("textbox", { name: "Subject" });
+    await subjectInput.fill(editedSubject);
+    await subjectInput.press("Enter");
+    await activePopup.locator("strong.capture-subject-name").filter({ hasText: editedSubject }).waitFor();
+    await activePopup.getByRole("button", { name: "Stop & Review Lecture" }).click();
+    await meetPage.getByRole("button", { name: "Stop & review", exact: true }).click();
+    await activePopup.close();
     await meetPage.waitForTimeout(1500);
 
     // Inspect persisted lecture directly from IndexedDB via Dashboard page
@@ -509,6 +527,7 @@ async function runSimulatedE2E() {
 
     console.log("[6/6] Verifying persisted IndexedDB lecture...");
     assert(finalLecture, "Final lecture was not found in IndexedDB!");
+    assert.equal(finalLecture.subjectId, "cs311", "The edited subject should be saved with the recording");
 
     const slideCount = finalLecture.slides.length;
     const allSegs = finalLecture.slides.flatMap((s) => s.transcript || []);
@@ -561,9 +580,7 @@ async function runSimulatedE2E() {
     meetPage2.on("pageerror", (err) => consoleErrors.push(String(err)));
     await meetPage2.goto("https://meet.google.com/jot-test-sim2", { waitUntil: "domcontentloaded" });
     await meetPage2.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
-    await meetPage2.locator("#prompt-subject-input").fill("HCI Lecture 2");
-    await meetPage2.locator("#prompt-consent-check").check();
-    await meetPage2.locator("#prompt-btn-start-direct").click();
+    await startFromMeetPrompt(meetPage2, "HCI Lecture 2");
     await meetPage2.locator("#jotdown-pill").waitFor({ timeout: 8000 });
     await meetPage2.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
     await meetPage2.evaluate(() => {

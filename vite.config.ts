@@ -49,10 +49,15 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), copyOnnxRuntimeAssets()],
   build: {
     rollupOptions: {
+      preserveEntrySignatures: 'exports-only',
       input: {
         main: path.join(projectRoot, 'index.html'),
         popup: path.join(projectRoot, 'popup.html'),
         offscreen: path.join(projectRoot, 'offscreen.html'),
+        jotMotion: path.join(projectRoot, 'src/components/jot-motion.ts'),
+      },
+      output: {
+        entryFileNames: (chunk) => chunk.name === 'jotMotion' ? 'assets/jot-motion.js' : 'assets/[name]-[hash].js',
       },
     },
   },
