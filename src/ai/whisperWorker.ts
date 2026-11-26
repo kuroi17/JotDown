@@ -55,16 +55,44 @@ function postProgress(requestId: string, stage: "loading" | "transcribing", prog
   });
 }
 
+async function requestPersistentStorage(): Promise<void> {
+  try {
+    if (self.navigator?.storage?.persist) {
+      await self.navigator.storage.persist();
+    }
+  } catch {}
+}
+
+async function isWhisperCached(repoId: string): Promise<boolean> {
+  try {
+    if (typeof caches === "undefined") return false;
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    return keys.some((req) => req.url.includes(repoId) && /\.onnx/i.test(req.url));
+  } catch {
+    return false;
+  }
+}
+
 async function getTranscriber(requestId: string) {
   if (transcriberPromise) return transcriberPromise;
 
+  await requestPersistentStorage();
   const device = await detectDevice();
   loadedDevice = device;
+  const cachedLocally = await isWhisperCached(PRIMARY_WHISPER_MODEL);
 
   const makeProgressCb = (label: string) => (info: any) => {
     if (info?.status === "progress" && typeof info.progress === "number") {
       const pct = Math.max(5, Math.min(95, Math.round(info.progress)));
-      postProgress(requestId, "loading", pct, `Downloading ${label} (${loadedDevice.toUpperCase()}) — ${pct}%`);
+      postProgress(
+        requestId,
+        "loading",
+        pct,
+        cachedLocally
+          ? `Loading cached ${label} (${loadedDevice.toUpperCase()}) — ${pct}%`
+          : `Downloading ${label} (${loadedDevice.toUpperCase()}) — ${pct}%`,
+      );
     }
   };
 

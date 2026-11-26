@@ -449,10 +449,17 @@ function CustomSelect({
         setOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
     if (open) {
       document.addEventListener("mousedown", handleClickOutside);
+      document.addEventListener("keydown", handleKeyDown);
     }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open]);
 
   const selectedOption = options.find((o) => o.value === value) || options[0];
@@ -463,7 +470,7 @@ function CustomSelect({
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         className={cx(
-          "inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-700 transition-all cursor-pointer shadow-2xs",
+          "inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-700 transition-all cursor-pointer shadow-2xs max-w-full",
           open
             ? "border-[#7054f0] ring-2 ring-[#7054f0]/20 text-[#5f45db]"
             : "border-slate-200/90 hover:border-[#cfc8f3] hover:bg-[#faf9ff] hover:text-[#5f45db]"
@@ -476,7 +483,7 @@ function CustomSelect({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1 min-w-[150px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50">
+        <div className="absolute right-0 top-full mt-1 min-w-full w-max max-w-[320px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50">
           {options.map((opt) => (
             <button
               key={opt.value}
@@ -486,7 +493,7 @@ function CustomSelect({
                 setOpen(false);
               }}
               className={cx(
-                "w-full text-left px-3 py-1.5 flex items-center justify-between text-xs transition-colors cursor-pointer",
+                "w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer",
                 opt.value === value
                   ? "bg-[#f0edff] font-semibold text-[#5f45db]"
                   : "text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db]"
@@ -927,6 +934,9 @@ function App() {
   });
   const [isLiveCapturing, setIsLiveCapturing] = useState(false);
   const [isLivePaused, setIsLivePaused] = useState(false);
+  const [autoFinishLectureId, setAutoFinishLectureId] = useState<string | null>(
+    arrivedFromCapture && capturedLectureId ? capturedLectureId : null,
+  );
   const [toast, setToast] = useState<Toast | null>(
     arrivedFromCapture ? { message: "Lecture saved locally and ready to review." } : null,
   );
@@ -1037,8 +1047,12 @@ function App() {
     }
   }, [arrivedFromCapture]);
 
-  // Silently pre-warm the cached Local AI model in the Web Worker so polishing feels instant
+  // Request persistent storage so Chrome never evicts cached Whisper / Qwen WebGPU models,
+  // and silently pre-warm the cached Local AI model in the Web Worker so polishing feels instant.
   useEffect(() => {
+    try {
+      void navigator.storage?.persist?.();
+    } catch {}
     prewarmLocalAiIfCached(aiModel);
   }, [aiModel]);
 
@@ -1056,6 +1070,7 @@ function App() {
               const target = snapshot.lectures.find((l) => l.id === targetId);
               setLectureId(targetId);
               if (target?.slides[0]) setSlideId(target.slides[0].id);
+              setAutoFinishLectureId(targetId);
               setReviewOrigin("library");
               setPage("review");
               setToast({ message: "Lecture saved locally and ready to review." });
@@ -1186,6 +1201,11 @@ function App() {
     setMeta("aiModel", aiModel)
       .then(() => broadcastSync("aiModel"))
       .catch(() => {});
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({ action: "SET_AI_MODEL", aiModel }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
   }, [aiModel]);
 
   useEffect(() => {
@@ -1376,6 +1396,9 @@ function App() {
                     : null
                 }
                 aiModel={aiModel}
+                whisperMode={whisperMode}
+                autoFinish={autoFinishLectureId === lecture.id}
+                onAutoFinishConsumed={() => setAutoFinishLectureId(null)}
                 onBack={() => setPage(reviewOrigin)}
                 onSlideChange={setSlideId}
                 onUpdateSlide={updateSlide}
@@ -1526,6 +1549,9 @@ function ReviewPage({
   locationLabel,
   liveStatus,
   aiModel,
+  whisperMode,
+  autoFinish,
+  onAutoFinishConsumed,
   onBack,
   onSlideChange,
   onUpdateSlide,
@@ -1540,6 +1566,9 @@ function ReviewPage({
   locationLabel: string;
   liveStatus: "active" | "paused" | null;
   aiModel: LocalAiModelId;
+  whisperMode: WhisperMode;
+  autoFinish: boolean;
+  onAutoFinishConsumed: () => void;
   onBack: () => void;
   onSlideChange: (id: string) => void;
   onUpdateSlide: (slide: Slide) => void;
@@ -2075,13 +2104,6 @@ function ReviewPage({
     setPolishStatus({ message: `Starting ${aiModel}…`, progress: 5 });
 
     try {
-      const prevIdx = lecture.slides.findIndex((s) => s.id === slide.id) - 1;
-      const prevSlide = prevIdx >= 0 ? lecture.slides[prevIdx] : undefined;
-      const prevSummary =
-        prevSlide && !isPlaceholderPolished(prevSlide.polished)
-          ? stripHtml(prevSlide.polished).slice(0, 180)
-          : undefined;
-
       const result = await polishSlideLocally(
         {
           modelId: aiModel,
@@ -2089,7 +2111,6 @@ function ReviewPage({
           slideTitle: slide.title,
           lectureTitle: lecture.title,
           rawTranscript: rawText,
-          previousSummary: prevSummary,
         },
         (p: PolishProgress) => {
           if (!polishAbortRef.current) {
@@ -2125,7 +2146,6 @@ function ReviewPage({
 
     polishAbortRef.current = false;
     let completed = 0;
-    let carryOverSummary: string | undefined;
 
     try {
       for (const target of candidates) {
@@ -2143,7 +2163,6 @@ function ReviewPage({
             slideTitle: target.title,
             lectureTitle: lecture.title,
             rawTranscript: getSlideRawText(target),
-            previousSummary: carryOverSummary,
           },
           (p: PolishProgress) => {
             if (polishAbortRef.current) return;
@@ -2162,7 +2181,6 @@ function ReviewPage({
         );
 
         if (polishAbortRef.current) return;
-        carryOverSummary = result.summary || carryOverSummary;
         onUpdateSlide({ ...target, polished: result.html });
         completed++;
       }
@@ -2179,6 +2197,138 @@ function ReviewPage({
       });
     }
   };
+
+  // Automatic zero-friction post-lecture completion:
+  // On WebGPU, slides 1..N-1 were already Taglish-verified & AI-polished live during class, so this finishes
+  // only the final slide in ~3s. On CPU-only laptops, it automatically completes Taglish Whisper + Local AI polish.
+  const autoFinishedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!autoFinish || liveStatus || lecture.slides.length === 0) return;
+    if (autoFinishedRef.current.has(lecture.id)) return;
+    if (whisperMode === "off") {
+      onAutoFinishConsumed();
+      return;
+    }
+
+    autoFinishedRef.current.add(lecture.id);
+    onAutoFinishConsumed();
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        const audioIds = new Set(await getLectureAudioSlideIds(lecture.id));
+        if (cancelled) return;
+        setAudioSlideIds(audioIds);
+
+        // Step 1: Automatically finish Taglish Whisper verification on any remaining slides with saved audio
+        const slidesToVerify = lecture.slides.filter(
+          (s) =>
+            audioIds.has(s.id) &&
+            !s.transcript.some((seg) => seg.source === "whisper-verified"),
+        );
+
+        const updatedSlideMap = new Map<string, Slide>();
+        if (slidesToVerify.length > 0) {
+          whisperAbortRef.current = false;
+          for (let i = 0; i < slidesToVerify.length; i++) {
+            if (cancelled || whisperAbortRef.current) break;
+            const target = slidesToVerify[i];
+            setWhisperStatus({
+              message: `Auto-verifying Taglish audio (Slide ${target.number} · ${i + 1}/${slidesToVerify.length})…`,
+              progress: Math.round((i / slidesToVerify.length) * 100),
+            });
+            try {
+              const res = await transcribeSlideAudioLocally(
+                target.id,
+                target.number,
+                (p: WhisperProgress) => {
+                  if (!cancelled && !whisperAbortRef.current) {
+                    setWhisperStatus({ message: p.message, progress: p.progress });
+                  }
+                },
+              );
+              if (cancelled || whisperAbortRef.current) break;
+              const existingNamed = target.transcript.find(
+                (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
+              );
+              const verifiedSlide: Slide = {
+                ...target,
+                transcript: [
+                  {
+                    id: `whisper-verified-${target.id}-${Date.now()}`,
+                    time: target.transcript[0]?.time || target.time || "00:00",
+                    speaker: existingNamed?.speaker || lecture.instructor || "Speaker",
+                    avatarUrl: existingNamed?.avatarUrl || null,
+                    text: res.text,
+                    source: "whisper-verified",
+                  },
+                ],
+              };
+              updatedSlideMap.set(target.id, verifiedSlide);
+              onUpdateSlide(verifiedSlide);
+            } catch {
+              // Non-fatal: keep raw Meet captions on silent or empty audio clips
+            }
+          }
+          setWhisperStatus(null);
+        }
+
+        // Step 2: Automatically polish any remaining unpolished slides with lean Local LLM
+        const slidesToPolish = lecture.slides
+          .map((s) => updatedSlideMap.get(s.id) || s)
+          .filter((s) => isPlaceholderPolished(s.polished) && getSlideRawText(s).length > 0);
+
+        if (slidesToPolish.length > 0 && !cancelled) {
+          polishAbortRef.current = false;
+          for (let i = 0; i < slidesToPolish.length; i++) {
+            if (cancelled || polishAbortRef.current) break;
+            const target = slidesToPolish[i];
+            const label = `Auto-polishing Slide ${target.number} (${i + 1}/${slidesToPolish.length})`;
+            setPolishStatus({
+              message: `${label}…`,
+              progress: Math.round((i / slidesToPolish.length) * 100),
+            });
+            try {
+              const res = await polishSlideLocally(
+                {
+                  modelId: aiModel,
+                  slideNumber: target.number,
+                  slideTitle: target.title,
+                  lectureTitle: lecture.title,
+                  rawTranscript: getSlideRawText(target),
+                },
+                (p: PolishProgress) => {
+                  if (!cancelled && !polishAbortRef.current) {
+                    setPolishStatus({
+                      message: p.stage === "loading" ? p.message : `${label} (${p.device.toUpperCase()})…`,
+                      progress:
+                        p.stage === "loading"
+                          ? p.progress
+                          : Math.max(10, Math.round(((i + 0.5) / slidesToPolish.length) * 100)),
+                    });
+                  }
+                },
+              );
+              if (cancelled || polishAbortRef.current) break;
+              onUpdateSlide({ ...target, polished: res.html });
+            } catch {
+              break;
+            }
+          }
+          setPolishStatus(null);
+        }
+      } catch {
+        setWhisperStatus(null);
+        setPolishStatus(null);
+      }
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoFinish, liveStatus, lecture.id, whisperMode, aiModel]);
 
   if (!slide) {
     return (
@@ -4084,19 +4234,19 @@ function SettingsPage({
           </div>
           <div className="settings-row">
             <div>
-              <strong>Hybrid Whisper verification</strong>
+              <strong>Automatic Taglish Whisper + Local AI</strong>
               <p>
-                Automatically verifies gibberish or missing Google Meet captions using on-device
-                Whisper Base (multilingual) while preserving speaker names and photos.
+                Automatically transcribes completed slides with on-device Whisper Base (preserves
+                Taglish + Meet speaker photos) and polishes notes locally in the background.
               </p>
             </div>
             <CustomSelect
               value={whisperMode}
               onChange={(val) => onWhisperModeChange(val as WhisperMode)}
               options={[
-                { value: "auto", label: "Adaptive (WebGPU Live / CPU Post-Lecture)" },
-                { value: "live", label: "Live Whisper Assist (Always verify live)" },
-                { value: "post", label: "Post-Lecture Only (Record audio, verify on-demand)" },
+                { value: "auto", label: "Automatic (WebGPU Live / CPU Post-Lecture)" },
+                { value: "live", label: "Always Live per Slide" },
+                { value: "post", label: "Post-Lecture Auto-Finish Only" },
                 { value: "off", label: "Off (Google Meet captions only)" },
               ]}
             />

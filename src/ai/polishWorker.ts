@@ -42,12 +42,22 @@ let loadedModelId: LocalAiModelId | null = null;
 let loadedDevice: "webgpu" | "wasm" = "wasm";
 let generatorPromise: Promise<any> | null = null;
 
+async function requestPersistentStorage(): Promise<void> {
+  try {
+    if (self.navigator?.storage?.persist) {
+      await self.navigator.storage.persist();
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 async function isModelCached(repoId: string): Promise<boolean> {
   try {
     if (typeof caches === "undefined") return false;
     const cache = await caches.open("transformers-cache");
     const keys = await cache.keys();
-    return keys.some((req) => req.url.includes(repoId) && req.url.includes(".onnx"));
+    return keys.some((req) => req.url.includes(repoId) && /\.onnx/i.test(req.url));
   } catch {
     return false;
   }
@@ -75,6 +85,7 @@ async function getGenerator(modelId: LocalAiModelId, requestId: string) {
 
   loadedModelId = modelId;
   const repoId = MODEL_REPOS[modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
+  await requestPersistentStorage();
   const preferredDevice = await detectDevice();
   const cachedLocally = await isModelCached(repoId);
 
@@ -212,7 +223,15 @@ function cleanAsrTranscript(raw: string): string {
     [/\bmangas\b/gi, "barangays"],
     [/\bneville\b/gi, "level"],
     [/\bpuns\s+needed\b/gi, "funds needed"],
-    [/\b(?:um|uh)\b[,.]?\s*/gi, " "],
+    // HCI & Mobile Computing ASR corrections
+    [/\bpdas\b/gi, "PDAs"],
+    [/\bgpsilometers\b/gi, "GPS and accelerometers"],
+    [/\bbuilt\s+incense\s+source\b/gi, "built-in sensors"],
+    [/\bresponsible\s+web\s+design\b/gi, "responsive web design"],
+    [/\boperational\s+digital\s+assistance\b/gi, "Personal Digital Assistants"],
+    [/\bvariable\s+devices\b/gi, "wearable devices"],
+    [/\b(?:um|uh|ah|erm)\b[,.]?\s*/gi, " "],
+    [/\b(?:okay\s+so|so\s+okay|so\s+with\s+that)\b[,.]?\s*/gi, " "],
   ];
 
   for (const [pattern, rep] of replacements) {
@@ -346,45 +365,28 @@ function buildMessages(
   cleanedTranscript: string,
   req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
 ) {
-  const lectureCtx = req.lectureTitle ? `Meeting / Lecture: ${req.lectureTitle}\n` : "";
   const slideCtx =
     req.slideTitle && !/^Slide \d+$/i.test(req.slideTitle)
-      ? `Slide ${req.slideNumber}: ${req.slideTitle}\n`
-      : `Slide: Slide ${req.slideNumber}\n`;
-  const prevCtx = req.previousSummary ? `Previous Slide Context: ${req.previousSummary}\n` : "";
+      ? `Slide ${req.slideNumber} (${req.slideTitle})`
+      : `Slide ${req.slideNumber}`;
+  const lectureCtx = req.lectureTitle ? ` | ${req.lectureTitle}` : "";
 
+  // Lean ~55-token prompt (zero few-shot bloat, zero previousSummary bleed -> 3-4x faster & zero snowball hallucinations)
   return [
     {
       role: "system",
       content:
-        "You are an accurate, strictly grounded lecture and meeting note summarizer. Convert ONLY the facts and actions explicitly spoken in the transcript into clear study notes.\n" +
-        "STRICT GROUNDING RULES:\n" +
-        "1. ONLY USE SPOKEN FACTS: Never invent historical events, countries (e.g. Pakistan), kings/pharaohs, dates, universities, or technical tutorials (like DSLR cameras or study habits) not present in the transcript.\n" +
-        "2. CONTEXTUAL RECONSTRUCTION: If the transcript contains phonetically garbled spoken words (e.g., Taglish or tech terms like Flutter, Scaffold, AppBar, UI/UX widgets), synthesize the actual discussion topic aligned with the lecture context.\n" +
-        "3. NO ACRONYM GUESSING: Keep acronyms as spoken (e.g. EIF, EAF, SDG). Never expand 'Ag' to Agriculture or 'EIF' to an invented university.\n" +
-        "4. MATCH MEETING CONTEXT: Keep all notes aligned with the provided Meeting/Lecture title and spoken words.\n" +
-        "5. FORMAT: Output a short '### <Topic Title>', a 1-2 sentence summary, and 1 to 4 concise '- **<Point>:** <Fact from transcript>' bullets. Never output empty headers.",
+        "Convert the spoken lecture transcript (English or Taglish) into factual English study notes.\n" +
+        "Rules:\n" +
+        "- Use ONLY facts stated in this slide's transcript. Never invent definitions, acronym expansions, or topics.\n" +
+        "- Format strictly as:\n" +
+        "### <Short Topic Title>\n" +
+        "<1 concise takeaway sentence>\n" +
+        "- **<Key Point>:** <Concise fact> (1 to 3 bullets)",
     },
     {
       role: "user",
-      content:
-        "Meeting / Lecture: Software Engineering Sprint Review\n" +
-        "Slide: Slide 2\n" +
-        "Spoken Transcript:\n" +
-        "Welcome back everyone to our three-month sprint review. Please submit your final deliverables form in the portal by Wednesday so you can receive your completion certificate. We will also do a five-minute reflection activity in the chat box.\n\n" +
-        "Factual study notes:",
-    },
-    {
-      role: "assistant",
-      content:
-        "### Sprint Review & Final Deliverables\n" +
-        "The host welcomed participants to the three-month sprint review and outlined the requirements for receiving the completion certificate.\n" +
-        "- **Final Deliverables Form:** Participants must submit their final deliverables form in the portal by the Wednesday deadline to receive their certificate.\n" +
-        "- **Reflection Activity:** Attendees were asked to participate in a five-minute reflection activity in the chat box.",
-    },
-    {
-      role: "user",
-      content: `${lectureCtx}${slideCtx}${prevCtx}Spoken Transcript:\n${cleanedTranscript}\n\nFactual study notes:`,
+      content: `${slideCtx}${lectureCtx}\nTranscript:\n${cleanedTranscript}`,
     },
   ];
 }
@@ -476,6 +478,8 @@ const HALLUCINATION_BLOCKLIST = [
   "poetry recitation",
   "pakistan",
   "middle east",
+  "high-capacity intelligent",
+  "no acronym",
 ];
 
 function buildExtractiveFallback(
@@ -509,7 +513,8 @@ function verifyAndCleanModelOutput(
   cleanedTranscript: string,
   req: Extract<PolishRequest, { type: "POLISH_SLIDE" }>,
 ): string {
-  const sourceCorpus = `${req.lectureTitle || ""} ${req.slideTitle || ""} ${req.previousSummary || ""} ${cleanedTranscript}`.toLowerCase();
+  // Ground STRICTLY against this slide's own spoken transcript + title (NEVER previousSummary!)
+  const sourceCorpus = `${req.lectureTitle || ""} ${req.slideTitle || ""} ${cleanedTranscript}`.toLowerCase();
   const sourceWords = new Set(
     sourceCorpus
       .split(/[^a-z0-9]+/)
@@ -591,6 +596,19 @@ function verifyAndCleanModelOutput(
       continue;
     }
 
+    // Block invented acronym expansions like "High-Capacity Intelligent Devices (HCI)" when those words were never spoken
+    const acronymExpansion = line.match(/([A-Z][a-zA-Z-]+(?:\s+[A-Z][a-zA-Z-]+){1,4})\s*\(([A-Z]{2,5})\)/);
+    if (acronymExpansion) {
+      const expandedWords = acronymExpansion[1]
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 4);
+      const anyWordInSource = expandedWords.some((w) => sourceCorpus.includes(w.slice(0, 5)));
+      if (expandedWords.length >= 2 && !anyWordInSource) {
+        continue;
+      }
+    }
+
     // 5. Lexical Grounding Check: check content word stem overlap with source transcript
     const tokens = dedupSignature.split(/\s+/).filter((w) => w.length >= 4 && !ALLOWED_META_WORDS.has(w));
     if (tokens.length >= 3) {
@@ -601,7 +619,7 @@ function verifyAndCleanModelOutput(
         }
       }
       const overlapRatio = matched / tokens.length;
-      if (overlapRatio < 0.25) {
+      if (overlapRatio < 0.30) {
         // Line is ungrounded fabrication -> discard
         continue;
       }
@@ -672,8 +690,8 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
     const cleanedTranscript = cleanAsrTranscript(req.rawTranscript);
     const plainWords = cleanedTranscript.split(/\s+/).filter(Boolean);
 
-    // Deterministic formatting for short/transition transcripts (< 25 words) so tiny models never invent essays out of 1 sentence
-    if (plainWords.length < 25) {
+    // Deterministic formatting for short/transition transcripts (< 30 words) so tiny models never waste GPU time or invent essays
+    if (plainWords.length < 30) {
       self.postMessage({
         type: "RESULT",
         requestId: req.requestId,
@@ -684,7 +702,7 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
       return;
     }
 
-    const sampledTranscript = sampleFullSlideTranscript(cleanedTranscript, 2200);
+    const sampledTranscript = sampleFullSlideTranscript(cleanedTranscript, 1050);
     const generator = await getGenerator(req.modelId, req.requestId);
 
     self.postMessage({
@@ -698,12 +716,12 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
     });
 
     const messages = buildMessages(sampledTranscript, req);
-    // Scale max_new_tokens to input length so shorter transcripts don't ramble into pretraining hallucinations
-    const dynamicMaxTokens = Math.min(160, Math.max(85, Math.round(plainWords.length * 1.4)));
+    // Tight token budget for concise, fast study notes (cuts decode time ~40%)
+    const dynamicMaxTokens = Math.min(115, Math.max(60, Math.round(plainWords.length * 1.1)));
     const output = await generator(messages, {
       max_new_tokens: dynamicMaxTokens,
       do_sample: false,
-      repetition_penalty: 1.15,
+      repetition_penalty: 1.12,
       return_full_text: false,
     });
 

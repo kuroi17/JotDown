@@ -14,10 +14,11 @@ type CaptureState = {
   capturingTabId?: number | null;
   subject?: string;
   lastCompletedLectureId?: string | null;
+  hasSeenOnboarding?: boolean;
 };
 
 const STATE_KEYS: (keyof CaptureState)[] = [
-  "isCapturing", "capturingTabId", "subject", "lastCompletedLectureId",
+  "isCapturing", "capturingTabId", "subject", "lastCompletedLectureId", "hasSeenOnboarding",
 ];
 
 type ActiveTab = { id?: number; title?: string; url?: string };
@@ -34,7 +35,7 @@ export default function Popup() {
   const extension = typeof chrome !== "undefined" && Boolean(chrome.storage?.local && chrome.tabs);
   const [state, setState] = useState<CaptureState | null>(null);
   const [tab, setTab] = useState<ActiveTab | null>(null);
-  const [showingOnboarding, setShowingOnboarding] = useState(true);
+  const [manualOnboarding, setManualOnboarding] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
   const [subjectDraft, setSubjectDraft] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export default function Popup() {
   const isMeet = hostname === "meet.google.com";
   const isActive = Boolean(state?.isCapturing);
   const subject = state?.subject || DEFAULT_SUBJECT;
+  const showingOnboarding = !isActive && (manualOnboarding || (state !== null && !state.hasSeenOnboarding));
   const showingPermission = permissionOpen && !isActive;
   const savedLecture = Boolean(tab && !isMeet && !isActive && state?.lastCompletedLectureId);
 
@@ -138,7 +140,15 @@ export default function Popup() {
 
   function backToOnboarding() {
     resetPermission(false);
-    setShowingOnboarding(true);
+    setManualOnboarding(true);
+  }
+
+  function dismissOnboarding() {
+    setManualOnboarding(false);
+    setState((previous) => ({ ...previous, hasSeenOnboarding: true }));
+    if (extension) {
+      void chrome.storage.local.set({ hasSeenOnboarding: true }).catch(() => {});
+    }
   }
 
   async function copyNotice() {
@@ -153,7 +163,7 @@ export default function Popup() {
     }
   }
 
-  function startCapture() {
+  async function startCapture() {
     if (!consentChecked || busy || !isMeet || isActive) return;
     if (!extension) {
       resetPermission(false);
@@ -163,16 +173,24 @@ export default function Popup() {
       setError(MEET_REQUIRED);
       return;
     }
+    setError("");
+    setBusy(true);
     try {
-      void chrome.runtime.sendMessage({
+      const response = await chrome.runtime.sendMessage({
         action: "START_CAPTURE_FROM_POPUP",
         tabId: tab.id,
         subject: subject.trim() || DEFAULT_SUBJECT,
         permissionConfirmed: true,
-      }).catch(() => {});
-      window.close();
+      });
+      if (response?.status === "started" || response?.status === "busy") {
+        window.close();
+        return;
+      }
+      setError(response?.error || CAPTURE_START_ERROR);
     } catch {
       setError(CAPTURE_START_ERROR);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -211,6 +229,7 @@ export default function Popup() {
 
   let mood: JotMood = isMeet ? "ready" : "idle";
   if (showingOnboarding) mood = "idle";
+  else if (isActive) mood = "listening";
   else if (!tab) mood = "thinking";
   else if (showingPermission) mood = "ready";
   else if (savedLecture) mood = "done";
@@ -269,7 +288,7 @@ export default function Popup() {
           </div>
           <p className="onboarding-note">Confirm the instructor has allowed capture for personal study.</p>
           {error && <p className="popup-error" role="alert">{error}</p>}
-          <button type="button" className="popup-primary" disabled={!state || busy} onClick={isActive ? returnToMeeting : () => setShowingOnboarding(false)}>
+          <button type="button" className="popup-primary" disabled={!state || busy} onClick={isActive ? returnToMeeting : dismissOnboarding}>
             Continue <ChevronRight size={20} aria-hidden="true" />
           </button>
         </section>

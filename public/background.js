@@ -396,8 +396,10 @@ async function openOrFocusDashboard(afterCapture = false, lectureId = null) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "START_CAPTURE_FROM_POPUP") {
+    const popupUrl = chrome.runtime.getURL("popup.html");
     if (
-      sender.url !== chrome.runtime.getURL("popup.html") ||
+      !sender.url ||
+      !sender.url.startsWith(popupUrl) ||
       message.permissionConfirmed !== true ||
       !Number.isInteger(message.tabId)
     ) {
@@ -441,9 +443,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     enqueueDbWrite(async () => {
       const startTime = Date.now();
-      const storedPrefs = await chrome.storage.local.get(["whisperMode", "isCapturing"]);
+      const storedPrefs = await chrome.storage.local.get(["whisperMode", "aiModel", "isCapturing"]);
       if (storedPrefs.isCapturing) return { status: "busy" };
       const whisperMode = storedPrefs.whisperMode || "auto";
+      const aiModel = storedPrefs.aiModel || "Qwen2.5-0.5B-Instruct";
 
       await JotDownDB.putLecture(newLecture);
       toggleMeetBackgroundKeepAlive(tabId, true);
@@ -459,14 +462,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         startTime,
       });
 
-      // Attach any primed tab-audio stream immediately for hybrid live/post-lecture Whisper verification
+      // Attach any primed tab-audio stream immediately for automatic per-slide Taglish Whisper + Local AI Polish
       if (whisperMode !== "off" && (await hasOffscreenDocument())) {
         sendOffscreenMessage({
           action: "OFFSCREEN_ATTACH_SESSION",
           lectureId,
+          lectureTitle: title,
           activeSlideId: null,
           startTime,
           whisperMode,
+          aiModel,
         }).catch(() => {});
       }
 
@@ -895,6 +900,74 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ? message.whisperMode
         : "auto";
     chrome.storage.local.set({ whisperMode: mode }, () => sendResponse({ status: "ok", whisperMode: mode }));
+    return true;
+  }
+
+  if (message.action === "SET_AI_MODEL") {
+    const model =
+      message.aiModel === "SmolLM2-360M-Instruct"
+        ? "SmolLM2-360M-Instruct"
+        : "Qwen2.5-0.5B-Instruct";
+    chrome.storage.local.set({ aiModel: model }, () => sendResponse({ status: "ok", aiModel: model }));
+    return true;
+  }
+
+  if (message.action === "APPLY_SLIDE_WHISPER_TRANSCRIPT") {
+    const { lectureId, slideId, text } = message;
+    if (!lectureId || !slideId || !text || !text.trim()) {
+      sendResponse({ status: "ignored" });
+      return false;
+    }
+
+    enqueueDbWrite(async () => {
+      const lecture = await JotDownDB.getLecture(lectureId);
+      if (!lecture || lecture.slides.length === 0) return { status: "not-found" };
+
+      const targetSlide = lecture.slides.find((s) => s.id === slideId);
+      if (!targetSlide) return { status: "slide-not-found" };
+
+      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
+      const existingSegs = Array.isArray(targetSlide.transcript) ? targetSlide.transcript : [];
+      // Preserve dominant Google Meet speaker name & real profile photo while upgrading raw text to full Taglish Whisper
+      const namedSeg = existingSegs.find(
+        (s) => s.speaker && s.speaker !== "Speaker" && s.speaker !== "Speaker (Audio)",
+      );
+      const speaker =
+        namedSeg?.speaker ||
+        (lecture.instructor && lecture.instructor !== "Google Meet" ? lecture.instructor : "Speaker");
+      const avatarUrl = namedSeg?.avatarUrl || null;
+      const segTime = existingSegs[0]?.time || targetSlide.time || "00:00";
+
+      targetSlide.transcript = [
+        {
+          id: `whisper-slide-${slideId}-${Date.now()}`,
+          time: segTime,
+          speaker,
+          avatarUrl,
+          text: cleanedWhisper,
+          source: "whisper-verified",
+        },
+      ];
+
+      const wordCount = countLectureWords(lecture);
+      await JotDownDB.putLecture(lecture);
+      await chrome.storage.local.set({
+        wordCount,
+        slideCount: lecture.slideCount,
+        lastSyncAt: Date.now(),
+      });
+      JotDownDB.broadcastSync("whisper-slide-verified");
+      return {
+        status: "saved",
+        wordCount,
+        slideNumber: targetSlide.number,
+        slideTitle: targetSlide.title,
+        lectureTitle: lecture.title,
+        rawTranscript: `(${segTime}) ${cleanedWhisper}`,
+      };
+    })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ status: "error", error: String(err) }));
     return true;
   }
 

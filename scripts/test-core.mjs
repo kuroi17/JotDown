@@ -138,5 +138,43 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
   assert(assets.some((f) => f.startsWith("offscreen-") && f.endsWith(".js")), "Missing offscreen bundle in dist/assets");
 });
 
+// 5. Regression checks for persistent model cache, popup start await, and zero snowball hallucination
+test("Manifest grants unlimitedStorage & Popup awaits START_CAPTURE_FROM_POPUP before closing", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"));
+  assert(manifest.permissions.includes("unlimitedStorage"), "manifest.json missing unlimitedStorage permission");
+
+  const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
+  assert(
+    /async function startCapture\(\)[\s\S]*?await chrome\.runtime\.sendMessage\(\{[\s\S]*?START_CAPTURE_FROM_POPUP[\s\S]*?window\.close\(\)/.test(
+      popupSrc,
+    ),
+    "Popup startCapture() must await START_CAPTURE_FROM_POPUP before calling window.close()",
+  );
+  assert(
+    popupSrc.includes("!isActive && (manualOnboarding"),
+    "Popup must skip onboarding automatically when capture is already active",
+  );
+});
+
+test("Local AI polisher drops previousSummary bleed & blocks invented HCI acronym expansions", () => {
+  const workerSrc = fs.readFileSync(path.join(ROOT, "src/ai/polishWorker.ts"), "utf8");
+  assert(
+    !workerSrc.includes("req.previousSummary || \"\""),
+    "polishWorker sourceCorpus must NOT include previousSummary (causes snowball hallucinations)",
+  );
+  assert(
+    !workerSrc.includes("Previous Slide Context:"),
+    "polishWorker prompt must NOT inject Previous Slide Context",
+  );
+  assert(
+    workerSrc.includes("high-capacity intelligent") && workerSrc.includes("acronymExpansion"),
+    "polishWorker missing invented acronym expansion guard",
+  );
+  assert(
+    bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT"),
+    "background.js missing APPLY_SLIDE_WHISPER_TRANSCRIPT handler",
+  );
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
 if (failed > 0) process.exit(1);

@@ -288,25 +288,36 @@ async function runSimulatedE2E() {
     await popupPage.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
     await popupPage.waitForTimeout(400);
 
-    // Use the same confirmed request as the toolbar's Start Capture button.
+    // Use the exact START_CAPTURE_FROM_POPUP message path from popup.html -> background.js -> content.js
     await meetPage.bringToFront();
     const startResult = await popupPage.evaluate(async (subject) => {
       const tabs = await chrome.tabs.query({ url: "https://meet.google.com/*" });
       const meetTab = tabs[0];
       if (!meetTab?.id) throw new Error("Meet tab not found");
       await chrome.storage.local.set({ subject, whisperMode: "off" });
-      return chrome.tabs.sendMessage(meetTab.id, {
-        action: "START_CONFIRMED_CAPTURE",
+      return chrome.runtime.sendMessage({
+        action: "START_CAPTURE_FROM_POPUP",
+        tabId: meetTab.id,
         subject,
         permissionConfirmed: true,
       });
     }, SUBJECT_LABEL);
-    assert.equal(startResult?.status, "started");
+    assert.equal(startResult?.status, "started", `START_CAPTURE_FROM_POPUP failed: ${JSON.stringify(startResult)}`);
     await popupPage.close();
 
     await meetPage.locator("#jotdown-pill").waitFor();
     assert.equal(await meetPage.locator("#modal-slot > *").count(), 0);
-    console.log("[3/6] Started JotDown capture directly in the meeting");
+    console.log("[3/6] Started JotDown capture via START_CAPTURE_FROM_POPUP");
+
+    // Verify reopening Popup while recording skips onboarding (never looks "reset"!)
+    const activePopup = await context.newPage();
+    await activePopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
+    await activePopup.waitForSelector('main.popup[data-view="capture"]', { timeout: 5000 });
+    const activeBanner = await activePopup.locator(".capture-banner h2").textContent();
+    assert.equal(activeBanner?.trim(), "Capture in progress", `Popup should show active state, got "${activeBanner}"`);
+    await activePopup.close();
+    await meetPage.bringToFront();
+    console.log("      PASS: Reopening Popup during recording skips onboarding & shows 'Capture in progress'!");
 
     // Verify auto-enable Google Meet captions clicked the real CC button (and skipped Caption settings!)
     await meetPage.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
@@ -397,13 +408,22 @@ async function runSimulatedE2E() {
         windowStartSec: 15,
         windowEndSec: 45,
       });
-      return { thumbs, head, slide1Check, slide4Check };
+      const taglishApply = await chrome.runtime.sendMessage({
+        action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
+        lectureId,
+        slideId: stored.activeSlideId,
+        text: "Dito sa Data Analysis quiz, ikukumpara natin ang male at female scores gamit ang two-tailed t-test at 0.05 level of significance.",
+      });
+      return { thumbs, head, slide1Check, slide4Check, taglishApply };
     });
     console.log(
       `[5/6] Live Dashboard (NO refresh): ${liveDashInfo.thumbs} slide thumbs visible | Auto-followed to: "${liveDashInfo.head.trim()}"`,
     );
     console.log(
       `      Hybrid Whisper gate: Slide 1 clean (needsWhisper=${liveDashInfo.slide1Check?.needsWhisper}) | Slide 4 gibberish (needsWhisper=${liveDashInfo.slide4Check?.needsWhisper}, reason=${liveDashInfo.slide4Check?.reason})`,
+    );
+    console.log(
+      `      Per-slide Taglish Whisper upgrade: status=${liveDashInfo.taglishApply?.status} (Slide ${liveDashInfo.taglishApply?.slideNumber})`,
     );
 
     // Stop & Review on Meet pill
@@ -462,6 +482,12 @@ async function runSimulatedE2E() {
     assert.equal(liveDashInfo.head.trim(), "Slide 4", `Dashboard did not auto-follow to Slide 4 (got "${liveDashInfo.head}")`);
     assert.equal(liveDashInfo.slide1Check?.needsWhisper, false, "Clean Slide 1 should NOT trigger live Whisper");
     assert.equal(liveDashInfo.slide4Check?.needsWhisper, true, "Gibberish Slide 4 MUST trigger live Whisper");
+    assert.equal(liveDashInfo.taglishApply?.status, "saved", "Per-slide Taglish Whisper upgrade failed");
+    const slide4Segs = finalLecture.slides[3]?.transcript || [];
+    assert(
+      slide4Segs.some((s) => s.source === "whisper-verified" && /ikukumpara natin/i.test(s.text) && s.speaker === "Jhudilyn Mae Macalalad" && Boolean(s.avatarUrl)),
+      "Slide 4 Taglish Whisper upgrade did not preserve speaker + avatar + Taglish text",
+    );
     assert.equal(allSlidesAligned, true, "Every slide should have its synced caption(s)");
     assert(hasAllImages, "One or more slides missing imageDataUrl");
     assert(speakers.includes("Jhudilyn Mae Macalalad"), "Missing primary speaker");
