@@ -418,6 +418,19 @@ async function openOrFocusDashboard(afterCapture = false, lectureId = null) {
   await chrome.tabs.create({ url: targetUrl });
 }
 
+async function showCaptureStopConfirmation(lectureId) {
+  const state = await chrome.storage.local.get(["isCapturing", "activeLectureId", "capturingTabId"]);
+  if (!state.isCapturing || !lectureId || lectureId !== state.activeLectureId || typeof state.capturingTabId !== "number") {
+    return { status: "inactive" };
+  }
+  const tabId = state.capturingTabId;
+  const result = await chrome.tabs.sendMessage(tabId, { action: "SHOW_STOP_CAPTURE_CONFIRMATION", lectureId });
+  if (result?.status !== "shown") return { status: "inactive" };
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  if (typeof tab?.windowId === "number") await chrome.windows.update(tab.windowId, { focused: true });
+  return result;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "START_CAPTURE_FROM_POPUP") {
     const popupUrl = chrome.runtime.getURL("popup.html");
@@ -438,6 +451,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     startCaptureFromPopup(message.tabId, message.subject)
       .then(sendResponse)
       .finally(() => { captureStartPending = false; });
+    return true;
+  }
+
+  if (message.action === "REQUEST_STOP_CAPTURE" && sender.url === chrome.runtime.getURL("popup.html")) {
+    showCaptureStopConfirmation(message.lectureId)
+      .then(sendResponse)
+      .catch(() => sendResponse({ status: "error" }));
+    return true;
+  }
+
+  if (message.action === "UPDATE_ACTIVE_CAPTURE_SUBJECT" && sender.url === chrome.runtime.getURL("popup.html")) {
+    const { lectureId } = message;
+    const subject = typeof message.subject === "string" ? message.subject.trim() : "";
+    enqueueDbWrite(async () => {
+      const state = await chrome.storage.local.get(["isCapturing", "activeLectureId", "subject"]);
+      if (!subject || !lectureId || !state.isCapturing || lectureId !== state.activeLectureId) return { status: "ignored" };
+      const lecture = await JotDownDB.getLecture(lectureId);
+      if (!lecture) return { status: "not-found" };
+
+      if (lecture.title === cleanLectureTitle("", state.subject)) lecture.title = cleanLectureTitle("", subject);
+      lecture.subjectId = inferSubjectId(subject);
+      await JotDownDB.putLecture(lecture);
+      await chrome.storage.local.set({ subject });
+      JotDownDB.broadcastSync("lecture-subject-updated");
+      return { status: "saved" };
+    })
+      .then(sendResponse)
+      .catch(() => sendResponse({ status: "error" }));
     return true;
   }
 

@@ -326,7 +326,82 @@ input.capture-subject-name {
   background: #fff0f1;
   color: #8c1d33;
 }
-.popup-capture .popup-error { margin-block: 0; }
+.popup-capture .popup-error, .popup-recording .popup-error { margin-block: 0; }
+
+.popup[data-view="recording"] .popup-mascot {
+  block-size: calc(var(--popup-mascot-height) - 36px);
+}
+.popup[data-view="recording"] .jot-mascot {
+  --jot-size: calc(var(--popup-mascot-size) - 30px);
+}
+.popup-recording { display: grid; gap: var(--popup-gap); }
+.popup-recording .popup-intro > p { margin-top: 4px; }
+
+.recording-status {
+  padding: 8px 12px;
+  border-color: transparent;
+  background: var(--popup-lavender);
+  box-shadow: none;
+}
+.recording-status .tab-details { min-height: 0; padding: 2px 2px 6px; gap: 9px; }
+.recording-status .tab-details p, .recording-status .capture-subject label { font-size: var(--popup-label-size); }
+.recording-status .tab-details + .capture-subject { padding-top: 4px; }
+.recording-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: var(--popup-label-size);
+}
+.recording-badge::before {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: #dc2626;
+}
+.recording-badge[data-paused="true"]::before { background: #a16207; }
+
+.recording-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.recording-metrics > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  column-gap: 6px;
+  padding: 7px 6px;
+  border: 1px solid #eee8f9;
+  border-radius: 12px;
+}
+.recording-metrics .privacy-icon {
+  --privacy-icon-size: 30px;
+  grid-row: span 2;
+}
+.recording-metrics dt {
+  color: var(--popup-muted);
+  font-size: var(--popup-label-size);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.recording-metrics dd {
+  font-size: var(--popup-heading-size);
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.recording-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr);
+  gap: 8px;
+  margin-top: 3px;
+}
+.recording-actions button { font-size: var(--popup-description-size); }
 
 @media (max-width: 359px) {
   .popup { padding-inline: 14px; }
