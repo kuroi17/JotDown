@@ -54,6 +54,7 @@ import {
 } from "@radix-ui/react-icons";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
 import JotMascot from "./components/JotMascot";
+import SharedSpace from "./components/SharedSpace";
 
 type IconProps = { className?: string; size?: number; fill?: string; color?: string; "aria-hidden"?: boolean | "true" | "false" };
 
@@ -198,12 +199,11 @@ import {
 import { cancelLocalPolish, polishSlideLocally, prewarmLocalAiIfCached, type PolishProgress } from "./ai/localPolisher";
 import {
   cancelLocalWhisper,
-  mergeWhisperIntoSlideTranscript,
   transcribeSlideAudioLocally,
   type WhisperProgress,
 } from "./ai/localWhisper";
 
-type Page = "review" | "library" | "search" | "bookmarks" | "settings";
+type Page = "review" | "library" | "search" | "bookmarks" | "shared" |"settings";
 type Toast = { message: string; action?: string; onAction?: () => void };
 
 const LEGACY_STORAGE_KEY = "jotdown-prototype-v2";
@@ -226,6 +226,7 @@ const navGroups: { label: string; items: { id: Page; label: string; icon: Compon
         { id: "library", label: "My Library", icon: FolderOpen },
         { id: "search", label: "Search Notes", icon: Search },
         { id: "bookmarks", label: "Bookmarks", icon: Bookmark },
+        { id: "shared", label: "Shared Space", icon: Folder },
       ],
     },
     {
@@ -270,7 +271,7 @@ function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="logo">
       <span className="logo-mark">
-        <img src="/logo.png" alt="JotDown" />
+        <img src="/logo.png" alt="Jotdown" />
       </span>
       {!compact && <span>JotDown</span>}
     </div>
@@ -621,7 +622,7 @@ function RowActionsDropdown({
               type="button"
               onClick={() => {
                 setOpen(false);
-                onExportMarkdown();
+                onExportMarkdown();              
               }}
               className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
             >
@@ -1338,6 +1339,7 @@ function App() {
     library: activeLectures.length,
     search: 0,
     bookmarks: bookmarks.length,
+    shared: 0,
     settings: 0,
   };
 
@@ -1472,6 +1474,31 @@ function App() {
                   onAction: () => setBookmarks((items) => [...items, bookmark]),
                 });
               }}
+            />
+          </div>
+          <div hidden={page !== "shared"}>
+            <SharedSpace
+              onLibrary={() => navigate("library")}
+              onReviewerChange={() => {}}
+              libraryLectures={activeLectures.map((item) => {
+                const folderName = folders.find((f) => f.id === item.folderId)?.name;
+                const firstSlide = item.slides[0];
+                const rawExcerpt =
+                  firstSlide?.transcript?.[0]?.text ||
+                  (firstSlide?.polished ? stripHtml(firstSlide.polished).trim() : "") ||
+                  "Saved locally in My Library.";
+
+                return {
+                  title: item.title,
+                  date: formatDate(item.date),
+                  duration: item.duration,
+                  course: folderName || "Recordings",
+                  excerpt: rawExcerpt,
+                };
+              })}
+              folders={folders.map((folder) =>
+                folder.description ? `${folder.name} — ${folder.description}` : folder.name,
+              )}
             />
           </div>
           <div hidden={page !== "settings"}>
@@ -2081,23 +2108,25 @@ function ReviewPage({
       );
       if (whisperAbortRef.current) return;
 
-      const merged = mergeWhisperIntoSlideTranscript(
-        slide.transcript,
-        result.text,
-        slide.time || "00:00",
-        lecture.instructor,
+       // Preserve the dominant speaker name and profile photo from Google Meet captions
+      const existingNamed = slide.transcript.find(
+        (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
       );
-      setWhisperStatus(null);
-      if (!merged) {
-        toast({
-          message: `Slide ${slide.number} checked — raw captions already contain the spoken text.`,
-        });
-        return;
-      }
+      const speaker = existingNamed?.speaker || lecture.instructor || "Speaker (Whisper)";
+      const avatarUrl = existingNamed?.avatarUrl || null;
+      const verifiedSegment = {
+        id: `whisper-verified-${slide.id}-${Date.now()}`,
+        time: slide.transcript[0]?.time || slide.time || "00:00",
+        speaker,
+        avatarUrl,
+        text: result.text,
+        source: "whisper-verified" as const,
+      };
 
-      onUpdateSlide({ ...slide, transcript: merged });
+      onUpdateSlide({ ...slide, transcript: [verifiedSegment] });
+      setWhisperStatus(null);
       toast({
-        message: `Slide ${slide.number} Whisper audio added while keeping original captions (${result.device.toUpperCase()}).`,
+        message: `Slide ${slide.number} transcript verified locally with Whisper (${result.device.toUpperCase()}).`,
       });
     } catch (err) {
       setWhisperStatus(null);
@@ -2226,6 +2255,7 @@ function ReviewPage({
     }
 
     autoFinishedRef.current.add(lecture.id);
+    onAutoFinishConsumed();
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -2263,20 +2293,24 @@ function ReviewPage({
                 },
               );
               if (cancelled || whisperAbortRef.current) break;
-              const merged = mergeWhisperIntoSlideTranscript(
-                target.transcript,
-                res.text,
-                target.time || "00:00",
-                lecture.instructor,
+              const existingNamed = target.transcript.find(
+                (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
               );
-              if (merged) {
-                const verifiedSlide: Slide = {
-                  ...target,
-                  transcript: merged,
-                };
-                updatedSlideMap.set(target.id, verifiedSlide);
-                onUpdateSlide(verifiedSlide);
-              }
+              const verifiedSlide: Slide = {
+                ...target,
+                transcript: [
+                  {
+                    id: `whisper-verified-${target.id}-${Date.now()}`,
+                    time: target.transcript[0]?.time || target.time || "00:00",
+                    speaker: existingNamed?.speaker || lecture.instructor || "Speaker",
+                    avatarUrl: existingNamed?.avatarUrl || null,
+                    text: res.text,
+                    source: "whisper-verified",
+                  },
+                ],
+              };
+              updatedSlideMap.set(target.id, verifiedSlide);
+              onUpdateSlide(verifiedSlide);     
             } catch {
               // Non-fatal: keep raw Meet captions on silent or empty audio clips
             }
@@ -2331,7 +2365,7 @@ function ReviewPage({
       } catch {
         setWhisperStatus(null);
         setPolishStatus(null);
-      } finally {
+        } finally {
         if (!cancelled) onAutoFinishConsumed();
       }
     }, 1200);
@@ -3210,7 +3244,8 @@ function LibraryPage({
     link.download = `${lecture.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.md`;
     link.click();
     URL.revokeObjectURL(url);
-    toast({ message: "Lecture exported as Markdown (.md)." });
+    toast({ message: "Lecture exported as Markdown." });
+  toast({ message: "Lecture exported as Markdown (.md)." });
   };
 
   const exportLecturePdf = (lecture: Lecture) => {
