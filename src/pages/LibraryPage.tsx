@@ -7,7 +7,6 @@ import {
   RenameModal,
   RowActionsDropdown,
   SlideArtwork,
-  stripHtml,
   type Toast,
 } from "../components/DashboardPrimitives";
 import {
@@ -23,6 +22,7 @@ import {
 } from "../components/Icons";
 import type { Bookmark as BookmarkType, Lecture, LibraryFolder } from "../data";
 import { deleteLectureAudio } from "../db/jotdownDb";
+import { downloadLectureMarkdown, printLecturePdf } from "./lectureExport";
 import {
   FolderCard,
   folderColors,
@@ -208,156 +208,12 @@ export function LibraryPage({
   };
 
   const exportLectureMarkdown = (lecture: Lecture) => {
-    const mdBody = lecture.slides
-      .map((item) => {
-        const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`];
-        if (item.imageDataUrl) {
-          sections.push(`![Slide ${item.number}: ${item.title}](${item.imageDataUrl})`);
-        }
-        const plainPolished = stripHtml(item.polished).trim();
-        const isPlaceholder = /Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plainPolished);
-        if (plainPolished && !isPlaceholder) {
-          sections.push(`### Summary & Key Points\n\n${plainPolished}`);
-        }
-        if (item.transcript && item.transcript.length > 0) {
-          const rawLines = item.transcript
-            .map((seg) => {
-              const spk = seg.speaker && seg.speaker.trim() && seg.speaker !== "Speaker" ? ` **${seg.speaker.trim()}**: ` : " ";
-              return `- (${seg.time})${spk}${seg.text}`;
-            })
-            .join("\n");
-          sections.push(`### Raw Transcript\n\n${rawLines}`);
-        }
-        const personalText = item.personal ? stripHtml(item.personal).trim() : "";
-        if (personalText) {
-          sections.push(`### My Notes\n\n${personalText}`);
-        }
-        return sections.join("\n\n");
-      })
-      .join("\n\n---\n\n");
-    const content = `# ${lecture.title}\n${formatDate(lecture.date)}\n\n${mdBody}\n`;
-    const url = URL.createObjectURL(
-      new Blob([content], { type: "text/markdown;charset=utf-8" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${lecture.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.md`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadLectureMarkdown(lecture);
     toast({ message: "Lecture exported as Markdown (.md)." });
   };
 
   const exportLecturePdf = (lecture: Lecture) => {
-    const escapeHtml = (value: string) =>
-      value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-
-    const slidesHtml = lecture.slides
-      .map((item) => {
-        const shotHtml = item.imageDataUrl
-          ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="Slide ${item.number}: ${escapeHtml(item.title)}" />`
-          : "";
-        const plainPolished = stripHtml(item.polished).trim();
-        const hasPolished = Boolean(
-          plainPolished && !/Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plainPolished),
-        );
-        const polishedHtml = hasPolished
-          ? `<div class="notes"><h3>Summary & Key Points</h3>${item.polished}</div>`
-          : "";
-        const transcriptHtml =
-          item.transcript && item.transcript.length > 0
-            ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
-                .map((seg) => {
-                  const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
-                  return `<p class="raw-line"><strong>${escapeHtml(speaker)}</strong> <span class="raw-time">(${escapeHtml(seg.time)})</span> — ${escapeHtml(seg.text)}</p>`;
-                })
-                .join("")}</div>`
-            : "";
-        const personalHtml = item.personal
-          ? `<div class="personal"><h3>My Notes</h3><div>${item.personal}</div></div>`
-          : "";
-        return `
-          <section class="slide">
-            <div class="slide-head">
-              <h2>Slide ${item.number}: ${escapeHtml(item.title)}</h2>
-              <span>${escapeHtml(item.time)}</span>
-            </div>
-            ${shotHtml}
-            ${polishedHtml}
-            ${transcriptHtml}
-            ${personalHtml}
-          </section>
-        `;
-      })
-      .join("");
-
-    const docHtml = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(lecture.title)}</title>
-  <style>
-    @page { margin: 16mm; }
-    body { font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #14153f; line-height: 1.55; margin: 0; padding: 0; }
-    header { border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 14px; }
-    h1 { font-size: 22px; margin: 0 0 4px; }
-    .date { font-size: 13px; color: #64748b; }
-    .slide { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #e2e8f0; }
-    .slide-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; break-after: avoid; }
-    .slide-head h2 { font-size: 15px; margin: 0; }
-    .slide-head span { font-size: 12px; color: #64748b; }
-    .slide-shot { display: block; width: 100%; max-height: 280px; object-fit: contain; border-radius: 8px; border: 1px solid #e2e8f0; margin: 6px 0 10px; background: #0f172a; }
-    .notes { font-size: 13px; }
-    .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
-    .raw-line { font-size: 12.5px; margin: 0 0 4px; }
-    .raw-time { color: #64748b; font-size: 11.5px; }
-    .personal { margin-top: 8px; padding: 8px 10px; background: #f8fafc; border-left: 2px solid #6247f5; font-size: 12.5px; }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>${escapeHtml(lecture.title)}</h1>
-    <div class="date">${escapeHtml(formatDate(lecture.date))}</div>
-  </header>
-  ${slidesHtml}
-</body>
-</html>`;
-
-    const iframe = document.createElement("iframe");
-    iframe.style.position = "fixed";
-    iframe.style.right = "0";
-    iframe.style.bottom = "0";
-    iframe.style.width = "0";
-    iframe.style.height = "0";
-    iframe.style.border = "0";
-    document.body.appendChild(iframe);
-    const frameDoc = iframe.contentWindow?.document;
-    if (frameDoc) {
-      frameDoc.open();
-      frameDoc.write(docHtml);
-      frameDoc.close();
-      const images = Array.from(frameDoc.querySelectorAll("img"));
-      const waitImages = Promise.all(
-        images.map((img) =>
-          img.complete
-            ? img.decode?.().catch(() => {})
-            : new Promise<void>((resolve) => {
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-              }),
-        ),
-      );
-      Promise.race([waitImages, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]).then(() => {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        window.setTimeout(() => iframe.remove(), 1200);
-      });
-    } else {
-      iframe.remove();
-    }
+    printLecturePdf(lecture);
   };
 
   if (openFolderId) {

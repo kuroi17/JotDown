@@ -269,8 +269,19 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   );
   assert(
     workerSrc.includes("high-capacity intelligent") &&
-      workerSrc.includes("acronymExpansion"),
-    "polishWorker missing invented acronym expansion guard",
+      workerSrc.includes("acronymExpansion") &&
+      workerSrc.includes("isWebGpuRuntimeError") &&
+      !workerSrc.includes("### <Short Topic Title>"),
+    "polishWorker missing invented acronym expansion guard, WebGPU recovery, or clean prompt without <Short Topic Title>",
+  );
+  const polisherSrc = fs.readFileSync(
+    path.join(ROOT, "src/ai/localPolisher.ts"),
+    "utf8",
+  );
+  assert(
+    polisherSrc.includes("isWebGpuCrash") &&
+      polisherSrc.includes("preferWasmAfterGpuLoss"),
+    "localPolisher.ts must reset worker and fall back to wasm after WebGPU device loss",
   );
   assert(
     bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT") &&
@@ -324,8 +335,11 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
       appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
       appSrc.includes("mergeWhisperIntoSlideTranscript") &&
-      appSrc.includes("Verify Audio with Whisper"),
-    "App.tsx must use additive mergeWhisperIntoSlideTranscript, preserve Verify Audio with Whisper button, and await autoFinish",
+      appSrc.includes("Verify Audio with Whisper") &&
+      !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
+      appSrc.includes("document.title = safePdfTitle") &&
+      appSrc.includes("formatSlideHeading"),
+    "Dashboard must use additive mergeWhisperIntoSlideTranscript, preserve Verify Audio with Whisper, apply Appearance on Raw Transcript, and use unified lectureExport with lecture title PDF naming",
   );
   const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
   assert(

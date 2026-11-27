@@ -32,6 +32,7 @@ type PolishRequest =
       lectureTitle?: string;
       rawTranscript: string;
       previousSummary?: string;
+      forceDevice?: "wasm";
     }
   | {
       type: "PREWARM_MODEL";
@@ -40,7 +41,12 @@ type PolishRequest =
 
 let loadedModelId: LocalAiModelId | null = null;
 let loadedDevice: "webgpu" | "wasm" = "wasm";
+let forceWasm = false;
 let generatorPromise: Promise<any> | null = null;
+
+function isWebGpuRuntimeError(message: string): boolean {
+  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory/i.test(message);
+}
 
 async function requestPersistentStorage(): Promise<void> {
   try {
@@ -78,15 +84,24 @@ async function detectDevice(): Promise<"webgpu" | "wasm"> {
   return "wasm";
 }
 
-async function getGenerator(modelId: LocalAiModelId, requestId: string) {
-  if (generatorPromise && loadedModelId === modelId) {
+async function getGenerator(
+  modelId: LocalAiModelId,
+  requestId: string,
+  forceDevice?: "wasm",
+) {
+  if (forceDevice === "wasm") {
+    forceWasm = true;
+  }
+  const mustSwitchToWasm = forceWasm && loadedDevice === "webgpu";
+  if (generatorPromise && loadedModelId === modelId && !mustSwitchToWasm) {
     return generatorPromise;
   }
 
+  generatorPromise = null;
   loadedModelId = modelId;
   const repoId = MODEL_REPOS[modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
   await requestPersistentStorage();
-  const preferredDevice = await detectDevice();
+  const preferredDevice = forceWasm ? "wasm" : await detectDevice();
   const cachedLocally = await isModelCached(repoId);
 
   const loadWith = async (device: "webgpu" | "wasm", dtype: "q4" | "q8") => {
@@ -379,10 +394,7 @@ function buildMessages(
         "Convert the spoken lecture transcript (English or Taglish) into factual English study notes.\n" +
         "Rules:\n" +
         "- Use ONLY facts stated in this slide's transcript. Never invent definitions, acronym expansions, or topics.\n" +
-        "- Format strictly as:\n" +
-        "### <Short Topic Title>\n" +
-        "<1 concise takeaway sentence>\n" +
-        "- **<Key Point>:** <Concise fact> (1 to 3 bullets)",
+        "- Start with a ### short topic title, then 1 concise takeaway sentence, then 1 to 3 factual bullet points using - **Key Point:** fact.",
     },
     {
       role: "user",
@@ -540,9 +552,12 @@ function verifyAndCleanModelOutput(
   for (const line of lines) {
     const lowerLine = line.toLowerCase();
 
-    // 1. Skip orphan label headers like "Key Points:", "Summary:", "Action Items:", "Next Steps:", "Note:", "Conclusion:"
+    // 1. Skip orphan label headers or leaked prompt template placeholders
     if (
       /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points|the\s*key\s*points|action\s*items|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes)\s*:?\s*$/i.test(
+        line,
+      ) ||
+      /<\s*(?:short\s+topic\s+title|topic\s+title|title|1\s+concise[^<>]*|key\s+point|concise\s+fact)\s*>/i.test(
         line,
       )
     ) {
@@ -703,27 +718,44 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
     }
 
     const sampledTranscript = sampleFullSlideTranscript(cleanedTranscript, 1050);
-    const generator = await getGenerator(req.modelId, req.requestId);
-
-    self.postMessage({
-      type: "PROGRESS",
-      requestId: req.requestId,
-      stage: "generating",
-      modelId: req.modelId,
-      device: loadedDevice,
-      progress: 100,
-      message: `Polishing Slide ${req.slideNumber} with ${req.modelId} (${loadedDevice.toUpperCase()})…`,
-    });
-
     const messages = buildMessages(sampledTranscript, req);
     // Tight token budget for concise, fast study notes (cuts decode time ~40%)
     const dynamicMaxTokens = Math.min(115, Math.max(60, Math.round(plainWords.length * 1.1)));
-    const output = await generator(messages, {
+    const genOptions = {
       max_new_tokens: dynamicMaxTokens,
       do_sample: false,
       repetition_penalty: 1.12,
       return_full_text: false,
-    });
+    };
+
+    const runWithDevice = async (forceDevice?: "wasm") => {
+      const generator = await getGenerator(req.modelId, req.requestId, forceDevice);
+      self.postMessage({
+        type: "PROGRESS",
+        requestId: req.requestId,
+        stage: "generating",
+        modelId: req.modelId,
+        device: loadedDevice,
+        progress: 100,
+        message: `Polishing Slide ${req.slideNumber} with ${req.modelId} (${loadedDevice.toUpperCase()})…`,
+      });
+      return generator(messages, genOptions);
+    };
+
+    let output: any;
+    try {
+      output = await runWithDevice(req.forceDevice);
+    } catch (runErr) {
+      const runMsg = runErr instanceof Error ? runErr.message : String(runErr);
+      if (loadedDevice === "webgpu" && isWebGpuRuntimeError(runMsg)) {
+        generatorPromise = null;
+        loadedModelId = null;
+        forceWasm = true;
+        output = await runWithDevice("wasm");
+      } else {
+        throw runErr;
+      }
+    }
 
     const rawMarkdown = extractGeneratedText(output);
     const markdown = verifyAndCleanModelOutput(rawMarkdown, sampledTranscript, req);

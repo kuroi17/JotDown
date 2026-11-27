@@ -1,6 +1,20 @@
 import { formatDate } from "../components/DashboardPrimitives";
 import { getSpeakerColor, getSpeakerInitials } from "../components/Icons";
-import type { Lecture } from "../data";
+import type { Lecture, Slide } from "../data";
+
+function formatSlideHeading(item: Slide): string {
+  const title = (item.title || "").trim();
+  if (!title || /^slide\s+\d+$/i.test(title)) {
+    return `Slide ${item.number}`;
+  }
+  return `Slide ${item.number}: ${title}`;
+}
+
+function cleanExportPolishedHtml(html: string): string {
+  return (html || "")
+    .replace(/<(?:h[1-6]|p)[^>]*>\s*(?:&lt;|<)\s*(?:short\s+topic\s+title|topic\s+title)\s*(?:&gt;|>)\s*<\/(?:h[1-6]|p)>/gi, "")
+    .trim();
+}
 
 function htmlToMarkdown(html: string) {
   return html
@@ -11,6 +25,10 @@ function htmlToMarkdown(html: string) {
     .replace(/<\/(p|ul|ol|aside|div)>/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -24,13 +42,15 @@ export function isPlaceholderPolished(html: string) {
 export function downloadLectureMarkdown(lecture: Lecture) {
   const mdBody = lecture.slides
     .map((item) => {
-      const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`];
+      const heading = formatSlideHeading(item);
+      const sections = [`## ${heading} (${item.time})`];
       if (item.imageDataUrl) {
-        sections.push(`![Slide ${item.number}: ${item.title}](${item.imageDataUrl})`);
+        sections.push(`![${heading}](${item.imageDataUrl})`);
       }
-      const hasPolished = !isPlaceholderPolished(item.polished);
+      const cleanedPolished = cleanExportPolishedHtml(item.polished);
+      const hasPolished = !isPlaceholderPolished(cleanedPolished);
       if (hasPolished) {
-        sections.push(`### Summary & Key Points\n\n${htmlToMarkdown(item.polished)}`);
+        sections.push(`### Summary & Key Points\n\n${htmlToMarkdown(cleanedPolished)}`);
       }
       if (item.transcript && item.transcript.length > 0) {
         const rawLines = item.transcript
@@ -77,12 +97,14 @@ export function printLecturePdf(lecture: Lecture) {
 
   const slidesHtml = lecture.slides
     .map((item) => {
+      const heading = formatSlideHeading(item);
       const shotHtml = item.imageDataUrl
-        ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="Slide ${item.number}: ${escapeHtml(item.title)}" />`
+        ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="${escapeHtml(heading)}" />`
         : "";
-      const hasPolished = !isPlaceholderPolished(item.polished);
+      const cleanedPolished = cleanExportPolishedHtml(item.polished);
+      const hasPolished = !isPlaceholderPolished(cleanedPolished);
       const polishedHtml = hasPolished
-        ? `<div class="notes"><h3>Summary & Key Points</h3>${item.polished}</div>`
+        ? `<div class="notes"><h3>Summary & Key Points</h3>${cleanedPolished}</div>`
         : "";
       const transcriptHtml =
         item.transcript && item.transcript.length > 0
@@ -122,7 +144,7 @@ export function printLecturePdf(lecture: Lecture) {
       return `
         <section class="slide">
           <div class="slide-head">
-            <h2>Slide ${item.number}: ${escapeHtml(item.title)}</h2>
+            <h2>${escapeHtml(heading)}</h2>
             <span>${escapeHtml(item.time)}</span>
           </div>
           ${shotHtml}
@@ -300,9 +322,21 @@ export function printLecturePdf(lecture: Lecture) {
     );
     Promise.race([waitImages, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]).then(
       () => {
+        const previousTitle = document.title;
+        const safePdfTitle = (lecture.title || "JotDown Lecture").trim() || "JotDown Lecture";
+        let cleaned = false;
+        const cleanupPrint = () => {
+          if (cleaned) return;
+          cleaned = true;
+          document.title = previousTitle;
+          iframe.remove();
+        };
+        document.title = safePdfTitle;
+        iframe.contentWindow?.addEventListener("afterprint", cleanupPrint, { once: true });
+        window.addEventListener("afterprint", cleanupPrint, { once: true });
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
-        window.setTimeout(() => iframe.remove(), 1200);
+        window.setTimeout(cleanupPrint, 60000);
       },
     );
   } else {

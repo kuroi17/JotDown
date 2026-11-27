@@ -703,7 +703,7 @@ export function ReviewPage({
               liveAppearance.compact && "compact-notes",
               !liveAppearance.examTips && "deemphasize-exam",
             )}
-            style={tab === "raw" ? undefined : noteStyle}
+            style={noteStyle}
           >
             {tab === "raw" ? (
               <div className="transcript-list">

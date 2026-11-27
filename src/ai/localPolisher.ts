@@ -102,6 +102,18 @@ export function extractCarryOverSummary(markdown: string): string {
 let worker: Worker | null = null;
 let activeReject: ((err: Error) => void) | null = null;
 let reqCounter = 0;
+let preferWasmAfterGpuLoss = false;
+
+function isWebGpuCrash(message: string): boolean {
+  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory/i.test(message);
+}
+
+function resetWorker(): void {
+  if (worker) {
+    worker.terminate();
+    worker = null;
+  }
+}
 
 function getWorker(): Worker {
   if (!worker) {
@@ -120,10 +132,7 @@ export function prewarmLocalAiIfCached(modelId: LocalAiModelId): void {
 }
 
 export function cancelLocalPolish(): void {
-  if (worker) {
-    worker.terminate();
-    worker = null;
-  }
+  resetWorker();
   if (activeReject) {
     const reject = activeReject;
     activeReject = null;
@@ -131,7 +140,7 @@ export function cancelLocalPolish(): void {
   }
 }
 
-export function polishSlideLocally(
+function runPolishOnce(
   params: {
     modelId: LocalAiModelId;
     slideNumber: number;
@@ -140,6 +149,7 @@ export function polishSlideLocally(
     rawTranscript: string;
     previousSummary?: string;
   },
+  forceDevice: "wasm" | undefined,
   onProgress?: (progress: PolishProgress) => void,
 ): Promise<PolishResult> {
   return new Promise((resolve, reject) => {
@@ -181,6 +191,7 @@ export function polishSlideLocally(
 
     const handleError = (err: ErrorEvent) => {
       cleanup();
+      resetWorker();
       reject(new Error(err.message || "Local AI worker error."));
     };
 
@@ -196,6 +207,36 @@ export function polishSlideLocally(
       lectureTitle: params.lectureTitle,
       rawTranscript: params.rawTranscript,
       previousSummary: params.previousSummary,
+      forceDevice,
     });
   });
+}
+
+export async function polishSlideLocally(
+  params: {
+    modelId: LocalAiModelId;
+    slideNumber: number;
+    slideTitle: string;
+    lectureTitle?: string;
+    rawTranscript: string;
+    previousSummary?: string;
+  },
+  onProgress?: (progress: PolishProgress) => void,
+): Promise<PolishResult> {
+  try {
+    return await runPolishOnce(
+      params,
+      preferWasmAfterGpuLoss ? "wasm" : undefined,
+      onProgress,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === "POLISH_CANCELLED") throw err;
+    if (!preferWasmAfterGpuLoss && isWebGpuCrash(msg)) {
+      preferWasmAfterGpuLoss = true;
+      resetWorker();
+      return runPolishOnce(params, "wasm", onProgress);
+    }
+    throw err;
+  }
 }

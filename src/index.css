@@ -830,7 +830,8 @@
   color: var(--note-text);
   font-size: var(--note-size);
   line-height: var(--note-line);
-  padding: 22px 4px;
+  padding: 20px 14px;
+  border-radius: 10px;
 }
 .compact-notes {
   padding-top: 12px;
@@ -949,8 +950,8 @@
 }
 .speaker-name {
   font-size: 12px;
-  font-weight: 600;
-  color: #334155;
+  font-weight: var(--note-weight, 600);
+  color: var(--note-accent, #334155);
 }
 .whisper-verified-badge {
   display: inline-flex;
@@ -971,7 +972,7 @@
   gap: 8px;
 }
 .transcript-body-line time {
-  color: #94a3b8;
+  color: color-mix(in srgb, var(--note-text, #14153f) 55%, transparent);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
@@ -980,10 +981,12 @@
 .transcript-body-line p {
   display: inline;
   margin: 0;
-  color: #1e293b;
+  color: var(--note-text, #1e293b);
+  font-size: var(--note-size, inherit);
+  line-height: var(--note-line, inherit);
 }
 .transcript-segment time {
-  color: #94a3b8;
+  color: color-mix(in srgb, var(--note-text, #14153f) 55%, transparent);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
@@ -992,14 +995,16 @@
 .transcript-segment strong {
   display: inline;
   font-size: 12px;
-  font-weight: 600;
-  color: #475569;
+  font-weight: var(--note-weight, 600);
+  color: var(--note-accent, #475569);
   margin-right: 6px;
 }
 .transcript-segment p {
   display: inline;
   margin: 0;
-  color: #1e293b;
+  color: var(--note-text, #1e293b);
+  font-size: var(--note-size, inherit);
+  line-height: var(--note-line, inherit);
 }
 .active-segment {
   background: transparent;
