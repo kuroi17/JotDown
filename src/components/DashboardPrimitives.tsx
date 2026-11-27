@@ -33,7 +33,7 @@ import {
 } from "../data";
 import type { LocalAiModelId, WhisperMode } from "../db/jotdownDb";
 
-export type Page = "review" | "library" | "search" | "bookmarks" | "settings";
+export type Page = "review" | "library" | "search" | "bookmarks" | "shared" | "settings";
 export type Toast = { message: string; action?: string; onAction?: () => void };
 
 export const LEGACY_STORAGE_KEY = "jotdown-prototype-v2";
@@ -57,6 +57,7 @@ export const navGroups: { label: string; items: { id: Page; label: string; icon:
         { id: "library", label: "My Library", icon: FolderOpen },
         { id: "search", label: "Search Notes", icon: Search },
         { id: "bookmarks", label: "Bookmarks", icon: Bookmark },
+        { id: "shared", label: "Shared Space", icon: Folder },
       ],
     },
     {

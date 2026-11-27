@@ -5,13 +5,16 @@ import {
   Button,
   cx,
   EmptyState,
+  formatDate,
   LEGACY_STORAGE_KEY,
   Logo,
   navGroups,
+  stripHtml,
   type Page,
   type Toast,
 } from "./components/DashboardPrimitives";
 import { BookOpen, CheckCircle2, Menu, X } from "./components/Icons";
+import SharedSpace from "./components/SharedSpace";
 import {
   defaultAppearance,
   seedBookmarks,
@@ -453,6 +456,7 @@ function App() {
     library: activeLectures.length,
     search: 0,
     bookmarks: bookmarks.length,
+    shared: 0,
     settings: 0,
   };
 
@@ -587,6 +591,31 @@ function App() {
                   onAction: () => setBookmarks((items) => [...items, bookmark]),
                 });
               }}
+            />
+          </div>
+          <div hidden={page !== "shared"}>
+            <SharedSpace
+              onLibrary={() => navigate("library")}
+              onReviewerChange={() => {}}
+              libraryLectures={activeLectures.map((item) => {
+                const folderName = folders.find((f) => f.id === item.folderId)?.name;
+                const firstSlide = item.slides[0];
+                const rawExcerpt =
+                  firstSlide?.transcript?.[0]?.text ||
+                  (firstSlide?.polished ? stripHtml(firstSlide.polished).trim() : "") ||
+                  "Saved locally in My Library.";
+
+                return {
+                  title: item.title,
+                  date: formatDate(item.date),
+                  duration: item.duration,
+                  course: folderName || "Recordings",
+                  excerpt: rawExcerpt,
+                };
+              })}
+              folders={folders.map((folder) =>
+                folder.description ? `${folder.name} — ${folder.description}` : folder.name,
+              )}
             />
           </div>
           <div hidden={page !== "settings"}>
