@@ -1,0 +1,920 @@
+import { useEffect, useRef, useState } from "react";
+import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "../ai/localPolisher";
+import {
+  cancelLocalWhisper,
+  saveWhisperComparison,
+  transcribeSlideAudioLocally,
+  type WhisperProgress,
+} from "../ai/localWhisper";
+import {
+  appearanceStyle,
+  Badge,
+  Button,
+  ConfirmModal,
+  cx,
+  EmptyState,
+  formatDate,
+  PersonalNotesToolbar,
+  SlideArtwork,
+  type Toast,
+} from "../components/DashboardPrimitives";
+import {
+  ArrowLeft,
+  Bell,
+  Bookmark,
+  BookmarkCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Download,
+  Edit3,
+  FileDown,
+  FileText,
+  getSpeakerColor,
+  getSpeakerInitials,
+  MessageSquareText,
+  MonitorPlay,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  WandSparkles,
+} from "../components/Icons";
+import { getSlideQuickNotes, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
+import { getLectureAudioSlideIds, type LocalAiModelId } from "../db/jotdownDb";
+import {
+  downloadLectureMarkdown,
+  isPlaceholderPolished,
+  printLecturePdf,
+} from "./lectureExport";
+import { AppearanceDrawer, EditableNote, shortLectureTitle } from "./ReviewWidgets";
+
+export function ReviewPage({
+  lecture,
+  initialSlideId,
+  bookmarks,
+  appearance,
+  locationLabel,
+  liveStatus,
+  aiModel,
+  autoFinish,
+  onAutoFinishConsumed,
+  onBack,
+  onSlideChange,
+  onUpdateSlide,
+  onUpdateQuickNote,
+  onBookmark,
+  onApplyAppearance,
+  toast,
+}: {
+  lecture: Lecture;
+  initialSlideId: string;
+  bookmarks: BookmarkType[];
+  appearance: Appearance;
+  locationLabel: string;
+  liveStatus: "active" | "paused" | null;
+  aiModel: LocalAiModelId;
+  autoFinish: boolean;
+  onAutoFinishConsumed: () => void;
+  onBack: () => void;
+  onSlideChange: (id: string) => void;
+  onUpdateSlide: (slide: Slide) => void;
+  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<void>;
+  onBookmark: (slide: Slide) => void;
+  onApplyAppearance: (appearance: Appearance) => void;
+  toast: (toast: Toast) => void;
+}) {
+  const startIndex = Math.max(
+    0,
+    lecture.slides.findIndex((slide) => slide.id === initialSlideId),
+  );
+  const [index, setIndex] = useState(startIndex);
+  const [tab, setTab] = useState<"raw" | "polished" | "personal">("raw");
+  const [saved, setSaved] = useState(true);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceDraft, setAppearanceDraft] = useState(appearance);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [polishStatus, setPolishStatus] = useState<{ message: string; progress: number } | null>(
+    null,
+  );
+  const [whisperStatus, setWhisperStatus] = useState<{ message: string; progress: number } | null>(
+    null,
+  );
+  const [audioSlideIds, setAudioSlideIds] = useState<Set<string>>(() => new Set());
+  const polishAbortRef = useRef(false);
+  const whisperAbortRef = useRef(false);
+  const exportRef = useRef<HTMLDivElement>(null);
+  const thumbStripRef = useRef<HTMLDivElement>(null);
+  const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
+  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ slide: Slide; noteId: string } | null>(null);
+  const slide = lecture.slides[index] || lecture.slides[0];
+  const quickNotes = slide ? getSlideQuickNotes(slide) : [];
+
+  useEffect(() => {
+    let active = true;
+    getLectureAudioSlideIds(lecture.id)
+      .then((ids) => {
+        if (active) setAudioSlideIds(new Set(ids));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lecture.id, lecture.slides.length, liveStatus]);
+
+  const prevSlideCountRef = useRef(lecture.slides.length);
+  const prevLectureIdRef = useRef(lecture.id);
+
+  useEffect(() => {
+    if (prevLectureIdRef.current !== lecture.id) {
+      prevLectureIdRef.current = lecture.id;
+      prevSlideCountRef.current = lecture.slides.length;
+      const nextIndex = lecture.slides.findIndex((item) => item.id === initialSlideId);
+      setIndex(nextIndex >= 0 ? nextIndex : Math.max(0, lecture.slides.length - 1));
+      return;
+    }
+
+    const prevCount = prevSlideCountRef.current;
+    const nextCount = lecture.slides.length;
+    prevSlideCountRef.current = nextCount;
+
+    // Smart auto-follow during live capture: if user was viewing the latest slide when a new slide arrived,
+    // follow along automatically. If user scrolled back to an earlier slide, preserve their reading position.
+    if (liveStatus === "active" && nextCount > prevCount) {
+      if (index >= prevCount - 1) {
+        const latestIdx = nextCount - 1;
+        setIndex(latestIdx);
+        onSlideChange(lecture.slides[latestIdx].id);
+        return;
+      }
+    }
+
+    const nextIndex = lecture.slides.findIndex((item) => item.id === initialSlideId);
+    if (nextIndex >= 0 && nextIndex !== index) {
+      setIndex(nextIndex);
+    } else if (index >= nextCount && nextCount > 0) {
+      setIndex(nextCount - 1);
+    }
+  }, [initialSlideId, lecture.id, lecture.slides, liveStatus]);
+
+  useEffect(() => {
+    const activeThumb = thumbStripRef.current?.querySelector(".slide-thumb-active");
+    if (activeThumb instanceof HTMLElement) {
+      activeThumb.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    }
+  }, [index, lecture.id]);
+
+  useEffect(() => {
+    const onKeyNav = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (appearanceOpen || clearPersonalConfirm || quickNoteToDelete) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const delta = e.key === "ArrowLeft" ? -1 : 1;
+      const bounded = Math.max(0, Math.min(lecture.slides.length - 1, index + delta));
+      if (bounded !== index) {
+        setIndex(bounded);
+        onSlideChange(lecture.slides[bounded].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyNav);
+    return () => window.removeEventListener("keydown", onKeyNav);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm, quickNoteToDelete]);
+
+  useEffect(() => {
+    if (!appearanceOpen) setAppearanceDraft(appearance);
+  }, [appearance, appearanceOpen]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExportOpen(false);
+    };
+    window.addEventListener("mousedown", onOutside);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onOutside);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [exportOpen]);
+
+  const go = (next: number) => {
+    const bounded = Math.max(0, Math.min(lecture.slides.length - 1, next));
+    setIndex(bounded);
+    onSlideChange(lecture.slides[bounded].id);
+  };
+
+  const handleExportMarkdown = () => {
+    setExportOpen(false);
+    downloadLectureMarkdown(lecture);
+    toast({ message: "Exported lecture notes as Markdown (.md)." });
+  };
+
+  const handleExportPdf = () => {
+    setExportOpen(false);
+    printLecturePdf(lecture);
+  };
+
+  const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
+  const noteStyle = appearanceStyle(liveAppearance);
+  const bookmarked = Boolean(
+    slide && bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id),
+  );
+
+  const editHtml = (field: "polished" | "personal", value: string) => {
+    if (!slide) return;
+    onUpdateSlide({ ...slide, [field]: value });
+    setSaved(false);
+  };
+
+  const getSlideRawText = (targetSlide: Slide) =>
+    targetSlide.transcript
+      .map((seg) => `(${seg.time}) ${seg.correctedText || seg.text}`)
+      .join("\n")
+      .trim();
+
+  const handleCancelPolish = () => {
+    polishAbortRef.current = true;
+    cancelLocalPolish();
+    setPolishStatus(null);
+    toast({ message: "Local AI polishing cancelled." });
+  };
+
+  const handleCancelWhisper = () => {
+    whisperAbortRef.current = true;
+    cancelLocalWhisper();
+    setWhisperStatus(null);
+    toast({ message: "Local Whisper verification cancelled." });
+  };
+
+  const handleVerifySlideAudio = async () => {
+    if (!slide || whisperStatus || polishStatus) return;
+    whisperAbortRef.current = false;
+    setWhisperStatus({ message: `Preparing Whisper Base for Slide ${slide.number}…`, progress: 4 });
+
+    try {
+      const result = await transcribeSlideAudioLocally(
+        slide.id,
+        slide.number,
+        (p: WhisperProgress) => {
+          if (!whisperAbortRef.current) {
+            setWhisperStatus({ message: p.message, progress: p.progress });
+          }
+        },
+      );
+      if (whisperAbortRef.current) return;
+
+      const transcript = await saveWhisperComparison(lecture.id, slide.id, result.text);
+      if (transcript) onUpdateSlide({ ...slide, transcript, whisperCompared: true });
+      setWhisperStatus(null);
+    } catch (err) {
+      setWhisperStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "WHISPER_CANCELLED") return;
+      toast({ message: `Whisper verification failed (${msg}).` });
+    }
+  };
+
+  const handlePolishCurrentSlide = async () => {
+    if (!slide || polishStatus) return;
+    const rawText = getSlideRawText(slide);
+    if (!rawText) {
+      toast({ message: "No raw captions on this slide to polish." });
+      return;
+    }
+
+    polishAbortRef.current = false;
+    setPolishStatus({ message: `Starting ${aiModel}…`, progress: 5 });
+
+    try {
+      const result = await polishSlideLocally(
+        {
+          modelId: aiModel,
+          slideNumber: slide.number,
+          slideTitle: slide.title,
+          lectureTitle: lecture.title,
+          rawTranscript: rawText,
+        },
+        (p: PolishProgress) => {
+          if (!polishAbortRef.current) {
+            setPolishStatus({ message: p.message, progress: p.progress });
+          }
+        },
+      );
+
+      if (polishAbortRef.current) return;
+      onUpdateSlide({ ...slide, polished: result.html });
+      setSaved(true);
+      setPolishStatus(null);
+      toast({
+        message: `Slide ${slide.number} polished locally (${result.modelId} · ${result.device.toUpperCase()}).`,
+      });
+    } catch (err) {
+      setPolishStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "POLISH_CANCELLED") return;
+      toast({
+        message: `Local AI polishing unavailable (${msg}). Raw captions remain preserved.`,
+      });
+    }
+  };
+
+  const handlePolishAllSlides = async () => {
+    if (polishStatus) return;
+    const candidates = lecture.slides.filter((s) => getSlideRawText(s).length > 0);
+    if (candidates.length === 0) {
+      toast({ message: "No raw captions found in this lecture to polish." });
+      return;
+    }
+
+    polishAbortRef.current = false;
+    let completed = 0;
+
+    try {
+      for (const target of candidates) {
+        if (polishAbortRef.current) return;
+        const stepLabel = `Polishing Slide ${target.number} of ${lecture.slides.length}`;
+        setPolishStatus({
+          message: `${stepLabel}…`,
+          progress: Math.round((completed / candidates.length) * 100),
+        });
+
+        const result = await polishSlideLocally(
+          {
+            modelId: aiModel,
+            slideNumber: target.number,
+            slideTitle: target.title,
+            lectureTitle: lecture.title,
+            rawTranscript: getSlideRawText(target),
+          },
+          (p: PolishProgress) => {
+            if (polishAbortRef.current) return;
+            if (p.stage === "loading") {
+              setPolishStatus({ message: p.message, progress: p.progress });
+            } else {
+              setPolishStatus({
+                message: `${stepLabel} (${p.device.toUpperCase()})…`,
+                progress: Math.max(
+                  10,
+                  Math.round(((completed + 0.5) / candidates.length) * 100),
+                ),
+              });
+            }
+          },
+        );
+
+        if (polishAbortRef.current) return;
+        onUpdateSlide({ ...target, polished: result.html });
+        completed++;
+      }
+
+      setSaved(true);
+      setPolishStatus(null);
+      toast({ message: `Polished ${completed} slides locally with ${aiModel}.` });
+    } catch (err) {
+      setPolishStatus(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "POLISH_CANCELLED") return;
+      toast({
+        message: `Polishing paused after ${completed} slide(s): ${msg}. Raw captions remain preserved.`,
+      });
+    }
+  };
+
+  // Automatic zero-friction post-lecture completion:
+  // On WebGPU, slides 1..N-1 were already Taglish-verified & AI-polished live during class, so this finishes
+  // only the final slide in ~3s. On CPU-only laptops, it automatically completes Taglish Whisper + Local AI polish.
+  const autoFinishedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!autoFinish || liveStatus || lecture.slides.length === 0) return;
+    if (autoFinishedRef.current.has(lecture.id)) return;
+
+    autoFinishedRef.current.add(lecture.id);
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        const audioIds = new Set(await getLectureAudioSlideIds(lecture.id));
+        if (cancelled) return;
+        setAudioSlideIds(audioIds);
+
+        // Step 1: Automatically finish Taglish Whisper verification on any remaining slides with saved audio
+        const slidesToVerify = lecture.slides.filter(
+          (s) =>
+            audioIds.has(s.id) &&
+            !s.whisperCompared && !s.transcript.some((seg) => seg.source === "whisper-verified"),
+        );
+
+        const updatedSlideMap = new Map<string, Slide>();
+        if (slidesToVerify.length > 0) {
+          whisperAbortRef.current = false;
+          for (let i = 0; i < slidesToVerify.length; i++) {
+            if (cancelled || whisperAbortRef.current) break;
+            const target = slidesToVerify[i];
+            setWhisperStatus({
+              message: `Auto-verifying Taglish audio (Slide ${target.number} · ${i + 1}/${slidesToVerify.length})…`,
+              progress: Math.round((i / slidesToVerify.length) * 100),
+            });
+            try {
+              const res = await transcribeSlideAudioLocally(
+                target.id,
+                target.number,
+                (p: WhisperProgress) => {
+                  if (!cancelled && !whisperAbortRef.current) {
+                    setWhisperStatus({ message: p.message, progress: p.progress });
+                  }
+                },
+              );
+              if (cancelled || whisperAbortRef.current) break;
+              const transcript = await saveWhisperComparison(lecture.id, target.id, res.text);
+              if (transcript) {
+                const verifiedSlide = { ...target, transcript, whisperCompared: true };
+                updatedSlideMap.set(target.id, verifiedSlide);
+                onUpdateSlide(verifiedSlide);
+              }
+            } catch (error) {
+              if (!/silent|no clear speech|WHISPER_CANCELLED/i.test(String(error))) {
+                toast({ message: `Local transcription failed for Slide ${target.number}.` });
+              }
+            }
+          }
+          setWhisperStatus(null);
+        }
+
+        // Step 2: Automatically polish any remaining unpolished slides with lean Local LLM
+        const slidesToPolish = lecture.slides
+          .map((s) => updatedSlideMap.get(s.id) || s)
+          .filter((s) => isPlaceholderPolished(s.polished) && getSlideRawText(s).length > 0);
+
+        if (slidesToPolish.length > 0 && !cancelled) {
+          polishAbortRef.current = false;
+          for (let i = 0; i < slidesToPolish.length; i++) {
+            if (cancelled || polishAbortRef.current) break;
+            const target = slidesToPolish[i];
+            const label = `Auto-polishing Slide ${target.number} (${i + 1}/${slidesToPolish.length})`;
+            setPolishStatus({
+              message: `${label}…`,
+              progress: Math.round((i / slidesToPolish.length) * 100),
+            });
+            try {
+              const res = await polishSlideLocally(
+                {
+                  modelId: aiModel,
+                  slideNumber: target.number,
+                  slideTitle: target.title,
+                  lectureTitle: lecture.title,
+                  rawTranscript: getSlideRawText(target),
+                },
+                (p: PolishProgress) => {
+                  if (!cancelled && !polishAbortRef.current) {
+                    setPolishStatus({
+                      message: p.stage === "loading" ? p.message : `${label} (${p.device.toUpperCase()})…`,
+                      progress:
+                        p.stage === "loading"
+                          ? p.progress
+                          : Math.max(10, Math.round(((i + 0.5) / slidesToPolish.length) * 100)),
+                    });
+                  }
+                },
+              );
+              if (cancelled || polishAbortRef.current) break;
+              onUpdateSlide({ ...target, polished: res.html });
+            } catch {
+              break;
+            }
+          }
+          setPolishStatus(null);
+        }
+      } catch {
+        setWhisperStatus(null);
+        setPolishStatus(null);
+      } finally {
+        if (!cancelled) onAutoFinishConsumed();
+      }
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoFinish, liveStatus, lecture.id, aiModel]);
+
+  if (!slide) {
+    return (
+      <div className="review-page">
+        <div className="review-context-bar">
+          <button onClick={onBack}>
+            <ArrowLeft size={15} /> Back
+          </button>
+          <span>
+            My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
+            <strong>{shortLectureTitle(lecture.title)}</strong>
+          </span>
+        </div>
+        <EmptyState
+          icon={MonitorPlay}
+          title="Capturing first slide…"
+          text="JotDown is listening to your active lecture tab. Captured slides and live captions will appear here automatically."
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="review-page">
+      <div className="review-context-bar">
+        <button onClick={onBack}>
+          <ArrowLeft size={15} /> Back
+        </button>
+        <span>
+          My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
+          <strong>{shortLectureTitle(lecture.title)}</strong>
+        </span>
+      </div>
+      <section className="page-heading lecture-heading">
+        <div>
+          <h1>{lecture.title}</h1>
+          <p className="lecture-meta-line">{formatDate(lecture.date)}</p>
+        </div>
+        <div className="lecture-badges">
+          {liveStatus && (
+            <span className={cx("live-badge", liveStatus === "paused" && "paused")}>
+              <i className="live-dot" />
+              {liveStatus === "paused" ? "Capture paused" : "Capturing live"}
+            </span>
+          )}
+          {lecture.announcement && (
+            <Badge tone="yellow">
+              <Bell size={13} /> {lecture.announcement}
+            </Badge>
+          )}
+          <div className="export-menu-wrap" ref={exportRef}>
+            <Button
+              variant="secondary"
+              icon={Download}
+              onClick={() => setExportOpen((open) => !open)}
+              aria-expanded={exportOpen}
+              aria-haspopup="menu"
+            >
+              Export <ChevronDown size={14} />
+            </Button>
+            {exportOpen && (
+              <div className="export-dropdown" role="menu">
+                <button role="menuitem" onClick={handleExportPdf}>
+                  <FileDown size={15} />
+                  <span>PDF (.pdf)</span>
+                </button>
+                <button role="menuitem" onClick={handleExportMarkdown}>
+                  <FileText size={15} />
+                  <span>Markdown (.md)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div className="review-grid">
+        <section className="card slide-viewer">
+          <div className="card-head">
+            <div>
+              <h2>{slide.title || `Slide ${slide.number}`}</h2>
+            </div>
+            <Badge tone="neutral">
+              <Clock3 size={13} /> {slide.time}
+            </Badge>
+          </div>
+          <SlideArtwork slide={slide} />
+          <div className="slide-controls">
+            <Button
+              variant="secondary"
+              icon={ChevronLeft}
+              disabled={index === 0}
+              onClick={() => go(index - 1)}
+            >
+              Previous
+            </Button>
+            <button
+              className={cx("bookmark-slide", bookmarked && "bookmarked")}
+              onClick={() => onBookmark(slide)}
+            >
+              {bookmarked ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}
+              {bookmarked ? "Bookmarked" : "Bookmark slide"}
+            </button>
+            <Button
+              variant="secondary"
+              disabled={index === lecture.slides.length - 1}
+              onClick={() => go(index + 1)}
+            >
+              Next <ChevronRight size={16} />
+            </Button>
+          </div>
+          <div className="thumbnail-strip" ref={thumbStripRef} aria-label="Lecture slides">
+            {lecture.slides.map((item, itemIndex) => (
+              <button
+                key={item.id}
+                className={cx("slide-thumb", itemIndex === index && "slide-thumb-active")}
+                onClick={() => go(itemIndex)}
+                aria-label={`Open slide ${item.number}: ${item.title}`}
+              >
+                <SlideArtwork slide={item} compact />
+                <span>{item.number}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="card notes-panel">
+          <div className="notes-head">
+            <div>
+              <h2>Lecture Notes</h2>
+            </div>
+            <Button
+              variant="secondary"
+              icon={SlidersHorizontal}
+              className="appearance-trigger"
+              onClick={() => {
+                setAppearanceDraft(appearance);
+                setAppearanceOpen(true);
+              }}
+            >
+              Appearance
+            </Button>
+          </div>
+          <div className="tabs" role="tablist">
+            <button className={tab === "raw" ? "active" : ""} onClick={() => setTab("raw")}>
+              <MessageSquareText size={15} /> Raw Transcript
+            </button>
+            <button
+              className={tab === "polished" ? "active" : ""}
+              onClick={() => setTab("polished")}
+            >
+              <Sparkles size={15} /> AI Polished
+            </button>
+            <button
+              className={tab === "personal" ? "active" : ""}
+              onClick={() => setTab("personal")}
+            >
+              <Edit3 size={15} /> My Notes
+            </button>
+          </div>
+          {tab === "personal" && quickNotes.length > 0 && (
+            <div className="review-quick-note">
+              <strong>My Quick Notes</strong>
+              {quickNotes.map((note, index) => (
+                <form key={`${slide.id}:${note.id}`} onSubmit={(event) => {
+                  event.preventDefault();
+                  const text = new FormData(event.currentTarget).get("note");
+                  if (typeof text === "string") void onUpdateQuickNote(slide, note.id, text);
+                }}>
+                  <textarea key={note.text} name="note" rows={2} aria-label={`Quick note ${index + 1}`} defaultValue={note.text} />
+                  <div className="review-quick-note-actions">
+                    <Button variant="ghost" type="button" onClick={() => setQuickNoteToDelete({ slide, noteId: note.id })}>
+                      Delete quick note
+                    </Button>
+                    <Button variant="secondary" type="submit">Save quick note</Button>
+                  </div>
+                </form>
+              ))}
+            </div>
+          )}
+          {tab === "personal" && <PersonalNotesToolbar />}
+          <div
+            className={cx(
+              "note-surface",
+              liveAppearance.compact && "compact-notes",
+              !liveAppearance.examTips && "deemphasize-exam",
+            )}
+            style={noteStyle}
+          >
+            {tab === "raw" ? (
+              <div className="transcript-list">
+                {slide.transcript.length === 0 ? (
+                  <p className="placeholder-note">
+                    {liveStatus === "active"
+                      ? "Listening for live captions on this slide…"
+                      : "No raw captions were captured for this slide."}
+                  </p>
+                ) : (
+                  slide.transcript.map((segment, sIdx, arr) => {
+                    const speakerName = (segment.speaker && segment.speaker.trim()) || "Speaker";
+                    const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== segment.speaker;
+                    const palette = getSpeakerColor(speakerName);
+                    const initials = getSpeakerInitials(speakerName);
+
+                    return (
+                      <article className="transcript-segment" key={segment.id}>
+                        {isNewSpeaker && (
+                          <div className="transcript-speaker-badge">
+                            {segment.avatarUrl ? (
+                              <img
+                                src={segment.avatarUrl}
+                                alt={speakerName}
+                                className="speaker-avatar-img"
+                                onError={(e) => {
+                                  const target = e.currentTarget;
+                                  target.style.display = "none";
+                                  const fallback = target.nextElementSibling as HTMLElement | null;
+                                  if (fallback) fallback.style.display = "inline-flex";
+                                }}
+                              />
+                            ) : null}
+                            <span
+                              className="speaker-avatar-initials"
+                              style={{
+                                backgroundColor: palette.bg,
+                                color: palette.color,
+                                display: segment.avatarUrl ? "none" : "inline-flex",
+                              }}
+                            >
+                              {initials}
+                            </span>
+                            <strong className="speaker-name">{speakerName}</strong>
+                            {(segment.source === "whisper-verified" ||
+                              segment.source === "whisper-fallback") && (
+                              <span
+                                className="whisper-verified-badge"
+                                title="Transcribed locally from lecture audio"
+                              >
+                                ✓ Whisper
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="transcript-body-line">
+                          {liveAppearance.timestamps && <time>{segment.time}</time>}
+                          <div>
+                            <p>{segment.correctedText || segment.text}</p>
+                            {segment.correctedText && (
+                              <details className="transcript-original">
+                                <summary>Original Meet caption</summary>
+                                <p>{segment.text}</p>
+                              </details>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <EditableNote
+                syncKey={`${slide.id}:${tab}`}
+                html={tab === "polished" ? slide.polished : slide.personal}
+                placeholder="Add your own explanation, mnemonic, or question…"
+                ariaLabel={
+                  tab === "polished" ? "Editable polished notes" : "Editable personal notes"
+                }
+                onChange={(value) =>
+                  editHtml(tab === "polished" ? "polished" : "personal", value)
+                }
+              />
+            )}
+          </div>
+          {whisperStatus && (
+            <div className="ai-polish-progress" role="status" aria-live="polite">
+              <div className="ai-polish-progress-head">
+                <span>{whisperStatus.message}</span>
+                <Button variant="ghost" onClick={handleCancelWhisper}>
+                  Cancel
+                </Button>
+              </div>
+              <div className="ai-polish-progress-bar">
+                <i style={{ width: `${Math.max(4, Math.min(100, whisperStatus.progress))}%` }} />
+              </div>
+            </div>
+          )}
+          {polishStatus && (
+            <div className="ai-polish-progress" role="status" aria-live="polite">
+              <div className="ai-polish-progress-head">
+                <span>{polishStatus.message}</span>
+                <Button variant="ghost" onClick={handleCancelPolish}>
+                  Cancel
+                </Button>
+              </div>
+              <div className="ai-polish-progress-bar">
+                <i style={{ width: `${Math.max(4, Math.min(100, polishStatus.progress))}%` }} />
+              </div>
+            </div>
+          )}
+          {tab === "raw" && !liveStatus && !autoFinish && !slide.whisperCompared && audioSlideIds.has(slide.id) && (
+            <div className="notes-actions">
+              <Button
+                variant="secondary"
+                icon={Sparkles}
+                disabled={Boolean(whisperStatus) || Boolean(polishStatus)}
+                onClick={handleVerifySlideAudio}
+              >
+                Retry Local Transcription
+              </Button>
+            </div>
+          )}
+          {tab === "polished" && (
+            <div className="notes-actions">
+              <Button
+                variant="primary"
+                icon={Sparkles}
+                disabled={Boolean(polishStatus)}
+                onClick={handlePolishCurrentSlide}
+              >
+                Re-polish with Local AI
+              </Button>
+              <Button
+                variant="secondary"
+                icon={WandSparkles}
+                disabled={Boolean(polishStatus) || lecture.slides.length <= 1}
+                onClick={handlePolishAllSlides}
+              >
+                Polish all slides
+              </Button>
+              {!saved && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSaved(true);
+                    toast({ message: "Note saved locally." });
+                  }}
+                >
+                  Save
+                </Button>
+              )}
+            </div>
+          )}
+          {tab === "personal" && (
+            <div className="notes-actions">
+              <Button
+                onClick={() => {
+                  setSaved(true);
+                  toast({ message: "Personal note saved locally." });
+                }}
+              >
+                Save note
+              </Button>
+              <Button
+                variant="ghost"
+                icon={Trash2}
+                onClick={() => setClearPersonalConfirm(true)}
+              >
+                Clear
+              </Button>
+            </div>
+          )}
+        </section>
+      </div>
+      {quickNoteToDelete && (
+        <ConfirmModal
+          title="Delete this quick note?"
+          description="This note will be removed from the slide."
+          onClose={() => setQuickNoteToDelete(null)}
+          onConfirm={() => void onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null)}
+        />
+      )}
+      {clearPersonalConfirm && (
+        <ConfirmModal
+          title="Clear Personal Note"
+          description="Are you sure you want to clear your personal note for this slide?"
+          confirmLabel="Clear Note"
+          onConfirm={() => {
+            onUpdateSlide({ ...slide, personal: "" });
+            toast({ message: "Personal note cleared." });
+          }}
+          onClose={() => setClearPersonalConfirm(false)}
+        />
+      )}
+      {appearanceOpen && (
+        <AppearanceDrawer
+          applied={appearance}
+          draft={appearanceDraft}
+          onChange={setAppearanceDraft}
+          onApply={() => onApplyAppearance(appearanceDraft)}
+          onClose={() => {
+            const unsaved = JSON.stringify(appearanceDraft) !== JSON.stringify(appearance);
+            if (unsaved && !window.confirm("Discard unsaved appearance changes?")) return;
+            setAppearanceOpen(false);
+            setAppearanceDraft(appearance);
+            window.setTimeout(
+              () => document.querySelector<HTMLButtonElement>(".appearance-trigger")?.focus(),
+              0,
+            );
+          }}
+        />
+      )}
+    </div>
+  );
+}

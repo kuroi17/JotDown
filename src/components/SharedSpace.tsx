@@ -1,22 +1,45 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Lecture, LibraryFolder } from "../data";
+import {
+  estimateLectureShareSize,
+  formatBytes,
+  loadOrCreateSpaceCode,
+  loadSavedPeerName,
+  normalizeSpaceCode,
+  savePeerName,
+  SharedSpacePeerManager,
+  summarizeLectureForCatalog,
+  type ConnectedPeer,
+  type IncomingLectureRequest,
+  type ReceivedLectureTransfer,
+  type ShareScope,
+  type TransferProgress,
+} from "../p2p/sharedSpacePeer";
 
-type Stage = "request" | "sent" | "review" | "received" | "canceled" | "declined";
-type Props = { onLibrary: () => void; onReviewerChange: (reviewing: boolean) => void };
+type Stage = "request" | "sent" | "received" | "canceled" | "declined";
 
-const titles: Record<Stage, string> = {
-  request: "Request a lecture",
-  sent: "Request sent",
-  canceled: "Request canceled",
-  declined: "Request declined",
-  review: "Choose what to share",
-  received: "Lecture received",
+type SharedHistoryEntry = {
+  id: string;
+  direction: "received" | "sent";
+  title: string;
+  peerName: string;
+  lectureId?: string;
+  timestamp: number;
+  sizeLabel: string;
 };
 
-const defaultLecture = "Biology 101 — Cell division";
-const defaultMessage = "I missed the last part of today’s lecture. Could you share it?";
-const excerpt =
-  "…during metaphase, chromosomes align along the equatorial plate before sister chromatids separate. Spindle fibres attach to each chromosome at the centromere, helping guide the chromatids toward opposite poles during anaphase. This separation ensures that each new cell receives a complete set of chromosomes. As the cell moves into telophase, new nuclear membranes begin to form around each set, and…";
-const files = ["Lecture recording", "Raw transcript", "Personal notes", "AI-polished notes"];
+type Props = {
+  lectures: Lecture[];
+  folders: LibraryFolder[];
+  onLibrary: () => void;
+  onOpenLecture: (lectureId: string) => void;
+  onReceiveLecture: (lecture: Lecture, fromName: string) => void;
+  onIncomingCountChange?: (count: number) => void;
+};
+
+const HISTORY_STORAGE_KEY = "jotdown-shared-space-history-v1";
+const defaultMessage = "I missed part of today's lecture. Could you share it?";
+const files = ["Lecture slides", "Raw transcript", "Personal notes", "AI-polished notes"];
 
 const panel = "rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-6";
 const tint = "bg-[color-mix(in_srgb,var(--violet)_7%,var(--surface))]";
@@ -25,14 +48,40 @@ const muted = "text-sm leading-relaxed text-[var(--muted)]";
 const row = "flex flex-wrap items-center justify-between gap-2";
 const stack = "flex flex-col gap-4";
 const secondary =
-  "min-h-10 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-5 py-2 text-sm font-semibold hover:border-[var(--violet)]";
+  "min-h-10 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-5 py-2 text-sm font-semibold hover:border-[var(--violet)] disabled:opacity-50";
 const primary =
   "min-h-10 rounded-lg bg-[var(--violet)] px-8 py-2 text-sm font-semibold text-white shadow-md hover:bg-[var(--violet-dark)] disabled:opacity-50";
-const link = "text-xs font-semibold text-[var(--violet)] hover:underline";
+const link = "text-xs font-semibold text-[var(--violet)] hover:underline disabled:opacity-50";
 const field =
   "mt-2 block w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--navy)]";
 const badge =
   "rounded-full bg-[color-mix(in_srgb,var(--teal)_9%,white)] px-3 py-1 text-xs font-semibold text-[var(--teal)]";
+
+function loadHistory(): SharedHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(entries: SharedHistoryEntry[]) {
+  try {
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(0, 12)));
+  } catch {
+    // ignore
+  }
+}
+
+function formatShortTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
 
 function Card({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
   return (
@@ -46,580 +95,1188 @@ function Card({ title, extra, children }: { title: string; extra?: ReactNode; ch
   );
 }
 
-export default function SharedSpace({ onLibrary, onReviewerChange }: Props) {
+export default function SharedSpace({
+  lectures,
+  folders,
+  onLibrary,
+  onOpenLecture,
+  onReceiveLecture,
+  onIncomingCountChange,
+}: Props) {
+  const [peerName, setPeerName] = useState<string>(() => loadSavedPeerName());
+  const [spaceCode, setSpaceCode] = useState<string>(() => loadOrCreateSpaceCode());
+  const [connStatus, setConnStatus] = useState<"connecting" | "ready" | "error">("connecting");
+  const [statusNotice, setStatusNotice] = useState("");
+  const [connectedPeers, setConnectedPeers] = useState<ConnectedPeer[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<IncomingLectureRequest[]>([]);
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
+  const [history, setHistory] = useState<SharedHistoryEntry[]>(() => loadHistory());
+
+  // Mode & Request flow state
+  const [mode, setMode] = useState<"request" | "send">("request");
   const [stage, setStage] = useState<Stage>("request");
-  const [selected, setSelected] = useState(true);
-  const [lecture, setLecture] = useState(defaultLecture);
+  const [selectedPeerId, setSelectedPeerId] = useState<string>("");
+  const [reqLectureId, setReqLectureId] = useState<string>("");
+  const [reqCustomTitle, setReqCustomTitle] = useState<string>("");
   const [message, setMessage] = useState(defaultMessage);
-  const [full, setFull] = useState(false);
-  const [online, setOnline] = useState(true);
-  const [mitosisPending, setMitosisPending] = useState(true);
+  const [activeOutgoingReq, setActiveOutgoingReq] = useState<{
+    requestId: string;
+    peerId: string;
+    peerName: string;
+    lectureTitle: string;
+  } | null>(null);
   const [nudged, setNudged] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [detail, setDetail] = useState<"pair" | "preview" | "lecture" | null>(null);
+  const [declinedInfo, setDeclinedInfo] = useState<{ peerName: string; lectureTitle: string } | null>(
+    null,
+  );
+  const [receivedTransfer, setReceivedTransfer] = useState<ReceivedLectureTransfer | null>(null);
+
+  // Send flow state
+  const [activeIncomingReqId, setActiveIncomingReqId] = useState<string | null>(null);
+  const [sendPeerId, setSendPeerId] = useState<string>("");
+  const [sendLectureId, setSendLectureId] = useState<string>("");
+  const [full, setFull] = useState(false);
+  const [sendNote, setSendNote] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const [sendReceipt, setSendReceipt] = useState<{
+    peerName: string;
+    lectureTitle: string;
+    note: string;
+    items: string[];
+    totalBytes: number;
+    durationMs: number;
+  } | null>(null);
+
+  // Pairing & Preview Dialog state
+  const [detail, setDetail] = useState<"pair" | "send-preview" | "received-preview" | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinFeedback, setJoinFeedback] = useState("");
+  const [copiedCode, setCopiedCode] = useState(false);
+
   const dialog = useRef<HTMLDialogElement>(null);
+  const managerRef = useRef<SharedSpacePeerManager | null>(null);
+  const activeOutgoingRef = useRef(activeOutgoingReq);
+  const onReceiveLectureRef = useRef(onReceiveLecture);
 
   useEffect(() => {
-    onReviewerChange(stage === "review");
-  }, [stage, onReviewerChange]);
+    activeOutgoingRef.current = activeOutgoingReq;
+  }, [activeOutgoingReq]);
+
+  useEffect(() => {
+    onReceiveLectureRef.current = onReceiveLecture;
+  }, [onReceiveLecture]);
+
+  const folderNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of folders) map.set(f.id, f.name);
+    return map;
+  }, [folders]);
+
+  const localCatalog = useMemo(
+    () =>
+      lectures.map((lec) =>
+        summarizeLectureForCatalog(lec, lec.folderId ? folderNameById.get(lec.folderId) : undefined),
+      ),
+    [lectures, folderNameById],
+  );
+
+  // Boot PeerJS WebRTC manager once on mount
+  useEffect(() => {
+    const mgr = new SharedSpacePeerManager(peerName, spaceCode, localCatalog, {
+      onStatusChange: (status, msg) => {
+        setConnStatus(status);
+        if (msg) setStatusNotice(msg);
+      },
+      onCodeChange: (nextCode) => setSpaceCode(nextCode),
+      onPeersChange: (peers) => setConnectedPeers(peers),
+      onIncomingRequest: (req) => {
+        setIncomingRequests((prev) => [req, ...prev.filter((r) => r.requestId !== req.requestId)]);
+        setStatusNotice(`${req.fromName} requested "${req.lectureTitle}".`);
+      },
+      onRequestCanceled: (requestId) => {
+        setIncomingRequests((prev) => prev.filter((r) => r.requestId !== requestId));
+        setActiveIncomingReqId((cur) => (cur === requestId ? null : cur));
+      },
+      onRequestNudged: (requestId, fromName) => {
+        setIncomingRequests((prev) =>
+          prev.map((r) => (r.requestId === requestId ? { ...r, nudged: true } : r)),
+        );
+        setStatusNotice(`${fromName} sent a gentle reminder for their lecture request.`);
+      },
+      onRequestDeclined: (requestId, lectureTitle, fromName) => {
+        if (activeOutgoingRef.current?.requestId === requestId) {
+          setDeclinedInfo({ peerName: fromName, lectureTitle });
+          setActiveOutgoingReq(null);
+          setStage("declined");
+        }
+        setStatusNotice(`${fromName} declined the request for "${lectureTitle}".`);
+      },
+      onTransferProgress: (progress) => setTransferProgress(progress),
+      onLectureReceived: (transfer) => {
+        onReceiveLectureRef.current(transfer.lecture, transfer.fromName);
+        setReceivedTransfer(transfer);
+        setActiveOutgoingReq(null);
+        setMode("request");
+        setStage("received");
+        setStatusNotice(`Received "${transfer.lecture.title}" from ${transfer.fromName}.`);
+        setHistory((prev) => {
+          const next: SharedHistoryEntry[] = [
+            {
+              id: transfer.transferId,
+              direction: "received" as const,
+              title: transfer.lecture.title,
+              peerName: transfer.fromName,
+              lectureId: transfer.lecture.id,
+              timestamp: Date.now(),
+              sizeLabel: formatBytes(transfer.totalBytes),
+            },
+            ...prev,
+          ].slice(0, 12);
+          saveHistory(next);
+          return next;
+        });
+      },
+      onTransferAck: (ack) => {
+        setStatusNotice(
+          `Transfer verified: "${ack.lectureTitle}" (${formatBytes(ack.totalBytes)}) saved on classmate's device.`,
+        );
+      },
+    });
+    managerRef.current = mgr;
+    return () => {
+      mgr.destroy();
+      managerRef.current = null;
+    };
+  }, []);
+
+  // Push updated local catalog / display name to connected classmates
+  useEffect(() => {
+    managerRef.current?.updateLocalIdentity(peerName, localCatalog);
+  }, [peerName, localCatalog]);
+
+  useEffect(() => {
+    onIncomingCountChange?.(incomingRequests.length);
+  }, [incomingRequests.length, onIncomingCountChange]);
 
   useEffect(() => {
     if (detail) dialog.current?.showModal();
   }, [detail]);
 
-  const items = full ? files : files.slice(0, 2);
-  const review = stage === "review";
-
-  function reset(text = "") {
-    setStage("request");
-    setFull(false);
-    setNudged(false);
-    setOnline(true);
-    setNotice(text);
-  }
-
-  const pendingTitle = "Biology 101 — Mitosis";
-
-  function cancelOtherRequest() {
-    setMitosisPending(false);
-    setNotice(`Canceled the request for ${pendingTitle}.`);
-  }
-
-  const history = (
-    <Card
-      title="Pending & Recent Requests"
-      extra={
-        <span className={badge}>
-          {1 + Number(stage === "received" || review) + Number(mitosisPending && !review)}
-        </span>
+  // Keep selected peers and lecture dropdowns valid
+  useEffect(() => {
+    if (connectedPeers.length > 0) {
+      if (!selectedPeerId || !connectedPeers.some((p) => p.peerId === selectedPeerId)) {
+        setSelectedPeerId(connectedPeers[0].peerId);
       }
+      if (!sendPeerId || !connectedPeers.some((p) => p.peerId === sendPeerId)) {
+        setSendPeerId(connectedPeers[0].peerId);
+      }
+    } else {
+      setSelectedPeerId("");
+      setSendPeerId("");
+    }
+  }, [connectedPeers, selectedPeerId, sendPeerId]);
+
+  useEffect(() => {
+    if (lectures.length > 0 && (!sendLectureId || !lectures.some((l) => l.id === sendLectureId))) {
+      setSendLectureId(lectures[0].id);
+    }
+  }, [lectures, sendLectureId]);
+
+  const selectedPeer = connectedPeers.find((p) => p.peerId === selectedPeerId) || null;
+  const selectedPeerLectures = selectedPeer?.lectures || [];
+
+  useEffect(() => {
+    if (selectedPeerLectures.length > 0) {
+      if (!reqLectureId || !selectedPeerLectures.some((l) => l.id === reqLectureId)) {
+        setReqLectureId(selectedPeerLectures[0].id);
+      }
+    } else {
+      setReqLectureId("");
+    }
+  }, [selectedPeerId, selectedPeerLectures, reqLectureId]);
+
+  const sendPeer = connectedPeers.find((p) => p.peerId === sendPeerId) || null;
+  const selectedSendLecture = lectures.find((l) => l.id === sendLectureId) || lectures[0] || null;
+  const selectedSendSummary = selectedSendLecture
+    ? summarizeLectureForCatalog(
+        selectedSendLecture,
+        selectedSendLecture.folderId ? folderNameById.get(selectedSendLecture.folderId) : undefined,
+      )
+    : null;
+
+  const shareScope: ShareScope = full ? "full" : "raw";
+  const items = full ? files : files.slice(0, 2);
+
+  const sizeStats = useMemo(
+    () => (selectedSendLecture ? estimateLectureShareSize(selectedSendLecture, shareScope) : null),
+    [selectedSendLecture, shareScope],
+  );
+
+  function resetRequestFlow(text = "") {
+    setStage("request");
+    setNudged(false);
+    setActiveOutgoingReq(null);
+    setDeclinedInfo(null);
+    setStatusNotice(text);
+  }
+
+  async function handleConnectByCode(e?: React.FormEvent) {
+    e?.preventDefault();
+    const cleaned = normalizeSpaceCode(joinCodeInput);
+    if (!cleaned) {
+      setJoinFeedback("Enter a classmate's pairing code (e.g. JOT-4826).");
+      return;
+    }
+    setJoinBusy(true);
+    setJoinFeedback("");
+    const res = await managerRef.current?.connectToCode(cleaned);
+    setJoinBusy(false);
+    if (res?.ok && res.peerId) {
+      setSelectedPeerId(res.peerId);
+      setSendPeerId(res.peerId);
+      setJoinCodeInput("");
+      setJoinFeedback("");
+      setStatusNotice(`Connected directly to ${cleaned} via WebRTC P2P.`);
+      if (detail === "pair") dialog.current?.close();
+    } else {
+      setJoinFeedback(res?.error || "Could not connect to that pairing code.");
+    }
+  }
+
+  function handleSelectIncomingRequest(req: IncomingLectureRequest) {
+    setActiveIncomingReqId(req.requestId);
+    setSendPeerId(req.fromPeerId);
+    setSendReceipt(null);
+    const exactMatch =
+      lectures.find((l) => l.id === req.lectureId) ||
+      lectures.find((l) => l.title.toLowerCase() === req.lectureTitle.toLowerCase());
+    if (exactMatch) {
+      setSendLectureId(exactMatch.id);
+    }
+    setMode("send");
+  }
+
+  function handleDeclineIncomingRequest(req: IncomingLectureRequest) {
+    managerRef.current?.declineLectureRequest(req.fromPeerId, req.requestId, req.lectureTitle);
+    setIncomingRequests((prev) => prev.filter((r) => r.requestId !== req.requestId));
+    if (activeIncomingReqId === req.requestId) setActiveIncomingReqId(null);
+    setStatusNotice(`Declined ${req.fromName}'s request for "${req.lectureTitle}".`);
+  }
+
+  async function handleSendLectureSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!sendPeer || !selectedSendLecture || !managerRef.current || isSending) return;
+    setIsSending(true);
+    setStatusNotice("");
+    const res = await managerRef.current.sendLecture(
+      sendPeer.peerId,
+      selectedSendLecture,
+      shareScope,
+      {
+        requestId: activeIncomingReqId || undefined,
+        note: sendNote.trim() || undefined,
+      },
+    );
+    setIsSending(false);
+    if (res.ok) {
+      if (activeIncomingReqId) {
+        setIncomingRequests((prev) => prev.filter((r) => r.requestId !== activeIncomingReqId));
+        setActiveIncomingReqId(null);
+      }
+      setSendReceipt({
+        peerName: sendPeer.name,
+        lectureTitle: selectedSendLecture.title,
+        note: sendNote.trim(),
+        items,
+        totalBytes: res.totalBytes,
+        durationMs: res.durationMs,
+      });
+      setHistory((prev) => {
+        const next: SharedHistoryEntry[] = [
+          {
+            id: `sent-${Date.now()}`,
+            direction: "sent" as const,
+            title: selectedSendLecture.title,
+            peerName: sendPeer.name,
+            lectureId: selectedSendLecture.id,
+            timestamp: Date.now(),
+            sizeLabel: formatBytes(res.totalBytes),
+          },
+          ...prev,
+        ].slice(0, 12);
+        saveHistory(next);
+        return next;
+      });
+    } else {
+      setStatusNotice(res.error || "Failed to send lecture over WebRTC.");
+    }
+  }
+
+  function handleRequestSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedPeer || !managerRef.current) return;
+    const chosenSummary = selectedPeerLectures.find((l) => l.id === reqLectureId);
+    const title = chosenSummary?.title || reqCustomTitle.trim();
+    if (!title) return;
+    const reqId = managerRef.current.sendLectureRequest(
+      selectedPeer.peerId,
+      chosenSummary?.id || "",
+      title,
+      message.trim(),
+    );
+    if (reqId) {
+      setActiveOutgoingReq({
+        requestId: reqId,
+        peerId: selectedPeer.peerId,
+        peerName: selectedPeer.name,
+        lectureTitle: title,
+      });
+      setNudged(false);
+      setStage("sent");
+      setStatusNotice("");
+    } else {
+      setStatusNotice("Connection closed. Reconnect with your classmate's pairing code.");
+    }
+  }
+
+  const historyCard = (
+    <Card
+      title="Recent Transfers"
+      extra={<span className={badge}>{history.length}</span>}
     >
-      <div className="flex flex-col gap-7">
-        {(stage === "received" || review) && (
-          <div>
-            <strong>{lecture}</strong>
-            <div className={row}>
-              <small className={muted}>
-                {review ? "From Student A · Awaiting your review" : "Received · Just now"}
-              </small>
-              {review && (
-                <button
-                  className={link}
-                  onClick={() => document.getElementById("sharing-choice")?.focus()}
-                >
-                  Review
+      {history.length === 0 ? (
+        <p className={muted}>
+          Shared lectures transferred directly between devices will appear here.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {history.slice(0, 5).map((entry) => (
+            <div key={entry.id}>
+              <strong>{entry.title}</strong>
+              <div className="my-1 text-xs text-[var(--teal)]">
+                {entry.direction === "received"
+                  ? `Received from ${entry.peerName}`
+                  : `Sent to ${entry.peerName}`}{" "}
+                · {entry.sizeLabel} · {formatShortTime(entry.timestamp)}
+              </div>
+              {entry.lectureId ? (
+                <button className={link} onClick={() => onOpenLecture(entry.lectureId!)}>
+                  Open in Library →
+                </button>
+              ) : (
+                <button className={link} onClick={onLibrary}>
+                  Open in Library →
                 </button>
               )}
             </div>
-            {!review && (
-              <button className={link} onClick={onLibrary}>
-                Open in Library →
-              </button>
-            )}
-          </div>
-        )}
-        {mitosisPending && !review && (
-          <div>
-            <strong>{pendingTitle}</strong>
-            <div className={row}>
-              <small className={muted}>Waiting on Student B · 2m ago</small>
-              <button className={secondary} onClick={cancelOtherRequest}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-        <div>
-          <strong>{review ? pendingTitle : "Biology 101 — DNA Replication"}</strong>
-          <div className="my-1 text-xs text-[var(--teal)]">Received · Nov 18</div>
-          <button className={link} onClick={onLibrary}>
-            Open in Library →
-          </button>
+          ))}
         </div>
-      </div>
+      )}
     </Card>
   );
 
   return (
     <section aria-label="Shared Space" className="text-sm text-[var(--navy)]">
-      <p className="text-[11px] font-bold tracking-widest text-[var(--violet)]">
-        YOUR LOCAL STUDY SPACE &nbsp;/&nbsp; SHARED SPACE
-      </p>
-      <h1 className="mt-2 text-3xl font-extrabold">{titles[stage]}</h1>
-      <p className={muted + " mt-1"}>Biology 101 · Catch up together. Keep your notes private.</p>
-
-      <div
-        className={
-          "relative my-6 flex min-h-28 items-center overflow-hidden rounded-xl border border-[var(--line)] px-5 pr-28 " +
-          tint
-        }
-      >
+      <div className={row}>
         <div>
-          <strong>Device to device. Never through a server.</strong>
-          <p className={muted + " mt-2"}>
-            No accounts · No cloud storage · No central server · You choose what leaves your device.
+          <h1 className="text-3xl font-extrabold">Shared Space</h1>
+          <p className={muted + " mt-1"}>
+            Catch up together via direct WebRTC P2P. Zero cloud storage—your notes stay private.
           </p>
         </div>
-        <img
-          src="/shared-space-jot.png"
-          alt=""
-          className="absolute right-4 w-24 mix-blend-multiply sm:right-10"
-        />
+        <div className="flex items-center gap-2">
+          <span className={badge}>
+            {connStatus === "ready"
+              ? `● Ready · ${spaceCode}`
+              : connStatus === "connecting"
+                ? "Connecting P2P…"
+                : "P2P offline"}
+          </span>
+          <button
+            type="button"
+            className={secondary}
+            onClick={() => {
+              setJoinFeedback("");
+              setDetail("pair");
+            }}
+          >
+            Pair / Connect
+          </button>
+        </div>
       </div>
 
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)] min-[960px]:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)]">
-        <div className={stack}>
-          {stage === "request" && (
-            <form
-              className={panel + " space-y-6"}
-              onSubmit={e => {
-                e.preventDefault();
-                if (selected && lecture.trim()) {
-                  setLecture(lecture.trim());
-                  setStage("sent");
-                  setNotice("");
-                }
-              }}
-            >
-              <div>
-                <h2 className="text-2xl font-bold">Request Lecture</h2>
-                <p className={muted}>Ask a classmate in your Shared Space for a lecture.</p>
-              </div>
-              <div>
-                <strong>Send request to</strong>
-                <div className={row + " mt-2 rounded-xl border border-[var(--line)] px-4 py-2 " + tint}>
-                  <strong>{selected ? "Student B · Connected" : "Choose a classmate"}</strong>
-                  <button
-                    type="button"
-                    className={secondary}
-                    onClick={() => setSelected(!selected)}
-                  >
-                    {selected ? "Clear" : "Select Student B"}
-                  </button>
-                </div>
-              </div>
-              <label className="block font-semibold">
-                Lecture
-                <input
-                  className={field + " font-normal"}
-                  required
-                  value={lecture}
-                  onChange={e => setLecture(e.target.value)}
-                />
-              </label>
-              <label className="block font-semibold">
-                Message (optional)
-                <textarea
-                  className={field + " min-h-20 font-normal"}
-                  value={message}
-                  onChange={e => setMessage(e.target.value)}
-                />
-              </label>
-              <p className={muted}>Student B will decide which parts to share with you.</p>
-              <div className={row}>
-                <button type="button" className={secondary} onClick={onLibrary}>
-                  Cancel
-                </button>
-                <button disabled={!selected || !lecture.trim()} className={primary}>
-                  Send request
-                </button>
-              </div>
-            </form>
-          )}
+      <div
+        role="tablist"
+        aria-label="Shared Space mode"
+        className="mt-5 inline-flex items-center gap-1 rounded-2xl border border-[var(--line)] bg-[var(--lavender)] p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "request"}
+          onClick={() => setMode("request")}
+          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition ${
+            mode === "request"
+              ? "bg-[var(--violet)] text-white shadow-sm"
+              : "text-[var(--muted)] hover:text-[var(--navy)]"
+          }`}
+        >
+          Request a Lecture
+        </button>
 
-          {stage === "sent" && (
-            <section className={panel + " space-y-6"}>
-              <div>
-                <h2 className="text-2xl font-bold">Request sent to Student B</h2>
-                <strong>Waiting for their approval</strong>
-              </div>
-              <div className={inset}>
-                <h3 className="text-lg font-bold">{lecture}</h3>
-                {message && <p className={muted + " mt-2"}>“{message}”</p>}
-              </div>
-              <ol className="list-inside list-decimal space-y-5 font-semibold">
-                <li>Request delivered</li>
-                <li>Student B chooses what to share</li>
-                <li className={muted}>Receive a copy directly on your device</li>
-              </ol>
-              <p className={muted}>Keep JotDown open and both devices connected for the transfer.</p>
-              <div className={row + " pt-5"}>
-                <button className={primary} onClick={() => reset()}>
-                  Back to Shared Space
-                </button>
-                <button
-                  className={secondary}
-                  type="button"
-                  onClick={() => {
-                    setStage("canceled");
-                    setNotice("");
-                  }}
-                >
-                  Cancel request
-                </button>
-              </div>
-            </section>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "send"}
+          onClick={() => {
+            setMode("send");
+            setSendReceipt(null);
+          }}
+          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition ${
+            mode === "send"
+              ? "bg-[var(--violet)] text-white shadow-sm"
+              : "text-[var(--muted)] hover:text-[var(--navy)]"
+          }`}
+        >
+          Send a Lecture
+          {incomingRequests.length > 0 && (
+            <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">
+              {incomingRequests.length}
+            </span>
           )}
+        </button>
+      </div>
 
-          {stage === "canceled" && (
-            <section className={panel + " space-y-5"}>
-              <div role="status">
-                <h2 className="text-2xl font-bold">Request to Student B canceled</h2>
-                <p className={muted + " mt-2"}>You withdrew your request for {lecture}.</p>
-              </div>
-              <button type="button" className={primary} onClick={() => reset()}>
-                Back to Shared Space
-              </button>
-            </section>
-          )}
+      {transferProgress && (
+        <div className={inset + " mt-5"} role="status" aria-live="polite">
+          <div className={row}>
+            <strong>
+              {transferProgress.direction === "sending" ? "Sending" : "Receiving"} “
+              {transferProgress.lectureTitle}”{" "}
+              {transferProgress.direction === "sending" ? "to" : "from"}{" "}
+              {transferProgress.peerName}…
+            </strong>
+            <span className="font-bold text-[var(--violet)]">{transferProgress.percent}%</span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--line)]">
+            <div
+              className="h-full bg-[var(--violet)] transition-all"
+              style={{ width: `${Math.max(4, transferProgress.percent)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
-          {stage === "declined" && (
-            <section className={panel + " space-y-5"}>
-              <div role="status">
-                <h2 className="text-2xl font-bold">Request declined</h2>
-                <p className={muted + " mt-2"}>
-                  Student B chose not to share <strong className="text-[var(--navy)]">{lecture}</strong>. No files were transferred.
-                </p>
-              </div>
-              <div className={inset}>
-                <p className={muted}>
-                  Your Shared Space stays private—you can ask another connected classmate or return to your space anytime.
-                </p>
-              </div>
-              <button type="button" className={primary} onClick={() => reset()}>
-                Back to Shared Space
-              </button>
-            </section>
-          )}
+      {mode === "send" ? (
+        <div className="mt-6 grid items-start gap-6 xl:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)] min-[960px]:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)]">
+          <div className={stack}>
+            {!sendReceipt ? (
+              <>
+                <form className={panel + " space-y-6"} onSubmit={handleSendLectureSubmit}>
+                  <div>
+                    <h2 className="text-2xl font-bold">Send a Lecture</h2>
+                    <p className={muted}>
+                      Share a recorded lecture directly with a connected classmate over WebRTC.
+                    </p>
+                  </div>
 
-          {review && (
-            <>
-              <section className={panel + " space-y-5"}>
-                <div>
-                  <h2 className="text-2xl font-bold">Student A requested your lecture</h2>
-                  <h3 className="mt-2 font-bold">{lecture}</h3>
-                  {message && <p className={muted}>“{message}”</p>}
-                </div>
-                <fieldset className={stack}>
-                  <legend className="sr-only">Choose what to share</legend>
-                  {[false, true].map(all => (
-                    <label
-                      key={String(all)}
+                  <div>
+                    <strong>Send to</strong>
+                    <div
                       className={
-                        "flex cursor-pointer items-start gap-4 rounded-xl border p-5 " +
-                        (all === full ? "border-[var(--violet)] " + tint : "border-[var(--line)]")
+                        row + " mt-2 rounded-xl border border-[var(--line)] px-4 py-2 " + tint
                       }
                     >
-                      <input
-                        id={!all ? "sharing-choice" : undefined}
-                        type="radio"
-                        name="share-scope"
-                        className="mt-1 accent-[var(--violet)]"
-                        checked={all === full}
-                        onChange={() => setFull(all)}
-                      />
-                      <span>
-                        <strong className="block text-lg">
-                          {all ? "Full lecture" : "Lecture + raw transcript only"}
-                        </strong>
-                        {!all && <small className="block py-1 font-bold">PRIVACY-FIRST DEFAULT</small>}
-                        <span className={muted}>
-                          {all ? (
-                            "Includes recording, raw transcript, personal notes, and AI-polished notes."
-                          ) : (
-                            <>
-                              Share the recording and original transcript.
-                              <br />
-                              Keep personal notes and AI-polished notes on this device.
-                            </>
+                      {connectedPeers.length > 0 ? (
+                        <select
+                          aria-label="Choose connected classmate"
+                          className="bg-transparent font-semibold text-[var(--navy)] outline-none"
+                          value={sendPeerId}
+                          onChange={(e) => setSendPeerId(e.target.value)}
+                        >
+                          {connectedPeers.map((p) => (
+                            <option key={p.peerId} value={p.peerId}>
+                              {p.name} ({p.code}) · Connected
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className={muted}>No classmate connected yet</span>
+                      )}
+                      <button
+                        type="button"
+                        className={secondary}
+                        onClick={() => {
+                          setJoinFeedback("");
+                          setDetail("pair");
+                        }}
+                      >
+                        + Connect Device
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="block font-semibold">
+                    Select Lecture
+                    <select
+                      className={field + " font-normal"}
+                      value={sendLectureId}
+                      onChange={(e) => setSendLectureId(e.target.value)}
+                    >
+                      {lectures.length === 0 ? (
+                        <option value="">No lectures in your library yet</option>
+                      ) : (
+                        lectures.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.title} ({item.slides.length} slides)
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </label>
+
+                  <fieldset className={stack}>
+                    <legend className="font-semibold">Choose what to include</legend>
+                    {[false, true].map((all) => (
+                      <label
+                        key={String(all)}
+                        className={
+                          "flex cursor-pointer items-start gap-4 rounded-xl border p-4 " +
+                          (all === full ? "border-[var(--violet)] " + tint : "border-[var(--line)]")
+                        }
+                      >
+                        <input
+                          type="radio"
+                          name="send-scope"
+                          className="mt-1 accent-[var(--violet)]"
+                          checked={all === full}
+                          onChange={() => setFull(all)}
+                        />
+                        <span>
+                          <strong className="block">
+                            {all ? "Full lecture" : "Lecture + raw transcript only"}
+                          </strong>
+                          {!all && (
+                            <small className="block py-0.5 font-bold text-[var(--violet)]">
+                              PRIVACY-FIRST DEFAULT
+                            </small>
                           )}
+                          <span className={muted}>
+                            {all
+                              ? "Includes slides, raw transcript, personal notes, and AI-polished notes."
+                              : "Share slides and raw transcript only. Personal and AI-polished notes stay on this device."}
+                          </span>
                         </span>
-                      </span>
-                    </label>
-                  ))}
-                </fieldset>
-                <p className={muted}>Only this lecture is shared. Your library stays private.</p>
-                <div className={row + " pt-4"}>
-                  <button
-                    type="button"
-                    className={secondary}
-                    onClick={() => {
-                      setStage("declined");
-                      setNotice("");
-                    }}
-                  >
-                    Decline
-                  </button>
-                  <button
-                    className={primary}
-                    onClick={() => {
-                      setStage("received");
-                      setNotice("");
-                    }}
-                  >
-                    Share {items.length} items
-                  </button>
-                </div>
-              </section>
+                      </label>
+                    ))}
+                  </fieldset>
 
-              <section className={inset}>
-                <div className={row}>
-                  <h3 className="text-lg font-bold">Verify lecture</h3>
-                  <button className={link} onClick={() => setDetail("preview")}>
-                    Preview
-                  </button>
-                </div>
-                <p className={muted + " my-4"}>Nov 24, 2026 · 48 min · Biology 101</p>
-                <blockquote className={panel + " italic " + muted}>{excerpt}</blockquote>
-              </section>
-            </>
-          )}
+                  <label className="block font-semibold">
+                    Note (optional)
+                    <textarea
+                      className={field + " min-h-20 font-normal"}
+                      placeholder="Add a short note for your classmate..."
+                      value={sendNote}
+                      onChange={(e) => setSendNote(e.target.value)}
+                    />
+                  </label>
 
-          {stage === "received" && (
-            <section className={panel + " space-y-7"}>
-              <div>
-                <h2 className="text-2xl font-bold">Ready to catch up</h2>
-                <p className={muted}>Student B shared {items.length} items with you.</p>
-              </div>
-              <div className={inset + " min-h-52"}>
-                <h3 className="text-xl font-bold">{lecture}</h3>
-                <p className={muted + " mt-2"}>From Student B · Direct transfer complete</p>
-                <ul className="mt-6 font-semibold">
-                  {items.map(f => (
-                    <li key={f}>✓ &nbsp;{f}</li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <strong>Saved locally in My Library</strong>
-                <p className={muted}>You can open this lecture without an internet connection.</p>
-              </div>
-              <div className={row + " pt-5"}>
-                <button className={primary} onClick={() => setDetail("lecture")}>
-                  Open lecture
+                  <div className={row}>
+                    <button type="button" className={secondary} onClick={() => setMode("request")}>
+                      Cancel
+                    </button>
+                    <button
+                      disabled={!sendPeer || !selectedSendLecture || isSending}
+                      className={primary}
+                    >
+                      {isSending ? "Sending…" : `Send ${items.length} items`}
+                    </button>
+                  </div>
+                </form>
+
+                <section className={inset}>
+                  <div className={row}>
+                    <h3 className="text-lg font-bold">Verify lecture</h3>
+                    <button
+                      type="button"
+                      className={link}
+                      disabled={!selectedSendSummary}
+                      onClick={() => setDetail("send-preview")}
+                    >
+                      Preview
+                    </button>
+                  </div>
+                  <p className={muted + " my-4"}>
+                    {selectedSendSummary
+                      ? [
+                          selectedSendSummary.date,
+                          selectedSendSummary.duration,
+                          `${selectedSendSummary.slideCount} slides`,
+                          selectedSendSummary.course,
+                        ].join(" · ")
+                      : "Select a lecture from your library to preview"}
+                  </p>
+                  <blockquote className={panel + " italic " + muted}>
+                    {selectedSendSummary?.excerpt
+                      ? `“${selectedSendSummary.excerpt}”`
+                      : "No lecture selected yet."}
+                  </blockquote>
+                </section>
+              </>
+            ) : (
+              <section className={panel + " space-y-6"}>
+                <div>
+                  <h2 className="text-2xl font-bold">Lecture sent to {sendReceipt.peerName}</h2>
+                  <p className={muted}>
+                    Direct WebRTC P2P transfer complete ({formatBytes(sendReceipt.totalBytes)} in{" "}
+                    {(sendReceipt.durationMs / 1000).toFixed(1)}s).
+                  </p>
+                </div>
+                <div className={inset}>
+                  <h3 className="text-lg font-bold">{sendReceipt.lectureTitle}</h3>
+                  {sendReceipt.note && <p className={muted + " mt-2"}>“{sendReceipt.note}”</p>}
+                  <ul className="mt-4 font-semibold">
+                    {sendReceipt.items.map((f) => (
+                      <li key={f}>✓ &nbsp;{f}</li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  className={primary}
+                  onClick={() => {
+                    setSendReceipt(null);
+                    setSendNote("");
+                  }}
+                >
+                  Send another lecture
                 </button>
-                <button className={secondary} onClick={() => reset()}>
+              </section>
+            )}
+          </div>
+
+          <aside className={stack}>
+            <Card
+              title="Incoming Requests"
+              extra={<span className={badge}>{incomingRequests.length}</span>}
+            >
+              {incomingRequests.length === 0 ? (
+                <p className={muted}>
+                  No incoming requests right now. Connected classmates can request any lecture from
+                  your library.
+                </p>
+              ) : (
+                <div className={stack}>
+                  {incomingRequests.map((req) => {
+                    const isActive = activeIncomingReqId === req.requestId;
+                    return (
+                      <div
+                        key={req.requestId}
+                        className={
+                          "rounded-xl border p-4 transition " +
+                          (isActive
+                            ? "border-[var(--violet)] " + tint
+                            : "border-[var(--line)] hover:border-[var(--violet)]")
+                        }
+                      >
+                        <div className={row}>
+                          <strong>
+                            {req.fromName}
+                            {req.nudged && (
+                              <span className="ml-2 text-xs text-[var(--violet)]">· Nudged</span>
+                            )}
+                          </strong>
+                          <small className={muted}>{formatShortTime(req.receivedAt)}</small>
+                        </div>
+                        <span className="mt-1 block font-semibold text-[var(--violet)]">
+                          {req.lectureTitle}
+                        </span>
+                        {req.message && <span className={muted + " mt-1 block"}>“{req.message}”</span>}
+                        <div className="mt-3 flex items-center gap-2">
+                          <button
+                            type="button"
+                            className={link}
+                            onClick={() => handleSelectIncomingRequest(req)}
+                          >
+                            Fill form to share
+                          </button>
+                          <span className={muted}>·</span>
+                          <button
+                            type="button"
+                            className="text-xs font-semibold text-[var(--muted)] hover:text-red-600"
+                            onClick={() => handleDeclineIncomingRequest(req)}
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+
+            {selectedSendLecture && sizeStats && (
+              <Card title="Package Summary">
+                <small className="font-semibold text-[var(--muted)]">WILL BE SENT</small>
+                <div className={row + " mt-2"}>
+                  <span className="text-[var(--violet)]">✓ Lecture slides</span>
+                  <small>{formatBytes(sizeStats.slideBytes)}</small>
+                </div>
+                <div className={row + " mt-2"}>
+                  <span className="text-[var(--violet)]">✓ Raw transcript</span>
+                  <small>
+                    {sizeStats.totalWords.toLocaleString()} words ·{" "}
+                    {formatBytes(sizeStats.transcriptBytes)}
+                  </small>
+                </div>
+                {full && (
+                  <>
+                    <div className={row + " mt-2"}>
+                      <span className="text-[var(--violet)]">✓ Personal notes</span>
+                      <small>{formatBytes(sizeStats.personalBytes)}</small>
+                    </div>
+                    <div className={row + " mt-2"}>
+                      <span className="text-[var(--violet)]">✓ AI-polished notes</span>
+                      <small>{formatBytes(sizeStats.polishedBytes)}</small>
+                    </div>
+                  </>
+                )}
+                <div className="my-4">
+                  <small className="font-semibold text-[var(--muted)]">STAYS ON YOUR DEVICE</small>
+                  {(full ? ["Other lectures and folders"] : files.slice(2)).map((f) => (
+                    <p key={f} className={muted}>
+                      — {f}
+                    </p>
+                  ))}
+                </div>
+                <div className={row + " border-t border-[var(--line)] pt-3"}>
+                  <span>Estimated P2P payload</span>
+                  <strong>{formatBytes(sizeStats.totalBytes)}</strong>
+                </div>
+              </Card>
+            )}
+          </aside>
+        </div>
+      ) : (
+        <div className="mt-6 grid items-start gap-6 xl:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)] min-[960px]:grid-cols-[minmax(0,1.95fr)_minmax(0,1fr)]">
+          <div className={stack}>
+            {stage === "request" && (
+              <form className={panel + " space-y-6"} onSubmit={handleRequestSubmit}>
+                <div>
+                  <h2 className="text-2xl font-bold">Request Lecture</h2>
+                  <p className={muted}>
+                    Ask a connected classmate in your Shared Space for a lecture.
+                  </p>
+                </div>
+                <div>
+                  <strong>Send request to</strong>
+                  <div
+                    className={
+                      row + " mt-2 rounded-xl border border-[var(--line)] px-4 py-2 " + tint
+                    }
+                  >
+                    <strong>
+                      {selectedPeer
+                        ? `${selectedPeer.name} (${selectedPeer.code}) · Connected`
+                        : "No classmate connected yet"}
+                    </strong>
+                    <button
+                      type="button"
+                      className={secondary}
+                      onClick={() => {
+                        setJoinFeedback("");
+                        setDetail("pair");
+                      }}
+                    >
+                      {selectedPeer ? "+ Pair Another" : "Connect by Code"}
+                    </button>
+                  </div>
+                </div>
+
+                {selectedPeerLectures.length > 0 ? (
+                  <label className="block font-semibold">
+                    Lecture in {selectedPeer?.name}&apos;s Library
+                    <select
+                      className={field + " font-normal"}
+                      value={reqLectureId}
+                      onChange={(e) => setReqLectureId(e.target.value)}
+                    >
+                      {selectedPeerLectures.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title} ({item.slideCount} slides)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="block font-semibold">
+                    Lecture title to request
+                    <input
+                      type="text"
+                      className={field + " font-normal"}
+                      placeholder={
+                        selectedPeer
+                          ? "Enter lecture title to ask for..."
+                          : "Connect with a classmate first to browse their lectures"
+                      }
+                      value={reqCustomTitle}
+                      onChange={(e) => setReqCustomTitle(e.target.value)}
+                    />
+                  </label>
+                )}
+
+                <label className="block font-semibold">
+                  Message (optional)
+                  <textarea
+                    className={field + " min-h-20 font-normal"}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                  />
+                </label>
+                <p className={muted}>
+                  Your classmate will decide which parts to share with you.
+                </p>
+                <div className={row}>
+                  <button type="button" className={secondary} onClick={onLibrary}>
+                    Cancel
+                  </button>
+                  <button
+                    disabled={
+                      !selectedPeer ||
+                      (selectedPeerLectures.length > 0 ? !reqLectureId : !reqCustomTitle.trim())
+                    }
+                    className={primary}
+                  >
+                    Send request
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {stage === "sent" && activeOutgoingReq && (
+              <section className={panel + " space-y-6"}>
+                <div>
+                  <h2 className="text-2xl font-bold">
+                    Request sent to {activeOutgoingReq.peerName}
+                  </h2>
+                  <strong>Waiting for their approval</strong>
+                </div>
+                <div className={inset}>
+                  <h3 className="text-lg font-bold">{activeOutgoingReq.lectureTitle}</h3>
+                  {message && <p className={muted + " mt-2"}>“{message}”</p>}
+                </div>
+                <ol className="list-inside list-decimal space-y-4 font-semibold">
+                  <li>Request delivered over WebRTC</li>
+                  <li>{activeOutgoingReq.peerName} chooses what to share</li>
+                  <li className={muted}>Receive copy directly into your My Library</li>
+                </ol>
+                <p className={muted}>
+                  Keep JotDown open on both devices until the direct transfer completes.
+                </p>
+                <div className={row + " pt-4"}>
+                  <button className={primary} onClick={() => resetRequestFlow()}>
+                    Back to Shared Space
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className={secondary}
+                      disabled={nudged}
+                      onClick={() => {
+                        managerRef.current?.nudgeLectureRequest(
+                          activeOutgoingReq.peerId,
+                          activeOutgoingReq.requestId,
+                        );
+                        setNudged(true);
+                      }}
+                    >
+                      {nudged ? "Nudge sent" : "Send a nudge"}
+                    </button>
+                    <button
+                      className={secondary}
+                      type="button"
+                      onClick={() => {
+                        managerRef.current?.cancelLectureRequest(
+                          activeOutgoingReq.peerId,
+                          activeOutgoingReq.requestId,
+                        );
+                        setStage("canceled");
+                        setStatusNotice("");
+                      }}
+                    >
+                      Cancel request
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {stage === "canceled" && (
+              <section className={panel + " space-y-5"}>
+                <div role="status">
+                  <h2 className="text-2xl font-bold">Request canceled</h2>
+                  <p className={muted + " mt-2"}>
+                    You withdrew your request for {activeOutgoingReq?.lectureTitle || "this lecture"}.
+                  </p>
+                </div>
+                <button type="button" className={primary} onClick={() => resetRequestFlow()}>
                   Back to Shared Space
                 </button>
-              </div>
-            </section>
-          )}
+              </section>
+            )}
 
-          <p role="status" className={muted}>
-            {notice}
-          </p>
-        </div>
-
-        <aside className={stack}>
-          {stage === "request" && (
-            <Card title="In this Shared Space" extra={<span className={badge}>● 1 online</span>}>
-              <div className={stack}>
-                <button
-                  aria-pressed={selected}
-                  className={
-                    "rounded-xl border p-3 text-left " +
-                    (selected ? "border-[var(--violet)] " + tint : "border-[var(--line)]")
-                  }
-                  onClick={() => setSelected(true)}
-                >
-                  <span className={row}>
-                    <strong>
-                      <span className="text-[var(--teal)]">●</span> Student B
+            {stage === "declined" && (
+              <section className={panel + " space-y-5"}>
+                <div role="status">
+                  <h2 className="text-2xl font-bold">Request declined</h2>
+                  <p className={muted + " mt-2"}>
+                    {declinedInfo?.peerName || "Your classmate"} chose not to share{" "}
+                    <strong className="text-[var(--navy)]">
+                      {declinedInfo?.lectureTitle || "the lecture"}
                     </strong>
-                    {selected && <span className={link}>Selected</span>}
-                  </span>
-                  <span className={muted + " ml-6"}>Connected · Direct transfer</span>
-                </button>
-                <div className="rounded-xl bg-[var(--lavender)] p-3 text-[var(--muted)]">
-                  <strong>● Student C</strong>
-                  <p className="ml-6">Not connected</p>
+                    . No files were transferred.
+                  </p>
                 </div>
+                <button type="button" className={primary} onClick={() => resetRequestFlow()}>
+                  Back to Shared Space
+                </button>
+              </section>
+            )}
+
+            {stage === "received" && receivedTransfer && (
+              <section className={panel + " space-y-7"}>
+                <div>
+                  <h2 className="text-2xl font-bold">Ready to catch up</h2>
+                  <p className={muted}>
+                    {receivedTransfer.fromName} shared {receivedTransfer.includedItems.length} items
+                    with you via direct WebRTC P2P.
+                  </p>
+                </div>
+                <div className={inset + " min-h-44"}>
+                  <h3 className="text-xl font-bold">{receivedTransfer.lecture.title}</h3>
+                  <p className={muted + " mt-2"}>
+                    From {receivedTransfer.fromName} · Direct transfer complete
+                  </p>
+                  {receivedTransfer.note && (
+                    <p className={muted + " mt-2 italic"}>“{receivedTransfer.note}”</p>
+                  )}
+                  <ul className="mt-5 font-semibold">
+                    {receivedTransfer.includedItems.map((f) => (
+                      <li key={f}>✓ &nbsp;{f}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <strong>Saved locally in My Library</strong>
+                  <p className={muted}>
+                    You can open and review this lecture anytime—even offline.
+                  </p>
+                </div>
+                <div className={row + " pt-4"}>
+                  <button
+                    className={primary}
+                    onClick={() => onOpenLecture(receivedTransfer.lecture.id)}
+                  >
+                    Open lecture
+                  </button>
+                  <button className={secondary} onClick={() => resetRequestFlow()}>
+                    Back to Shared Space
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {statusNotice && (
+              <p role="status" className={muted}>
+                {statusNotice}
+              </p>
+            )}
+          </div>
+
+          <aside className={stack}>
+            <Card
+              title="In this Shared Space"
+              extra={<span className={badge}>● {connectedPeers.length} online</span>}
+            >
+              <div className={stack}>
+                {connectedPeers.length === 0 ? (
+                  <div className="rounded-xl bg-[var(--lavender)] p-3.5 text-[var(--muted)]">
+                    <strong>No devices paired yet</strong>
+                    <p className="mt-1 text-xs">
+                      Share your code <strong className="text-[var(--navy)]">{spaceCode}</strong> or
+                      enter a classmate&apos;s code to connect directly.
+                    </p>
+                  </div>
+                ) : (
+                  connectedPeers.map((peer) => {
+                    const isSelected = peer.peerId === selectedPeerId;
+                    return (
+                      <button
+                        key={peer.peerId}
+                        type="button"
+                        aria-pressed={isSelected}
+                        className={
+                          "rounded-xl border p-3 text-left " +
+                          (isSelected ? "border-[var(--violet)] " + tint : "border-[var(--line)]")
+                        }
+                        onClick={() => setSelectedPeerId(peer.peerId)}
+                      >
+                        <span className={row}>
+                          <strong>
+                            <span className="text-[var(--teal)]">●</span> {peer.name}
+                          </strong>
+                          {isSelected && <span className={link}>Selected</span>}
+                        </span>
+                        <span className={muted + " ml-4 block text-xs"}>
+                          {peer.code} · {peer.lectures.length} lecture
+                          {peer.lectures.length === 1 ? "" : "s"} · Direct P2P
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
                 <button
+                  type="button"
                   className={secondary + " border-dashed text-[var(--violet)]"}
-                  onClick={() => setDetail("pair")}
+                  onClick={() => {
+                    setJoinFeedback("");
+                    setDetail("pair");
+                  }}
                 >
                   + Pair Device / Show Space Code
                 </button>
               </div>
             </Card>
-          )}
 
-          {stage === "sent" && (
-            <>
-              <Card
-                title="Live Connection"
-                extra={
-                  <span className={badge}>{online ? "● Direct link active" : "Disconnected"}</span>
-                }
-              >
-                <div className={row}>
-                  <strong>Student B</strong>
-                  <small>Request sent</small>
-                </div>
-                <div className={row}>
-                  <span className={muted}>{online ? "Online · Local P2P" : "Offline"}</span>
-                  <button className="underline" onClick={() => setOnline(!online)}>
-                    {online ? "Simulate drop" : "Reconnect"}
-                  </button>
-                </div>
-                <div className={stack + " mt-5 border-t border-[var(--line)] pt-4"}>
-                  <button
-                    className={secondary}
-                    disabled={!online || nudged}
-                    onClick={() => setNudged(true)}
-                  >
-                    {nudged ? "Nudge sent" : "Send a nudge"}
-                  </button>
-                  <button
-                    className={secondary + " text-[var(--violet)] " + tint}
-                    disabled={!online}
-                    onClick={() => setStage("review")}
-                  >
-                    Switch to Student B’s view →
-                  </button>
-                </div>
-              </Card>
-
-              {mitosisPending && (
-                <section className={inset}>
-                  <h3 className="mb-3 font-bold">Other pending requests</h3>
-                  <div className={panel + " " + row}>
-                    <div>
-                      <strong>{pendingTitle}</strong>
-                      <p className={muted}>Waiting on Student B</p>
-                    </div>
-                    <button
-                      type="button"
-                      className={secondary}
-                      aria-label={`Cancel request for ${pendingTitle}`}
-                      onClick={cancelOtherRequest}
+            {stage === "received" && receivedTransfer && (
+              <Card title="Transfer receipt" extra={<span className={badge}>✓ Verified P2P</span>}>
+                <dl>
+                  {[
+                    ["Items saved", `${receivedTransfer.includedItems.length} items`],
+                    ["Total size", formatBytes(receivedTransfer.totalBytes)],
+                    ["Transfer time", `${(receivedTransfer.durationMs / 1000).toFixed(1)}s`],
+                    ["Location", "My Library / Recordings"],
+                  ].map(([k, v]) => (
+                    <div
+                      key={k}
+                      className={row + " border-b border-[var(--line)] py-3 last:border-0"}
                     >
-                      Cancel
-                    </button>
-                  </div>
-                </section>
-              )}
-            </>
-          )}
+                      <dt className={muted}>{k}</dt>
+                      <dd className="font-semibold">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </Card>
+            )}
 
-          {review && (
-            <Card title="Sharing with Student A">
-              <small>WILL BE SENT</small>
-              {items.map((f, i) => (
-                <div key={f} className={row + " mt-2"}>
-                  <span className="text-[var(--violet)]">✓ {f}</span>
-                  <small>
-                    {
-                      [
-                        "48 min · 32.4 MB",
-                        "4,120 words · 0.2 MB",
-                        "640 words · 0.1 MB",
-                        "510 words · 0.1 MB",
-                      ][i]
-                    }
-                  </small>
-                </div>
-              ))}
-              <div className="my-6">
-                <small>STAYS ON YOUR DEVICE</small>
-                {(full ? ["Other lectures and files"] : files.slice(2)).map(f => (
-                  <p key={f} className={muted}>
-                    — {f}
-                  </p>
-                ))}
-              </div>
-              <div className={row + " border-t border-[var(--line)] pt-3"}>
-                <span>{full ? "Full lecture size" : "Recording + transcript size"}</span>
-                <strong>{full ? "~32.8 MB" : "~32.6 MB"}</strong>
-              </div>
-              <small className={muted}>No other lectures or files are included.</small>
-            </Card>
-          )}
-
-          {stage === "received" && (
-            <Card title="Transfer receipt" extra={<span className={badge}>✓ Verified P2P</span>}>
-              <dl>
-                {[
-                  ["Items saved", items.length + " files"],
-                  ["Total size", full ? "~32.8 MB" : "~32.6 MB"],
-                  ["Transfer speed", "Completed in 4s"],
-                  ["Location", "My Library / Biology 101"],
-                ].map(([k, v]) => (
-                  <div
-                    key={k}
-                    className={row + " border-b border-[var(--line)] py-3 last:border-0"}
-                  >
-                    <dt className={muted}>{k}</dt>
-                    <dd className="font-semibold">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </Card>
-          )}
-
-          {stage !== "sent" && history}
-
-          {(review || stage === "received") && (
-            <Card title="Recent lectures in your library">
-              <p className={muted}>Biology 101 · Saved on this device</p>
-              {["Cell division", "DNA Replication", "Introduction to genetics"].map((name, i) => (
-                <div key={name} className="mt-3">
-                  <div className={row}>
-                    <strong>{name}</strong>
-                    <small>Nov {[20, 18, 14][i]}</small>
-                  </div>
-                  <button className={link} onClick={onLibrary}>
-                    Open in Library →
-                  </button>
-                </div>
-              ))}
-            </Card>
-          )}
-        </aside>
-      </div>
+            {historyCard}
+          </aside>
+        </div>
+      )}
 
       <dialog
         ref={dialog}
         onClose={() => setDetail(null)}
         aria-labelledby="shared-dialog-title"
-        className={panel + " fixed inset-0 m-auto w-[min(90vw,32rem)] backdrop:bg-black/40"}
+        className={panel + " fixed inset-0 m-auto w-[min(92vw,34rem)] backdrop:bg-black/40"}
       >
         {detail === "pair" ? (
-          <div className="space-y-5 text-center">
-            <div>
+          <div className="space-y-5">
+            <div className="text-center">
               <h2 id="shared-dialog-title" className="text-xl font-bold">
-                Pair a classmate’s device
+                Pair a classmate&apos;s device
               </h2>
               <p className={muted + " mt-1"}>
-                Ask your classmate to enter this code in their Shared Space.
+                Share your code below, or enter your classmate&apos;s code to connect directly.
               </p>
             </div>
 
-            <div className={inset + " flex flex-col items-center gap-3 py-6"}>
-              <span className={badge}>PAIRING CODE</span>
+            <div className={inset + " flex flex-col items-center gap-2 py-5 text-center"}>
+              <span className={badge}>YOUR PAIRING CODE</span>
               <strong className="text-3xl font-extrabold tracking-widest text-[var(--navy)]">
-                BIO 4826
+                {spaceCode}
               </strong>
-              <small className={muted}>Direct local connection · Expires when closed</small>
+              <button
+                type="button"
+                className={link}
+                onClick={() => {
+                  navigator.clipboard?.writeText(spaceCode).catch(() => {});
+                  setCopiedCode(true);
+                  window.setTimeout(() => setCopiedCode(false), 1800);
+                }}
+              >
+                {copiedCode ? "✓ Copied code" : "Copy code"}
+              </button>
+              <small className={muted}>Direct WebRTC P2P · No lecture data stored on servers</small>
             </div>
 
-            <div className="flex justify-center">
+            <label className="block text-sm font-semibold">
+              Your display name
+              <input
+                type="text"
+                className={field + " font-normal"}
+                value={peerName}
+                onChange={(e) => setPeerName(savePeerName(e.target.value))}
+                placeholder="e.g. Jyvhan"
+              />
+            </label>
+
+            <form className="space-y-3 border-t border-[var(--line)] pt-4" onSubmit={handleConnectByCode}>
+              <label className="block text-sm font-semibold">
+                Connect using classmate&apos;s code
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="text"
+                    className="block w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-sm uppercase tracking-wider text-[var(--navy)]"
+                    placeholder="JOT-4826"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value)}
+                  />
+                  <button type="submit" disabled={joinBusy || !joinCodeInput.trim()} className={primary}>
+                    {joinBusy ? "Connecting…" : "Connect"}
+                  </button>
+                </div>
+              </label>
+              {joinFeedback && <p className="text-xs font-medium text-red-600">{joinFeedback}</p>}
+            </form>
+
+            <div className="flex justify-end pt-2">
               <button
-                autoFocus
                 type="button"
-                className={primary}
+                className={secondary}
                 onClick={() => dialog.current?.close()}
               >
                 Done
               </button>
             </div>
           </div>
+        ) : detail === "send-preview" ? (
+          <>
+            <h2 id="shared-dialog-title" className="mb-3 text-xl font-bold">
+              {selectedSendSummary?.title}
+            </h2>
+            <p className={muted}>{selectedSendSummary?.excerpt}</p>
+            <button
+              autoFocus
+              type="button"
+              className={secondary + " mt-5"}
+              onClick={() => dialog.current?.close()}
+            >
+              Close
+            </button>
+          </>
         ) : (
           <>
             <h2 id="shared-dialog-title" className="mb-3 text-xl font-bold">
-              {lecture}
+              {receivedTransfer?.lecture.title || "Lecture Preview"}
             </h2>
-            <p className={muted}>{excerpt}</p>
+            <p className={muted}>
+              {receivedTransfer?.lecture.slides[0]?.transcript?.[0]?.text ||
+                "Saved locally in My Library."}
+            </p>
             <button
               autoFocus
               type="button"

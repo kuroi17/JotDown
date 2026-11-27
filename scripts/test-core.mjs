@@ -7,11 +7,27 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 
 const ROOT = process.cwd();
-const bgSrc = fs.readFileSync(path.join(ROOT, "public/background.js"), "utf8");
-const contentSrc = fs.readFileSync(
-  path.join(ROOT, "public/content.js"),
-  "utf8",
-);
+const readJoin = (files) =>
+  files.map((f) => fs.readFileSync(path.join(ROOT, f), "utf8")).join("\n");
+
+const BG_SCRIPT_FILES = [
+  "public/background/caption-utils.js",
+  "public/background/offscreen-audio.js",
+  "public/background/whisper-handlers.js",
+  "public/background.js",
+];
+const CONTENT_SCRIPT_FILES = [
+  "public/content/overlay-styles.js",
+  "public/content/slide-math.js",
+  "public/content/caption-dom.js",
+  "public/content/caption-scraper.js",
+  "public/content/local-audio.js",
+  "public/content/meet-prompt.js",
+  "public/content.js",
+];
+
+const bgSrc = readJoin(BG_SCRIPT_FILES);
+const contentSrc = readJoin(CONTENT_SCRIPT_FILES);
 
 let passed = 0;
 let failed = 0;
@@ -130,8 +146,8 @@ test("64x36 mean-centered diff detects same-template text slide transition (~12%
 // 3. Syntax & dist artifact integrity check
 test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bundles", () => {
   for (const f of [
-    "public/content.js",
-    "public/background.js",
+    ...CONTENT_SCRIPT_FILES,
+    ...BG_SCRIPT_FILES,
     "public/db.js",
   ]) {
     execSync(`node --check "${path.join(ROOT, f)}"`, { stdio: "pipe" });
@@ -141,7 +157,16 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
   for (const req of [
     "manifest.json",
     "background.js",
+    "background/caption-utils.js",
+    "background/offscreen-audio.js",
+    "background/whisper-handlers.js",
     "content.js",
+    "content/overlay-styles.js",
+    "content/slide-math.js",
+    "content/caption-dom.js",
+    "content/caption-scraper.js",
+    "content/local-audio.js",
+    "content/meet-prompt.js",
     "db.js",
     "index.html",
     "popup.html",
@@ -209,8 +234,19 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   );
   assert(
     workerSrc.includes("high-capacity intelligent") &&
-      workerSrc.includes("acronymExpansion"),
-    "polishWorker missing invented acronym expansion guard",
+      workerSrc.includes("acronymExpansion") &&
+      workerSrc.includes("isWebGpuRuntimeError") &&
+      !workerSrc.includes("### <Short Topic Title>"),
+    "polishWorker missing invented acronym expansion guard, WebGPU recovery, or clean prompt without <Short Topic Title>",
+  );
+  const polisherSrc = fs.readFileSync(
+    path.join(ROOT, "src/ai/localPolisher.ts"),
+    "utf8",
+  );
+  assert(
+    polisherSrc.includes("isWebGpuCrash") &&
+      polisherSrc.includes("preferWasmAfterGpuLoss"),
+    "localPolisher.ts must reset worker and fall back to wasm after WebGPU device loss",
   );
   assert(
     bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT") &&
@@ -254,13 +290,21 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     ),
     "offscreen.ts must enqueue sequential per-slide Whisper in auto mode on both CPU and WebGPU (Option A)",
   );
-  const appSrc = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
+  const appSrc = readJoin([
+    "src/App.tsx",
+    "src/pages/ReviewPage.tsx",
+    "src/pages/lectureExport.ts",
+    "src/pages/LibraryPage.tsx",
+  ]);
   assert(
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
       appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
       appSrc.includes("saveWhisperComparison") &&
-      appSrc.includes("Retry Local Transcription"),
-    "Lecture Review must use the same comparison as live capture and offer a retry for unfinished audio",
+      appSrc.includes("Retry Local Transcription") &&
+      !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
+      appSrc.includes("document.title = safePdfTitle") &&
+      appSrc.includes("formatSlideHeading"),
+    "Lecture Review must compare audio with captions, offer a retry, apply Appearance to the raw transcript, and use unified lecture exports",
   );
   const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
   assert(
@@ -332,6 +376,34 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
       bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
       /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(bgSrc),
     "background.js missing Meet badge, room-exit redirect, local slide audio save, or unconditional lecture.title subject rename",
+  );
+});
+
+test("Shared Space WebRTC P2P engine enforces privacy-first scope and real pairing/transfer wiring", () => {
+  const peerSrc = fs.readFileSync(
+    path.join(ROOT, "src/p2p/sharedSpacePeer.ts"),
+    "utf8",
+  );
+  const sharedUiSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/SharedSpace.tsx"),
+    "utf8",
+  );
+  assert(
+    peerSrc.includes("SharedSpacePeerManager") &&
+      peerSrc.includes("LECTURE_CHUNK_START") &&
+      peerSrc.includes("LECTURE_CHUNK_END") &&
+      peerSrc.includes('personal: scope === "full" ? slide.personal || "" : ""') &&
+      peerSrc.includes('quickNote: scope === "full" ? slide.quickNote : undefined') &&
+      peerSrc.includes('quickNotes: scope === "full" ? slide.quickNotes : undefined') &&
+      peerSrc.includes("UNPOLISHED_PLACEHOLDER_HTML"),
+    "sharedSpacePeer.ts must implement chunked WebRTC transfer and strip personal/polished notes in raw scope",
+  );
+  assert(
+    sharedUiSrc.includes("SharedSpacePeerManager") &&
+      sharedUiSrc.includes("connectToCode") &&
+      sharedUiSrc.includes("onReceiveLecture") &&
+      !sharedUiSrc.includes("BIO 4826"),
+    "SharedSpace.tsx must use live WebRTC peer manager with no hardcoded BIO 4826 mock",
   );
 });
 
