@@ -2871,22 +2871,36 @@
   }
 
   function flushLocalChunksToBackground(chunks, slideId, lectureId, mimeType, durationSec) {
-    if (!chunks.length || !slideId || !lectureId) return;
-    const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
-    if (blob.size < 400) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result !== "string") return;
-      sendBgMessage({
-        action: "SAVE_LOCAL_SLIDE_AUDIO",
-        lectureId,
-        slideId,
-        dataUrl: reader.result,
-        mimeType: mimeType || "audio/webm",
-        durationSec,
-      }).catch(() => {});
-    };
-    reader.readAsDataURL(blob);
+    return new Promise((resolve) => {
+      if (!chunks.length || !slideId || !lectureId) {
+        resolve();
+        return;
+      }
+      const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+      if (blob.size < 400) {
+        resolve();
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result !== "string") {
+          resolve();
+          return;
+        }
+        sendBgMessage({
+          action: "SAVE_LOCAL_SLIDE_AUDIO",
+          lectureId,
+          slideId,
+          dataUrl: reader.result,
+          mimeType: mimeType || "audio/webm",
+          durationSec,
+        })
+          .catch(() => {})
+          .finally(() => resolve());
+      };
+      reader.onerror = () => resolve();
+      reader.readAsDataURL(blob);
+    });
   }
 
   function startLocalRecorderSegment(slideId) {
@@ -2949,14 +2963,19 @@
     localTabAudioChunks = [];
     localTabAudioSlideId = null;
 
+    let flushPromise = Promise.resolve();
     if (recorder && recorder.state !== "inactive") {
       const mime = recorder.mimeType || "audio/webm";
-      recorder.onstop = () => {
-        flushLocalChunksToBackground(chunksRef, slideId, lectureId, mime, dur);
-      };
-      try {
-        recorder.stop();
-      } catch {}
+      flushPromise = new Promise((resolve) => {
+        recorder.onstop = () => {
+          flushLocalChunksToBackground(chunksRef, slideId, lectureId, mime, dur).finally(resolve);
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve();
+        }
+      });
     }
 
     if (localTabAudioStream) {
@@ -2968,6 +2987,7 @@
       localTabAudioStream = null;
     }
     sendBgMessage({ action: "SET_AUDIO_FALLBACK_STATE", active: false }).catch(() => {});
+    return flushPromise;
   }
 
   async function startLocalTabAudioCapture() {
@@ -3200,6 +3220,9 @@
         scanMeetCaptions();
       } catch {}
 
+      // Flush final slide's local audio clip into IndexedDB before stopping the session
+      await stopLocalTabAudioCapture();
+
       detachMeetLeaveListener();
       stopCaptionScraper();
       stopSlideDetector();
@@ -3207,6 +3230,7 @@
 
       isCapturing = false;
       isPaused = false;
+      audioFallbackActive = false;
       showConfirmModal = false;
       activeLectureId = null;
       activeSlideId = null;

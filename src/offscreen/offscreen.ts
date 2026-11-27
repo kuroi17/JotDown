@@ -1,7 +1,8 @@
 import { env, pipeline } from "@huggingface/transformers";
 import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
-import { saveSlideAudioBlob, type LocalAiModelId, type WhisperMode } from "../db/jotdownDb";
+import { getSlideAudio, saveSlideAudioBlob, type LocalAiModelId, type WhisperMode } from "../db/jotdownDb";
 import { cancelLocalPolish, polishSlideLocally } from "../ai/localPolisher";
+import { isWhisperHallucination } from "../ai/localWhisper";
 
 // Configure local ONNX Runtime binaries (Chrome MV3 CSP-safe)
 env.allowLocalModels = false;
@@ -207,7 +208,8 @@ function enqueueSlideAutoProcess(job: PendingSlideJob) {
   // whenever whisperMode is "auto" or "live" (1 slide at a time; bounded queue keeps Meet smooth).
   if (!sessionAttached || activeWhisperMode === "off" || activeWhisperMode === "post") return;
   if (job.durationSec < 2) return;
-  if (slideProcessQueue.length >= 6) return;
+  if (slideProcessQueue.length >= 30) return;
+  if (slideProcessQueue.some((existing) => existing.slideId === job.slideId)) return;
   slideProcessQueue.push(job);
   void drainSlideQueue();
 }
@@ -237,7 +239,7 @@ async function drainSlideQueue() {
         });
 
         const text = cleanWhisperText(result?.text || "");
-        if (!text || text.length < 3 || /^[.\s,?!…]+$/.test(text)) continue;
+        if (isWhisperHallucination(text)) continue;
 
         const applyRes = await sendBg({
           action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
@@ -405,7 +407,7 @@ async function processAudioChunk(
     });
 
     const text = cleanWhisperText(result?.text || "");
-    if (text && text.length >= 3 && !/^[.\s,?!…]+$/.test(text)) {
+    if (!isWhisperHallucination(text)) {
       await sendBg({
         action: "APPLY_WHISPER_TRANSCRIPT",
         lectureId: currentLectureId,
@@ -637,6 +639,38 @@ chrome.runtime.onMessage.addListener(
       })()
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.action === "OFFSCREEN_ENQUEUE_SAVED_SLIDE") {
+      (async () => {
+        const { lectureId, slideId, durationSec, whisperMode, aiModel, lectureTitle } = message;
+        if (!lectureId || !slideId) return { status: "ignored" };
+        if (whisperMode) activeWhisperMode = whisperMode;
+        if (aiModel) activeAiModel = aiModel;
+        if (lectureTitle) currentLectureTitle = lectureTitle;
+        if (!sessionAttached || currentLectureId !== lectureId) {
+          currentLectureId = lectureId;
+          sessionAttached = true;
+          livePolishDisabled = false;
+        }
+        const rec = await getSlideAudio(slideId);
+        if (!rec || !Array.isArray(rec.chunks) || rec.chunks.length === 0) {
+          return { status: "missing-audio" };
+        }
+        const mimeType = rec.mimeType || "audio/webm";
+        const fullBlob = new Blob(rec.chunks, { type: mimeType });
+        enqueueSlideAutoProcess({
+          lectureId,
+          slideId,
+          blob: fullBlob,
+          mimeType,
+          durationSec: rec.durationSec || durationSec || 3,
+        });
+        return { status: "enqueued" };
+      })()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ status: "error", error: String(err) }));
       return true;
     }
 

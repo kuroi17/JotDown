@@ -295,6 +295,32 @@ function splitCaptionSentences(text) {
   return parts.length > 1 ? parts : [cleaned];
 }
 
+const WHISPER_SILENCE_HALLUCINATION_RE =
+  /^(?:you(?:\s+you)*|thank\s+you(?:\s+very\s+much|\s+so\s+much|\s+for\s+watching)?|thanks(?:\s+for\s+watching)?|please\s+subscribe|subtitles?\s+by[\s\S]*|amara\s+org[\s\S]*|bye(?:\s+bye)*|okay|ok|oh|uh|um|ah|hmm|mm|yeah|yes|no|so|the)$/i;
+
+function normalizeCaptionWords(text) {
+  return (text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function isWhisperHallucination(raw) {
+  const cleaned = (raw || "")
+    .replace(/\[(?:BLANK_AUDIO|MUSIC|APPLAUSE|LAUGHTER|INAUDIBLE|SILENCE)\]/gi, " ")
+    .replace(/\((?:music|applause|laughter|silence|inaudible|speaking[^)]*)\)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 3 || /^[.\s,?!…\-–—]+$/.test(cleaned)) return true;
+  const norm = normalizeCaptionWords(cleaned).join(" ");
+  if (!norm || norm.length < 2) return true;
+  if (WHISPER_SILENCE_HALLUCINATION_RE.test(norm)) return true;
+  const words = norm.split(" ").filter(Boolean);
+  if (words.length >= 4 && new Set(words).size / words.length < 0.25) return true;
+  return false;
+}
+
 function toggleMeetBackgroundKeepAlive(tabId, enabled) {
   if (!tabId || !chrome.scripting?.executeScript) return;
   chrome.scripting
@@ -1028,9 +1054,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const resp = await fetch(dataUrl);
       const blob = await resp.blob();
       if (!blob || blob.size === 0) return { status: "empty" };
-      await JotDownDB.saveSlideAudioBlob(slideId, lectureId, blob, mimeType || blob.type || "audio/webm", durationSec || 0);
+      const resolvedMime = mimeType || blob.type || "audio/webm";
+      const resolvedDur = Number(durationSec) || 0;
+      await JotDownDB.saveSlideAudioBlob(slideId, lectureId, blob, resolvedMime, resolvedDur);
+      const st = await chrome.storage.local.get(["whisperMode", "aiModel", "isCapturing", "activeLectureId"]);
       await chrome.storage.local.set({ lastSyncAt: Date.now() });
       JotDownDB.broadcastSync("slide-audio-saved");
+
+      // Feed Workflow 1 slide audio into the exact same real-time sequential Whisper + AI Polish queue as Workflow 2
+      const whisperMode = st.whisperMode || "auto";
+      if (whisperMode !== "off" && whisperMode !== "post" && resolvedDur >= 2) {
+        const lecture = await JotDownDB.getLecture(lectureId).catch(() => null);
+        await ensureOffscreenDocument().catch(() => {});
+        sendOffscreenMessage({
+          action: "OFFSCREEN_ENQUEUE_SAVED_SLIDE",
+          lectureId,
+          slideId,
+          durationSec: resolvedDur,
+          whisperMode,
+          aiModel: st.aiModel || "Qwen2.5-0.5B-Instruct",
+          lectureTitle: lecture?.title || "",
+        }).catch(() => {});
+      }
+
       return { status: "saved" };
     })
       .then(sendResponse)
@@ -1083,34 +1129,57 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     enqueueDbWrite(async () => {
+      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
+      if (isWhisperHallucination(cleanedWhisper)) {
+        return { status: "ignored-hallucination" };
+      }
+
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture || lecture.slides.length === 0) return { status: "not-found" };
 
       const targetSlide = lecture.slides.find((s) => s.id === slideId);
       if (!targetSlide) return { status: "slide-not-found" };
 
-      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
       const existingSegs = Array.isArray(targetSlide.transcript) ? targetSlide.transcript : [];
-      // Preserve dominant Google Meet speaker name & real profile photo while upgrading raw text to full Taglish Whisper
+      // Additive, non-destructive merge: NEVER delete or replace raw Google Meet caption segments!
+      const rawMeetSegs = existingSegs.filter(
+        (s) => s.source !== "whisper-verified" && s.source !== "whisper-fallback",
+      );
+      const meetWords = normalizeCaptionWords(rawMeetSegs.map((s) => s.text || "").join(" "));
+      const whisperWords = normalizeCaptionWords(cleanedWhisper);
+
+      if (rawMeetSegs.length > 0) {
+        if (meetWords.length >= 8 && whisperWords.length < 4) {
+          return { status: "ignored-too-short" };
+        }
+        if (meetWords.join(" ") === whisperWords.join(" ")) {
+          return { status: "unchanged" };
+        }
+      }
+
       const namedSeg = existingSegs.find(
-        (s) => s.speaker && s.speaker !== "Speaker" && s.speaker !== "Speaker (Audio)",
+        (s) =>
+          s.speaker &&
+          s.speaker !== "Speaker" &&
+          s.speaker !== "Speaker (Audio)" &&
+          s.speaker !== "Speaker (Whisper)",
       );
       const speaker =
         namedSeg?.speaker ||
         (lecture.instructor && lecture.instructor !== "Google Meet" ? lecture.instructor : "Speaker");
       const avatarUrl = namedSeg?.avatarUrl || null;
-      const segTime = existingSegs[0]?.time || targetSlide.time || "00:00";
+      const segTime = rawMeetSegs[0]?.time || existingSegs[0]?.time || targetSlide.time || "00:00";
 
-      targetSlide.transcript = [
-        {
-          id: `whisper-slide-${slideId}-${Date.now()}`,
-          time: segTime,
-          speaker,
-          avatarUrl,
-          text: cleanedWhisper,
-          source: "whisper-verified",
-        },
-      ];
+      const whisperSeg = {
+        id: `whisper-slide-${slideId}-${Date.now()}`,
+        time: segTime,
+        speaker,
+        avatarUrl,
+        text: cleanedWhisper,
+        source: "whisper-verified",
+      };
+
+      targetSlide.transcript = [...rawMeetSegs, whisperSeg];
 
       const wordCount = countLectureWords(lecture);
       await JotDownDB.putLecture(lecture);
@@ -1126,7 +1195,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         slideNumber: targetSlide.number,
         slideTitle: targetSlide.title,
         lectureTitle: lecture.title,
-        rawTranscript: `(${segTime}) ${cleanedWhisper}`,
+        rawTranscript: targetSlide.transcript.map((s) => `(${s.time}) ${s.text}`).join("\n"),
       };
     })
       .then((res) => sendResponse(res))
@@ -1208,6 +1277,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     enqueueDbWrite(async () => {
+      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
+      if (isWhisperHallucination(cleanedWhisper)) {
+        return { status: "ignored-hallucination" };
+      }
+
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture || lecture.slides.length === 0) return { status: "not-found" };
 
@@ -1216,10 +1290,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         lecture.slides[lecture.slides.length - 1];
       if (!targetSlide) return { status: "slide-not-found" };
 
-      const cleanedWhisper = text.replace(/\s+/g, " ").trim();
       const segs = targetSlide.transcript || [];
+      const whisperNorm = normalizeCaptionWords(cleanedWhisper).join(" ");
+      if (segs.some((s) => normalizeCaptionWords(s.text || "").join(" ") === whisperNorm)) {
+        return { status: "unchanged" };
+      }
 
-      // Find Meet segment(s) inside this audio window so we preserve Google Meet's speaker name & avatar!
+      // Find Meet segment(s) inside this audio window ONLY to inherit speaker name & avatar — NEVER overwrite Meet captions!
       const matchingIndices = [];
       for (let i = 0; i < segs.length; i++) {
         const s = segs[i];
@@ -1231,28 +1308,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       if (matchingIndices.length > 0 && reason !== "captions-missing") {
-        const primaryIdx = matchingIndices[matchingIndices.length - 1];
-        const primary = segs[primaryIdx];
-        const primaryWords = (primary.text || "").trim().split(/\s+/).filter(Boolean).length;
-
-        if (primaryWords <= 45) {
-          // Direct upgrade of the gibberish Meet segment while preserving its exact speaker & profile photo
-          segs[primaryIdx] = {
-            ...primary,
-            text: cleanedWhisper,
-            source: "whisper-verified",
-          };
-        } else {
-          // Long multi-sentence block: append a Whisper-verified segment with the same speaker & avatar
-          segs.push({
-            id: `whisper-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            time: time || targetSlide.time || "00:00",
-            speaker: primary.speaker || "Speaker",
-            avatarUrl: primary.avatarUrl || null,
-            text: cleanedWhisper,
-            source: "whisper-verified",
-          });
-        }
+        const primary = segs[matchingIndices[matchingIndices.length - 1]];
+        segs.push({
+          id: `whisper-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          time: time || primary.time || targetSlide.time || "00:00",
+          speaker: primary.speaker || "Speaker",
+          avatarUrl: primary.avatarUrl || null,
+          text: cleanedWhisper,
+          source: "whisper-verified",
+        });
       } else {
         // Meet captions were absent/off -> inherit last known speaker or label as Audio Fallback
         const lastKnown = [...segs].reverse().find((s) => s.speaker && s.speaker !== "Speaker");

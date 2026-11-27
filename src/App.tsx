@@ -198,6 +198,7 @@ import {
 import { cancelLocalPolish, polishSlideLocally, prewarmLocalAiIfCached, type PolishProgress } from "./ai/localPolisher";
 import {
   cancelLocalWhisper,
+  mergeWhisperIntoSlideTranscript,
   transcribeSlideAudioLocally,
   type WhisperProgress,
 } from "./ai/localWhisper";
@@ -2080,25 +2081,23 @@ function ReviewPage({
       );
       if (whisperAbortRef.current) return;
 
-      // Preserve the dominant speaker name and profile photo from Google Meet captions
-      const existingNamed = slide.transcript.find(
-        (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
+      const merged = mergeWhisperIntoSlideTranscript(
+        slide.transcript,
+        result.text,
+        slide.time || "00:00",
+        lecture.instructor,
       );
-      const speaker = existingNamed?.speaker || lecture.instructor || "Speaker (Whisper)";
-      const avatarUrl = existingNamed?.avatarUrl || null;
-      const verifiedSegment = {
-        id: `whisper-verified-${slide.id}-${Date.now()}`,
-        time: slide.transcript[0]?.time || slide.time || "00:00",
-        speaker,
-        avatarUrl,
-        text: result.text,
-        source: "whisper-verified" as const,
-      };
-
-      onUpdateSlide({ ...slide, transcript: [verifiedSegment] });
       setWhisperStatus(null);
+      if (!merged) {
+        toast({
+          message: `Slide ${slide.number} checked — raw captions already contain the spoken text.`,
+        });
+        return;
+      }
+
+      onUpdateSlide({ ...slide, transcript: merged });
       toast({
-        message: `Slide ${slide.number} transcript verified locally with Whisper (${result.device.toUpperCase()}).`,
+        message: `Slide ${slide.number} Whisper audio added while keeping original captions (${result.device.toUpperCase()}).`,
       });
     } catch (err) {
       setWhisperStatus(null);
@@ -2264,24 +2263,20 @@ function ReviewPage({
                 },
               );
               if (cancelled || whisperAbortRef.current) break;
-              const existingNamed = target.transcript.find(
-                (seg) => seg.speaker && seg.speaker !== "Speaker" && seg.speaker !== "Speaker (Audio)",
+              const merged = mergeWhisperIntoSlideTranscript(
+                target.transcript,
+                res.text,
+                target.time || "00:00",
+                lecture.instructor,
               );
-              const verifiedSlide: Slide = {
-                ...target,
-                transcript: [
-                  {
-                    id: `whisper-verified-${target.id}-${Date.now()}`,
-                    time: target.transcript[0]?.time || target.time || "00:00",
-                    speaker: existingNamed?.speaker || lecture.instructor || "Speaker",
-                    avatarUrl: existingNamed?.avatarUrl || null,
-                    text: res.text,
-                    source: "whisper-verified",
-                  },
-                ],
-              };
-              updatedSlideMap.set(target.id, verifiedSlide);
-              onUpdateSlide(verifiedSlide);
+              if (merged) {
+                const verifiedSlide: Slide = {
+                  ...target,
+                  transcript: merged,
+                };
+                updatedSlideMap.set(target.id, verifiedSlide);
+                onUpdateSlide(verifiedSlide);
+              }
             } catch {
               // Non-fatal: keep raw Meet captions on silent or empty audio clips
             }

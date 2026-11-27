@@ -493,13 +493,19 @@ async function runSimulatedE2E() {
         windowStartSec: 15,
         windowEndSec: 45,
       });
+      const hallucinationCheck = await chrome.runtime.sendMessage({
+        action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
+        lectureId,
+        slideId: stored.activeSlideId,
+        text: "you you",
+      });
       const taglishApply = await chrome.runtime.sendMessage({
         action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
         lectureId,
         slideId: stored.activeSlideId,
         text: "Dito sa Data Analysis quiz, ikukumpara natin ang male at female scores gamit ang two-tailed t-test at 0.05 level of significance.",
       });
-      return { thumbs, head, slide1Check, slide4Check, taglishApply };
+      return { thumbs, head, slide1Check, slide4Check, hallucinationCheck, taglishApply };
     });
     console.log(
       `[5/6] Live Dashboard (NO refresh): ${liveDashInfo.thumbs} slide thumbs visible | Auto-followed to: "${liveDashInfo.head.trim()}"`,
@@ -577,11 +583,20 @@ async function runSimulatedE2E() {
     assert.equal(liveDashInfo.head.trim(), "Slide 4", `Dashboard did not auto-follow to Slide 4 (got "${liveDashInfo.head}")`);
     assert.equal(liveDashInfo.slide1Check?.needsWhisper, false, "Clean Slide 1 should NOT trigger live Whisper");
     assert.equal(liveDashInfo.slide4Check?.needsWhisper, true, "Gibberish Slide 4 MUST trigger live Whisper");
+    assert.equal(
+      liveDashInfo.hallucinationCheck?.status,
+      "ignored-hallucination",
+      "Whisper silence hallucination ('you you') must be rejected without touching raw captions",
+    );
     assert.equal(liveDashInfo.taglishApply?.status, "saved", "Per-slide Taglish Whisper upgrade failed");
     const slide4Segs = finalLecture.slides[3]?.transcript || [];
     assert(
+      slide4Segs.some((s) => s.source !== "whisper-verified" && /administered a ten-item quiz/i.test(s.text)),
+      "Additive Whisper rule violated: original Google Meet raw captions on Slide 4 were deleted/overwritten!",
+    );
+    assert(
       slide4Segs.some((s) => s.source === "whisper-verified" && /ikukumpara natin/i.test(s.text) && s.speaker === "Jhudilyn Mae Macalalad" && Boolean(s.avatarUrl)),
-      "Slide 4 Taglish Whisper upgrade did not preserve speaker + avatar + Taglish text",
+      "Slide 4 Taglish Whisper addition did not preserve speaker + avatar + Taglish text",
     );
     assert.equal(allSlidesAligned, true, "Every slide should have its synced caption(s)");
     assert(hasAllImages, "One or more slides missing imageDataUrl");

@@ -248,13 +248,40 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     "polishWorker missing invented acronym expansion guard",
   );
   assert(
-    bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT"),
-    "background.js missing APPLY_SLIDE_WHISPER_TRANSCRIPT handler",
+    bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT") &&
+      bgSrc.includes("OFFSCREEN_ENQUEUE_SAVED_SLIDE") &&
+      bgSrc.includes("isWhisperHallucination"),
+    "background.js missing APPLY_SLIDE_WHISPER_TRANSCRIPT, OFFSCREEN_ENQUEUE_SAVED_SLIDE, or isWhisperHallucination",
+  );
+  const hallMatch = bgSrc.match(
+    /const WHISPER_SILENCE_HALLUCINATION_RE[\s\S]*?function isWhisperHallucination\(raw\) \{[\s\S]*?\n\}/,
+  );
+  assert(hallMatch, "Could not extract isWhisperHallucination from public/background.js");
+  const isWhisperHallucination = new Function(
+    hallMatch[0] + "; return isWhisperHallucination;",
+  )();
+  for (const bad of ["you", "You.", "you you", "Thank you.", "Thanks for watching!", "[BLANK_AUDIO]", "uh", "you you you you"]) {
+    assert.equal(isWhisperHallucination(bad), true, `Expected "${bad}" to be rejected as Whisper silence hallucination`);
+  }
+  for (const good of [
+    "Dito sa DOM tree makikita natin kung paano binabasa ng browser ang HTML.",
+    "Explain inferential statistics and differentiate test types.",
+  ]) {
+    assert.equal(isWhisperHallucination(good), false, `Expected real lecture sentence "${good}" to pass`);
+  }
+
+  const whisperWorkerSrc = fs.readFileSync(path.join(ROOT, "src/ai/whisperWorker.ts"), "utf8");
+  assert(
+    whisperWorkerSrc.includes("computeRms(req.samples) < MIN_SPEECH_RMS") &&
+      whisperWorkerSrc.includes("isSilenceHallucination"),
+    "whisperWorker.ts must guard against silent audio RMS and silence hallucinations",
   );
   const offscreenSrc = fs.readFileSync(path.join(ROOT, "src/offscreen/offscreen.ts"), "utf8");
   assert(
-    !offscreenSrc.includes('check.reason !== "captions-missing"'),
-    "offscreen.ts must allow live Whisper to upgrade gibberish captions, not only captions-missing",
+    !offscreenSrc.includes('check.reason !== "captions-missing"') &&
+      offscreenSrc.includes("OFFSCREEN_ENQUEUE_SAVED_SLIDE") &&
+      offscreenSrc.includes("isWhisperHallucination"),
+    "offscreen.ts must upgrade gibberish captions, process Workflow 1 saved slides sequentially, and block silence hallucinations",
   );
   assert(
     /function enqueueSlideAutoProcess[\s\S]*?activeWhisperMode === "off" \|\| activeWhisperMode === "post"/.test(
@@ -265,8 +292,10 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   const appSrc = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
   assert(
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
-      appSrc.includes("if (!cancelled) onAutoFinishConsumed();"),
-    "App.tsx autoFinish must NOT call onAutoFinishConsumed() before the async timer finishes",
+      appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
+      appSrc.includes("mergeWhisperIntoSlideTranscript") &&
+      appSrc.includes("Verify Audio with Whisper"),
+    "App.tsx must use additive mergeWhisperIntoSlideTranscript, preserve Verify Audio with Whisper button, and await autoFinish",
   );
   const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
   assert(
