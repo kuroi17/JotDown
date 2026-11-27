@@ -86,6 +86,24 @@ const JotDownDB = (() => {
     await txDone(tx);
   }
 
+  async function saveSlideAudioBlob(slideId, lectureId, blob, mimeType, durationSec) {
+    if (!slideId || !lectureId || !blob || blob.size === 0) return;
+    const db = await open();
+    const tx = db.transaction("slideAudio", "readwrite");
+    const store = tx.objectStore("slideAudio");
+    const existing = await reqToPromise(store.get(slideId));
+    const chunks = existing && Array.isArray(existing.chunks) ? [...existing.chunks, blob] : [blob];
+    store.put({
+      slideId,
+      lectureId,
+      mimeType: mimeType || existing?.mimeType || "audio/webm",
+      chunks,
+      durationSec: (existing?.durationSec || 0) + (Number(durationSec) || 0),
+      updatedAt: Date.now(),
+    });
+    await txDone(tx);
+  }
+
   let syncChannel = null;
 
   function broadcastSync(reason = "background-update") {
@@ -105,6 +123,7 @@ const JotDownDB = (() => {
     getLecture,
     putLecture,
     putBookmark,
+    saveSlideAudioBlob,
     broadcastSync,
   };
 })();

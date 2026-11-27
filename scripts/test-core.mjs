@@ -8,7 +8,10 @@ import { execSync } from "node:child_process";
 
 const ROOT = process.cwd();
 const bgSrc = fs.readFileSync(path.join(ROOT, "public/background.js"), "utf8");
-const contentSrc = fs.readFileSync(path.join(ROOT, "public/content.js"), "utf8");
+const contentSrc = fs.readFileSync(
+  path.join(ROOT, "public/content.js"),
+  "utf8",
+);
 
 let passed = 0;
 let failed = 0;
@@ -24,14 +27,21 @@ function test(name, fn) {
   }
 }
 
-console.log("\nJotDown Core Verification Suite\n-------------------------------");
+console.log(
+  "\nJotDown Core Verification Suite\n-------------------------------",
+);
 
 // 1. Gibberish detector extracted directly from public/background.js
 const gibMatch = bgSrc.match(
   /const COMMON_SHORT_WORDS[\s\S]*?function evaluateCaptionQuality\(text\) \{[\s\S]*?\n\}/,
 );
-assert(gibMatch, "Could not locate evaluateCaptionQuality in public/background.js");
-const evaluateCaptionQuality = new Function(gibMatch[0] + "; return evaluateCaptionQuality;")();
+assert(
+  gibMatch,
+  "Could not locate evaluateCaptionQuality in public/background.js",
+);
+const evaluateCaptionQuality = new Function(
+  gibMatch[0] + "; return evaluateCaptionQuality;",
+)();
 
 test("Gibberish detector flags real Google Meet Taglish hallucinations", () => {
   const gibberishSamples = [
@@ -41,10 +51,15 @@ test("Gibberish detector flags real Google Meet Taglish hallucinations", () => {
     "For the St jpunited, so the apartment? Any sdg? Yo yino pina final project, I know. If nabalita and the dimpune then? Opposel, or if Pakistan?",
     "So? So? Uh, parametric test. Yeah, rather so. Ah, parameters. The parametric test download.",
     "Bautista. Buena Vista. Bueno. Voila on! Casem. Catap on Kirsten.",
+    "I know. I said about BSS. Summation of x sub 1 + x sub 2 + x sub 3. 0. - CF. Summation of x sub 1. Divided by. 19 / 5. 3.5. Divided by 5. Okay. 9.07. Okay. Then, So within groups Naman. Within groups. So we have? Was. Was is the within sum of squares. That is the difference between the TSS minus bss so. Difference. Now, the TSS and BSS? 9.07. Then ctsa Naman.",
   ];
   for (const s of gibberishSamples) {
     const res = evaluateCaptionQuality(s);
-    assert.equal(res.isGibberish, true, `Expected gibberish=true for "${s.slice(0, 45)}..." (score=${res.score})`);
+    assert.equal(
+      res.isGibberish,
+      true,
+      `Expected gibberish=true for "${s.slice(0, 45)}..." (score=${res.score})`,
+    );
   }
 });
 
@@ -57,7 +72,11 @@ test("Gibberish detector passes clean English lecture sentences without false tr
   ];
   for (const s of cleanSamples) {
     const res = evaluateCaptionQuality(s);
-    assert.equal(res.isGibberish, false, `Expected clean for "${s.slice(0, 45)}..." (score=${res.score}, reason=${res.reason})`);
+    assert.equal(
+      res.isGibberish,
+      false,
+      `Expected clean for "${s.slice(0, 45)}..." (score=${res.score}, reason=${res.reason})`,
+    );
   }
 });
 
@@ -71,7 +90,10 @@ const constantsMatch = contentSrc.match(
 const funcsMatch = contentSrc.match(
   /function compareLumaFrames\(a, b\) \{[\s\S]*?function isCandidateStable\(a, b\) \{[\s\S]*?\n  \}/,
 );
-assert(constantsMatch && funcsMatch, "Could not locate slide diff functions in public/content.js");
+assert(
+  constantsMatch && funcsMatch,
+  "Could not locate slide diff functions in public/content.js",
+);
 const diffApi = new Function(
   constantsMatch[0] +
     "\n" +
@@ -109,41 +131,88 @@ test("64x36 mean-centered diff detects same-template text slide transition (~12%
 const ignoredMatch = contentSrc.match(
   /const IGNORED_CAPTION_STRINGS = new Set\(\[[\s\S]*?\]\);/,
 );
-const isIgnoredFnMatch = contentSrc.match(/function isIgnoredUiText\(text\) \{[\s\S]*?\n  \}/);
-assert(ignoredMatch && isIgnoredFnMatch, "Could not locate isIgnoredUiText in public/content.js");
+const isIgnoredFnMatch = contentSrc.match(
+  /function isIgnoredUiText\(text\) \{[\s\S]*?\n  \}/,
+);
+assert(
+  ignoredMatch && isIgnoredFnMatch,
+  "Could not locate isIgnoredUiText in public/content.js",
+);
 const isIgnoredUiText = new Function(
   ignoredMatch[0] + "\n" + isIgnoredFnMatch[0] + "\nreturn isIgnoredUiText;",
 )();
 
 test("UI caption noise filter blocks Meet icon strings ('language', 'closed_caption', 'Jump to bottom')", () => {
-  for (const noise of ["language", "closed_caption", "Jump to bottom", "arrow_downward", "Turn off captions"]) {
-    assert.equal(isIgnoredUiText(noise), true, `Expected "${noise}" to be ignored`);
+  for (const noise of [
+    "language",
+    "closed_caption",
+    "Jump to bottom",
+    "arrow_downward",
+    "Turn off captions",
+  ]) {
+    assert.equal(
+      isIgnoredUiText(noise),
+      true,
+      `Expected "${noise}" to be ignored`,
+    );
   }
-  assert.equal(isIgnoredUiText("A t-test compares the means of two groups."), false);
+  assert.equal(
+    isIgnoredUiText("A t-test compares the means of two groups."),
+    false,
+  );
 });
 
 // 4. Syntax & dist artifact integrity check
 test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bundles", () => {
-  for (const f of ["public/content.js", "public/background.js", "public/db.js"]) {
+  for (const f of [
+    "public/content.js",
+    "public/background.js",
+    "public/db.js",
+  ]) {
     execSync(`node --check "${path.join(ROOT, f)}"`, { stdio: "pipe" });
   }
   const distDir = path.join(ROOT, "dist");
   assert(fs.existsSync(distDir), "dist/ folder missing — run npm run build");
-  for (const req of ["manifest.json", "background.js", "content.js", "db.js", "index.html", "popup.html", "offscreen.html"]) {
+  for (const req of [
+    "manifest.json",
+    "background.js",
+    "content.js",
+    "db.js",
+    "index.html",
+    "popup.html",
+    "offscreen.html",
+  ]) {
     assert(fs.existsSync(path.join(distDir, req)), `Missing dist/${req}`);
   }
   const assets = fs.readdirSync(path.join(distDir, "assets"));
-  assert(assets.some((f) => f.startsWith("whisperWorker-") && f.endsWith(".js")), "Missing whisperWorker bundle in dist/assets");
-  assert(assets.some((f) => f.startsWith("polishWorker-") && f.endsWith(".js")), "Missing polishWorker bundle in dist/assets");
-  assert(assets.some((f) => f.startsWith("offscreen-") && f.endsWith(".js")), "Missing offscreen bundle in dist/assets");
+  assert(
+    assets.some((f) => f.startsWith("whisperWorker-") && f.endsWith(".js")),
+    "Missing whisperWorker bundle in dist/assets",
+  );
+  assert(
+    assets.some((f) => f.startsWith("polishWorker-") && f.endsWith(".js")),
+    "Missing polishWorker bundle in dist/assets",
+  );
+  assert(
+    assets.some((f) => f.startsWith("offscreen-") && f.endsWith(".js")),
+    "Missing offscreen bundle in dist/assets",
+  );
 });
 
 // 5. Regression checks for persistent model cache, popup start await, and zero snowball hallucination
 test("Manifest grants unlimitedStorage & Popup awaits START_CAPTURE_FROM_POPUP before closing", () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"));
-  assert(manifest.permissions.includes("unlimitedStorage"), "manifest.json missing unlimitedStorage permission");
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"),
+  );
+  assert(
+    manifest.permissions.includes("unlimitedStorage"),
+    "manifest.json missing unlimitedStorage permission",
+  );
 
-  const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
+  const popupSrc = fs.readFileSync(
+    path.join(ROOT, "src/popup/Popup.tsx"),
+    "utf8",
+  );
   assert(
     /async function startCapture\(\)[\s\S]*?await chrome\.runtime\.sendMessage\(\{[\s\S]*?START_CAPTURE_FROM_POPUP[\s\S]*?window\.close\(\)/.test(
       popupSrc,
@@ -154,13 +223,19 @@ test("Manifest grants unlimitedStorage & Popup awaits START_CAPTURE_FROM_POPUP b
     popupSrc.includes("const showingOnboarding = !isActive"),
     "Popup must skip onboarding automatically when capture is already active",
   );
-  assert(!popupSrc.includes("hasSeenOnboarding"), "Popup must restart onboarding on every idle open");
+  assert(
+    !popupSrc.includes("hasSeenOnboarding"),
+    "Popup must restart onboarding on every idle open",
+  );
 });
 
 test("Local AI polisher drops previousSummary bleed & blocks invented HCI acronym expansions", () => {
-  const workerSrc = fs.readFileSync(path.join(ROOT, "src/ai/polishWorker.ts"), "utf8");
+  const workerSrc = fs.readFileSync(
+    path.join(ROOT, "src/ai/polishWorker.ts"),
+    "utf8",
+  );
   assert(
-    !workerSrc.includes("req.previousSummary || \"\""),
+    !workerSrc.includes('req.previousSummary || ""'),
     "polishWorker sourceCorpus must NOT include previousSummary (causes snowball hallucinations)",
   );
   assert(
@@ -168,24 +243,85 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     "polishWorker prompt must NOT inject Previous Slide Context",
   );
   assert(
-    workerSrc.includes("high-capacity intelligent") && workerSrc.includes("acronymExpansion"),
+    workerSrc.includes("high-capacity intelligent") &&
+      workerSrc.includes("acronymExpansion"),
     "polishWorker missing invented acronym expansion guard",
   );
   assert(
     bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT"),
     "background.js missing APPLY_SLIDE_WHISPER_TRANSCRIPT handler",
   );
+  const offscreenSrc = fs.readFileSync(path.join(ROOT, "src/offscreen/offscreen.ts"), "utf8");
+  assert(
+    !offscreenSrc.includes('check.reason !== "captions-missing"'),
+    "offscreen.ts must allow live Whisper to upgrade gibberish captions, not only captions-missing",
+  );
+  assert(
+    /function enqueueSlideAutoProcess[\s\S]*?activeWhisperMode === "off" \|\| activeWhisperMode === "post"/.test(
+      offscreenSrc,
+    ),
+    "offscreen.ts must enqueue sequential per-slide Whisper in auto mode on both CPU and WebGPU (Option A)",
+  );
+  const appSrc = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
+  assert(
+    /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
+      appSrc.includes("if (!cancelled) onAutoFinishConsumed();"),
+    "App.tsx autoFinish must NOT call onAutoFinishConsumed() before the async timer finishes",
+  );
+  const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
+  assert(
+    popupSrc.includes("START_AUDIO_FALLBACK"),
+    "Popup.tsx must auto-attach Whisper tab audio when opened during an active Workflow 1 recording",
+  );
 });
 
 test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across manifest, background, and content", () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"));
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"),
+  );
   const war = manifest.web_accessible_resources?.[0]?.resources || [];
-  assert(war.includes("jot/*") && war.includes("logo.png"), "manifest web_accessible_resources must expose jot/* and logo.png");
-  assert(contentSrc.includes("getCaptionIconToken") && contentSrc.includes("tryHotkeyFallback"), "content.js missing 3-layer auto-caption engine");
-  assert(contentSrc.includes("isMeetCaptionToggleButton") && contentSrc.includes("isExplicitTurnOnCaptionsButton") && contentSrc.includes("findExplicitTurnOnCaptionsControl") && contentSrc.includes('jsname="RrG0hf"') && contentSrc.includes(".gPfPb"), "content.js missing live-verified 2026 Meet sub-bar auto-caption engine");
-  assert(contentSrc.includes("startCallEndWatcher") && contentSrc.includes("finishCaptureAndOpenDashboard") && contentSrc.includes("isMeetCallEndedScreen"), "content.js missing auto-stop & Dashboard redirect on Meet call end");
-  assert(contentSrc.includes("startMeetJoinWatcher") && contentSrc.includes("jotdown-meet-prompt") && contentSrc.includes("DISMISS_MEET_PROMPT"), "content.js missing single-modal Workflow 1 & 2 support");
-  assert(bgSrc.includes("MEET_CALL_STATUS") && bgSrc.includes("extractMeetRoomCodeFromUrl"), "background.js missing Meet badge & room-exit redirect handler");
+  assert(
+    war.includes("jot/*") && war.includes("logo.png"),
+    "manifest web_accessible_resources must expose jot/* and logo.png",
+  );
+  assert(
+    contentSrc.includes("getCaptionIconToken") &&
+      contentSrc.includes("tryHotkeyFallback"),
+    "content.js missing 3-layer auto-caption engine",
+  );
+  assert(
+    contentSrc.includes("isMeetCaptionToggleButton") &&
+      contentSrc.includes("isExplicitTurnOnCaptionsButton") &&
+      contentSrc.includes("findExplicitTurnOnCaptionsControl") &&
+      contentSrc.includes('jsname="RrG0hf"') &&
+      contentSrc.includes(".gPfPb"),
+    "content.js missing live-verified 2026 Meet sub-bar auto-caption engine",
+  );
+  assert(
+    contentSrc.includes("startCallEndWatcher") &&
+      contentSrc.includes("finishCaptureAndOpenDashboard") &&
+      contentSrc.includes("isMeetCallEndedScreen"),
+    "content.js missing auto-stop & Dashboard redirect on Meet call end",
+  );
+  assert(
+    contentSrc.includes("startMeetJoinWatcher") &&
+      contentSrc.includes("jotdown-meet-prompt") &&
+      contentSrc.includes("DISMISS_MEET_PROMPT") &&
+      contentSrc.includes("autoCaptionTriggeredRoom") &&
+      contentSrc.includes("ensureMeetCaptionsEnabled({ allowIdle: true })") &&
+      contentSrc.includes("persistMeetPromptSubject") &&
+      !contentSrc.includes("prompt-btn-dashboard") &&
+      /<button[^>]*id="jotdown-caption-hint"/.test(contentSrc) &&
+      contentSrc.includes("startLocalTabAudioCapture"),
+    "content.js missing single-modal Workflow 1 & 2, idle auto-caption, clickable Whisper button, or direct tab audio capture",
+  );
+  assert(
+    bgSrc.includes("MEET_CALL_STATUS") &&
+      bgSrc.includes("extractMeetRoomCodeFromUrl") &&
+      bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
+      /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(bgSrc),
+    "background.js missing Meet badge, room-exit redirect, local slide audio save, or unconditional lecture.title subject rename",
+  );
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);

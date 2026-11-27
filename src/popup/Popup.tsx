@@ -18,12 +18,14 @@ type CaptureState = {
   slideCount?: number;
   wordCount?: number;
   subject?: string;
+  audioFallbackActive?: boolean;
+  whisperMode?: string;
   lastCompletedLectureId?: string | null;
 };
 
 const STATE_KEYS: (keyof CaptureState)[] = [
   "isCapturing", "isPaused", "capturingTabId", "capturedMeetRoomCode", "activeLectureId",
-  "slideCount", "wordCount", "subject", "lastCompletedLectureId",
+  "slideCount", "wordCount", "subject", "audioFallbackActive", "whisperMode", "lastCompletedLectureId",
 ];
 
 type ActiveTab = { id?: number; title?: string; url?: string };
@@ -50,6 +52,7 @@ export default function Popup() {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const feedbackTimer = useRef<number | undefined>(undefined);
+  const audioAutoRequestedRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!extension) {
@@ -153,6 +156,27 @@ export default function Popup() {
     };
   }, [extension, recordingTabId]);
 
+  // Opening the toolbar Popup grants Chrome activeTab permission automatically:
+  // if capture started from the centered Meet modal without tabCapture audio, attach Whisper audio now.
+  useEffect(() => {
+    const lectureId = state?.activeLectureId;
+    if (
+      !extension ||
+      !isActive ||
+      !lectureId ||
+      typeof recordingTabId !== "number" ||
+      Boolean(state?.audioFallbackActive) ||
+      state?.whisperMode === "off" ||
+      audioAutoRequestedRef.current === lectureId
+    ) {
+      return;
+    }
+    audioAutoRequestedRef.current = lectureId;
+    chrome.runtime
+      .sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId })
+      .catch(() => {});
+  }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, state?.whisperMode]);
+
   async function saveSubject(subject: string) {
     setError("");
     try {
@@ -173,14 +197,15 @@ export default function Popup() {
     }
   }
 
-  function commitSubject() {
-    if (subjectDraft === null) return;
+  function commitSubject(): string {
+    if (subjectDraft === null) return subject;
     const cleaned = subjectDraft.trim() || DEFAULT_SUBJECT;
     setSubjectDraft(null);
     if (cleaned !== subject) {
       if (!isActive) setState((previous) => ({ ...previous, subject: cleaned }));
       void saveSubject(cleaned);
     }
+    return cleaned;
   }
 
   function resetPermission(open: boolean) {
@@ -220,11 +245,12 @@ export default function Popup() {
     }
     setError("");
     setBusy(true);
+    const activeSubject = commitSubject().trim() || DEFAULT_SUBJECT;
     try {
       const response = await chrome.runtime.sendMessage({
         action: "START_CAPTURE_FROM_POPUP",
         tabId: tab.id,
-        subject: subject.trim() || DEFAULT_SUBJECT,
+        subject: activeSubject,
         permissionConfirmed: true,
       });
       if (response?.status === "started" || response?.status === "busy") {
@@ -376,7 +402,6 @@ export default function Popup() {
         <section className="popup-onboarding" aria-labelledby="onboarding-title">
           <div className="popup-intro">
             <h2 id="onboarding-title">Your lecture, on your device.</h2>
-            <p>Automatic captions and smarter lecture notes.</p>
           </div>
           <div className="privacy-cards">
             <section>
@@ -401,11 +426,11 @@ export default function Popup() {
               </div>
             </section>
           </div>
-          <p className="onboarding-note">Confirm the instructor has allowed capture for personal study.</p>
           {error && <p className="popup-error" role="alert">{error}</p>}
           <button type="button" className="popup-primary" disabled={!state || busy} onClick={() => setOnboardingComplete(true)}>
-            Continue <ChevronRight size={20} aria-hidden="true" />
+            Start Recording <ChevronRight size={20} aria-hidden="true" />
           </button>
+          {dashboardLink}
         </section>
       ) : showingPermission ? (
         <section className="popup-permission" aria-labelledby="permission-title">
@@ -469,11 +494,10 @@ export default function Popup() {
 
           <div className="setup-actions">
             <button type="button" className="popup-secondary" disabled={busy} onClick={backToOnboarding}>Back</button>
-            <button type="button" className="popup-primary" disabled={busy || !isMeet} onClick={() => resetPermission(true)}>
+            <button type="button" className="popup-primary" disabled={busy || !isMeet} onClick={() => { commitSubject(); resetPermission(true); }}>
               Continue <ChevronRight size={20} aria-hidden="true" />
             </button>
           </div>
-          {dashboardLink}
         </section>
       )}
     </main>

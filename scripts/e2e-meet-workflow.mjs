@@ -365,11 +365,15 @@ async function runSimulatedE2E() {
     await meetPage.waitForTimeout(1800);
     console.log("[2/6] Opened simulated Google Meet lecture tab (4-slide beige deck + Material icon CC off)");
 
-    // Verify Workflow 1: Centered Anti-Forgot JotDown modal appears & starts capture directly (ZERO double popup!)
+    // Verify Workflow 1: Centered Anti-Forgot JotDown modal appears & captions auto-enable on Meet room arrival BEFORE accepting!
     await meetPage.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
     const promptTitle = await meetPage.locator("#jotdown-meet-prompt .meet-prompt-title").textContent();
     assert(promptTitle?.includes("Capture this lecture with JotDown"), `Unexpected prompt title: ${promptTitle}`);
-    console.log("      PASS: Centered Anti-Forgot modal appeared automatically in Meet!");
+    await meetPage.waitForFunction(
+      () => window.__simState?.ccEnabled === true && document.getElementById("cc-btn")?.getAttribute("aria-expanded") === "false",
+      { timeout: 6000 },
+    );
+    console.log("      PASS: Centered Anti-Forgot modal appeared & Meet captions auto-enabled on arrival (before accepting modal)!");
 
     // Set whisperMode=off in extension storage (so E2E doesn't download 150MB Whisper model in temp profile),
     // then complete Workflow 1 DIRECTLY inside the centered Meet modal (edit subject, check consent, click Start Capture)!
@@ -544,6 +548,11 @@ async function runSimulatedE2E() {
     console.log("[6/6] Verifying persisted IndexedDB lecture...");
     assert(finalLecture, "Final lecture was not found in IndexedDB!");
     assert.equal(finalLecture.subjectId, "cs311", "The edited subject should be saved with the recording");
+    assert.equal(
+      finalLecture.title,
+      `${editedSubject} Lecture`,
+      `Edited subject must update lecture.title for Library and PDF/MD exports (got "${finalLecture.title}")`,
+    );
 
     const slideCount = finalLecture.slides.length;
     const allSegs = finalLecture.slides.flatMap((s) => s.transcript || []);

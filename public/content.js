@@ -91,6 +91,7 @@
   let hasDetectedCaptions = false;
   let showCaptionsHint = false;
   let audioFallbackActive = false;
+  let whisperModePref = "auto";
   let captionSeq = 0;
   const captionNodeState = new WeakMap();
   const pendingCaptionFlushes = new Map();
@@ -450,6 +451,7 @@
       slideCount = res.slideNumber;
       activeSlideId = res.slideId;
       advanceCaptionSlideBoundary(activeSlideId);
+      rotateLocalSlideAudio(activeSlideId);
       renderPill();
     } else if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
       // Dev-browser fallback
@@ -1037,8 +1039,9 @@
     );
   }
 
-  function ensureMeetCaptionsEnabled() {
+  function ensureMeetCaptionsEnabled({ allowIdle = false } = {}) {
     if (!isMeetPage()) return;
+    const stillAllowed = () => (allowIdle || isCapturing) && !hasDetectedCaptions;
     clearCaptionRetryTimers();
 
     function findMeetCaptionsToggle(doc) {
@@ -1103,7 +1106,7 @@
     }
 
     function tryHotkeyFallback() {
-      if (!isCapturing || hasDetectedCaptions) return false;
+      if (!stillAllowed()) return false;
       if (Date.now() - lastCaptionHotkeyAt < 8000) return false;
       const docs = getActiveDocuments();
       if (isCaptionConfirmedOn(docs)) return true;
@@ -1135,7 +1138,7 @@
     // 3. Single native .click() on button[jsname="RrG0hf"] (never followed by synthetic double-click!)
     // 4. Close floating sub-bar via toggleBtn.click() while keeping captions ON
     async function runMeetUiClickFlow() {
-      if (!isCapturing || hasDetectedCaptions) return true;
+      if (!stillAllowed()) return true;
       const docs = getActiveDocuments();
       if (isCaptionConfirmedOn(docs)) return true;
 
@@ -1202,7 +1205,7 @@
           });
         }
 
-        if (!isCapturing || hasDetectedCaptions) return true;
+        if (!stillAllowed()) return true;
         if (turnOnBtn) {
           const label = (turnOnBtn.getAttribute("aria-label") || "").toLowerCase();
           if (!label.includes("turn off")) {
@@ -1216,7 +1219,7 @@
             captionRetryTimers.push(tid);
           });
           if (
-            isCapturing &&
+            (allowIdle || isCapturing) &&
             toggleBtn &&
             toggleBtn.isConnected &&
             toggleBtn.getAttribute("aria-expanded") === "true" &&
@@ -1238,7 +1241,7 @@
 
     // Layer 2 (t = 280ms if shortcut was attempted, else immediate): Exact live-verified 2026 Meet UI click flow
     const t1 = window.setTimeout(() => {
-      if (!isCapturing || hasDetectedCaptions) return;
+      if (!stillAllowed()) return;
       if (isCaptionConfirmedOn(getActiveDocuments())) {
         clearCaptionRetryTimers();
         return;
@@ -1249,7 +1252,7 @@
 
     // Layer 3 (t = 2800ms): Single safety verification retry in case Meet toolbar finished mounting late
     const t2 = window.setTimeout(() => {
-      if (!isCapturing || hasDetectedCaptions) return;
+      if (!stillAllowed()) return;
       if (isCaptionConfirmedOn(getActiveDocuments())) {
         clearCaptionRetryTimers();
         return;
@@ -2026,8 +2029,10 @@
           border: 1px solid #fde68a;
           border-radius: 9999px;
           padding: 3px 8px;
+          font-family: inherit;
           font-size: 11px;
           font-weight: 600;
+          align-items: center;
           white-space: nowrap;
           cursor: pointer;
           transition: all 0.15s ease;
@@ -2670,11 +2675,15 @@
 
     const slideLabel = `${slideCount} ${slideCount === 1 ? "Slide" : "Slides"}`;
     const wordLabel = `${wordCount.toLocaleString()} ${wordCount === 1 ? "Word" : "Words"}`;
-    const showAudioHint = (showCaptionsHint || audioFallbackActive) && !isPaused;
-    const audioHint = audioFallbackActive ? "● Audio Fallback Active" : "Captions off? Use Audio Fallback";
+    const showAudioHint = !isPaused;
+    const audioHint = audioFallbackActive
+      ? "● Whisper Audio Active"
+      : showCaptionsHint
+        ? "Captions off? Enable Whisper Audio"
+        : "Enable Whisper Audio";
     const audioHintTitle = audioFallbackActive
-      ? "Local Whisper audio fallback active. Click to stop."
-      : "Google Meet captions off? Click to start Whisper audio fallback.";
+      ? "Local Whisper audio backup is active. Click to turn off."
+      : "Click to enable Local Whisper audio backup for Taglish captions.";
     const existingPill = shadowRoot.getElementById("jotdown-pill");
 
     if (existingPill) {
@@ -2720,12 +2729,13 @@
           <span id="jotdown-status-label">${isPaused ? "JotDown Paused" : "JotDown Active"}</span>
         </div>
 
-        <span
+        <button
+          type="button"
           id="jotdown-caption-hint"
           class="caption-hint ${audioFallbackActive ? "fallback-active" : ""}"
           title="${audioHintTitle}"
           style="display: ${showAudioHint ? "inline-flex" : "none"};"
-        >${audioHint}</span>
+        >${audioHint}</button>
 
         <div class="divider"></div>
 
@@ -2777,13 +2787,23 @@
         e.stopPropagation();
         if (audioFallbackActive) {
           await sendBgMessage({ action: "STOP_AUDIO_FALLBACK" });
+          stopLocalTabAudioCapture();
           audioFallbackActive = false;
           renderPill();
+          showToast("Whisper audio turned off");
         } else {
           const res = await sendBgMessage({ action: "START_AUDIO_FALLBACK", tabId: myTabId });
           if (res?.status === "active") {
             audioFallbackActive = true;
             renderPill();
+            showToast("Whisper audio active");
+          } else {
+            const startedLocal = await startLocalTabAudioCapture();
+            if (startedLocal) {
+              showToast("Whisper audio active");
+            } else {
+              showToast("Allow tab audio sharing to enable Whisper audio");
+            }
           }
         }
       };
@@ -2836,6 +2856,157 @@
     if (result?.status === "saved") showToast(`Slide ${currentSlideNum} bookmarked`);
   }
 
+  // Direct tab audio capture fallback (used when Chrome blocks silent tabCapture from webpage modal clicks)
+  let localTabAudioStream = null;
+  let localTabMediaRecorder = null;
+  let localTabAudioChunks = [];
+  let localTabAudioSlideId = null;
+  let localTabAudioStartedAt = 0;
+
+  function pickLocalAudioMime() {
+    if (typeof MediaRecorder === "undefined") return "audio/webm";
+    if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) return "audio/webm;codecs=opus";
+    if (MediaRecorder.isTypeSupported("audio/webm")) return "audio/webm";
+    return "";
+  }
+
+  function flushLocalChunksToBackground(chunks, slideId, lectureId, mimeType, durationSec) {
+    if (!chunks.length || !slideId || !lectureId) return;
+    const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+    if (blob.size < 400) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result !== "string") return;
+      sendBgMessage({
+        action: "SAVE_LOCAL_SLIDE_AUDIO",
+        lectureId,
+        slideId,
+        dataUrl: reader.result,
+        mimeType: mimeType || "audio/webm",
+        durationSec,
+      }).catch(() => {});
+    };
+    reader.readAsDataURL(blob);
+  }
+
+  function startLocalRecorderSegment(slideId) {
+    if (!localTabAudioStream || !isCapturing) return;
+    const audioTracks = localTabAudioStream.getAudioTracks();
+    if (!audioTracks.length || audioTracks[0].readyState !== "live") return;
+    const mimeType = pickLocalAudioMime();
+    localTabAudioChunks = [];
+    localTabAudioSlideId = slideId || activeSlideId;
+    localTabAudioStartedAt = Date.now();
+    try {
+      const audioOnlyStream = new MediaStream(audioTracks);
+      const recorder = mimeType
+        ? new MediaRecorder(audioOnlyStream, { mimeType, audioBitsPerSecond: 48000 })
+        : new MediaRecorder(audioOnlyStream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) localTabAudioChunks.push(ev.data);
+      };
+      localTabMediaRecorder = recorder;
+      recorder.start(2000);
+    } catch {
+      localTabMediaRecorder = null;
+    }
+  }
+
+  function rotateLocalSlideAudio(nextSlideId) {
+    if (!localTabAudioStream || !isCapturing) return;
+    const prevSlideId = localTabAudioSlideId || activeSlideId;
+    const lectureId = activeLectureId;
+    const recorder = localTabMediaRecorder;
+    if (!recorder || recorder.state === "inactive") {
+      startLocalRecorderSegment(nextSlideId);
+      return;
+    }
+    const chunksRef = localTabAudioChunks;
+    const mime = recorder.mimeType || "audio/webm";
+    const dur = Math.max(1, Math.round((Date.now() - localTabAudioStartedAt) / 1000));
+    localTabMediaRecorder = null;
+    localTabAudioChunks = [];
+    recorder.onstop = () => {
+      flushLocalChunksToBackground(chunksRef, prevSlideId, lectureId, mime, dur);
+      if (localTabAudioStream && isCapturing) {
+        startLocalRecorderSegment(nextSlideId);
+      }
+    };
+    try {
+      recorder.stop();
+    } catch {
+      startLocalRecorderSegment(nextSlideId);
+    }
+  }
+
+  function stopLocalTabAudioCapture() {
+    const recorder = localTabMediaRecorder;
+    const chunksRef = localTabAudioChunks;
+    const slideId = localTabAudioSlideId || activeSlideId;
+    const lectureId = activeLectureId;
+    const dur = Math.max(1, Math.round((Date.now() - localTabAudioStartedAt) / 1000));
+    localTabMediaRecorder = null;
+    localTabAudioChunks = [];
+    localTabAudioSlideId = null;
+
+    if (recorder && recorder.state !== "inactive") {
+      const mime = recorder.mimeType || "audio/webm";
+      recorder.onstop = () => {
+        flushLocalChunksToBackground(chunksRef, slideId, lectureId, mime, dur);
+      };
+      try {
+        recorder.stop();
+      } catch {}
+    }
+
+    if (localTabAudioStream) {
+      localTabAudioStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      localTabAudioStream = null;
+    }
+    sendBgMessage({ action: "SET_AUDIO_FALLBACK_STATE", active: false }).catch(() => {});
+  }
+
+  async function startLocalTabAudioCapture() {
+    if (!navigator.mediaDevices?.getDisplayMedia) return false;
+    if (localTabAudioStream && localTabAudioStream.getAudioTracks().some((t) => t.readyState === "live")) {
+      audioFallbackActive = true;
+      renderPill();
+      return true;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: true,
+        video: true,
+        preferCurrentTab: true,
+        selfBrowserSurface: "include",
+      });
+      // Immediately release unused video track so only tab audio stays active
+      stream.getVideoTracks().forEach((t) => t.stop());
+      const audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      localTabAudioStream = stream;
+      audioTracks[0].addEventListener("ended", () => {
+        stopLocalTabAudioCapture();
+        audioFallbackActive = false;
+        renderPill();
+      });
+      audioFallbackActive = true;
+      sendBgMessage({ action: "SET_AUDIO_FALLBACK_STATE", active: true }).catch(() => {});
+      if (activeSlideId) startLocalRecorderSegment(activeSlideId);
+      renderPill();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function startCaptureSession(subject) {
     if (isCapturing || isStartingCapture) return { status: "busy" };
     isStartingCapture = true;
@@ -2853,6 +3024,7 @@
 
       isCapturing = true;
       isPaused = false;
+      audioFallbackActive = Boolean(result?.audioFallbackActive);
       capturedMeetRoomCode = roomCode;
       dismissMeetJoinPrompt(false);
       seconds = 0;
@@ -2871,6 +3043,10 @@
       startTimer();
       renderPill();
       startCallEndWatcher();
+      // If tabCapture wasn't available (e.g. centered Meet modal start) and Whisper isn't disabled, prompt 1-click tab audio capture
+      if (!audioFallbackActive && whisperModePref !== "off" && isMeetPage()) {
+        void startLocalTabAudioCapture();
+      }
       // Start the live detectors after the first slide attempt, even if that frame was unavailable.
       const lectureId = activeLectureId;
       captureImmediateFirstSlide().catch(() => {}).then(() => {
@@ -3377,7 +3553,6 @@
     const edit = meetPromptIcon('<path d="m14 6 4 4M3 21l4.5-1 13-13a1.5 1.5 0 0 0-4-4l-13 13z"/>');
     const copy = meetPromptIcon('<rect width="13" height="14" x="8" y="8" rx="2"/><path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>');
     const copied = meetPromptIcon('<path d="m5 12 4 4L19 6"/>');
-    const external = meetPromptIcon('<path d="M13 5h6v6m0-6-8 8m6 0v6H5V7h6"/>');
     card.innerHTML = `
       <div class="meet-prompt-panel">
         ${meetPromptMascot("permission")}
@@ -3402,7 +3577,6 @@
           <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
           <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture ${nextIcon}</button>
         </div>
-        <button id="prompt-btn-dashboard" class="meet-prompt-dashboard" type="button">Open Lecture Dashboard ${external}</button>
       </div>
     `;
 
@@ -3412,8 +3586,18 @@
     const consentBox = card.querySelector("#prompt-consent-check");
     const copyButton = card.querySelector("#prompt-btn-copy");
     const startButton = card.querySelector("#prompt-btn-start-direct");
-    const dashboardButton = card.querySelector("#prompt-btn-dashboard");
     const error = card.querySelector(".meet-prompt-error");
+
+    function persistMeetPromptSubject(value) {
+      const cleaned = (value || "").trim() || "Computer science";
+      meetPromptSubject = cleaned;
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        try {
+          chrome.storage.local.set({ subject: cleaned });
+        } catch {}
+      }
+      return cleaned;
+    }
 
     subjectInput.value = meetPromptSubject;
     let savedSubject = meetPromptSubject;
@@ -3421,8 +3605,7 @@
       if (editing) {
         savedSubject = meetPromptSubject;
       } else {
-        meetPromptSubject = subjectInput.value.trim() || "Computer science";
-        subjectInput.value = meetPromptSubject;
+        subjectInput.value = persistMeetPromptSubject(subjectInput.value);
       }
       subjectInput.readOnly = !editing;
       subjectInput.tabIndex = editing ? 0 : -1;
@@ -3430,6 +3613,9 @@
       if (editing) subjectInput.focus();
     }
     editButton.onclick = () => setSubjectEditing(subjectInput.readOnly);
+    subjectInput.onclick = () => {
+      if (subjectInput.readOnly) setSubjectEditing(true);
+    };
     subjectInput.oninput = () => { meetPromptSubject = subjectInput.value; };
     subjectInput.onblur = (event) => {
       if (!subjectInput.readOnly && event.relatedTarget !== editButton) setSubjectEditing(false);
@@ -3462,14 +3648,15 @@
         error.hidden = false;
       }
     };
-    dashboardButton.onclick = () => { void sendBgMessage({ action: "OPEN_DASHBOARD" }); };
     startButton.onclick = async () => {
       if (meetPromptStep !== "permission" || !meetPromptConsentChecked || !consentBox.checked || isStartingCapture) return;
-      const controls = [editButton, consentBox, copyButton, backButton, startButton, dashboardButton];
+      const finalSubject = persistMeetPromptSubject(subjectInput.value || meetPromptSubject);
+      subjectInput.value = finalSubject;
+      const controls = [editButton, consentBox, copyButton, backButton, startButton];
       for (const control of controls) control.disabled = true;
       card.setAttribute("aria-busy", "true");
       error.hidden = true;
-      const result = await startCaptureSession(meetPromptSubject).catch(() => null);
+      const result = await startCaptureSession(finalSubject).catch(() => null);
       if (result?.status === "started" || !card.isConnected) return;
       card.removeAttribute("aria-busy");
       for (const control of controls) control.disabled = false;
@@ -3479,14 +3666,25 @@
     };
   }
 
+  let autoCaptionTriggeredRoom = "";
+
   function startMeetJoinWatcher() {
     if (!isMeetPage() || isCapturing) return;
     if (meetPromptPollTimer) return;
 
     const checkAndShowPrompt = () => {
-      if (isCapturing || showMeetJoinPrompt) return;
-      if (!isMeetRoomUrl() || isMeetPromptDismissed()) return;
+      if (isCapturing) return;
+      if (!isMeetRoomUrl()) return;
       if (!isInActiveMeetCall()) return;
+
+      // Auto-enable Google Meet captions once per room arrival even if the user declines the JotDown prompt
+      const roomCode = getMeetRoomCode();
+      if (roomCode && autoCaptionTriggeredRoom !== roomCode) {
+        autoCaptionTriggeredRoom = roomCode;
+        ensureMeetCaptionsEnabled({ allowIdle: true });
+      }
+
+      if (showMeetJoinPrompt || isMeetPromptDismissed()) return;
 
       const showNow = (savedSubject) => {
         if (isCapturing || showMeetJoinPrompt || isMeetPromptDismissed()) return;
@@ -3512,12 +3710,14 @@
   }
 
   function cleanupSession() {
+    stopLocalTabAudioCapture();
     detachMeetLeaveListener();
     stopCaptionScraper();
     stopSlideDetector();
     stopTimer();
     isCapturing = false;
     isPaused = false;
+    audioFallbackActive = false;
     showConfirmModal = false;
     activeLectureId = null;
     activeSlideId = null;
@@ -3569,10 +3769,12 @@
             "wordCount",
             "startTime",
             "audioFallbackActive",
+            "whisperMode",
             "capturedMeetRoomCode",
           ],
           (result) => {
             audioFallbackActive = Boolean(result.audioFallbackActive);
+            whisperModePref = result.whisperMode || "auto";
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               const savedRoom = result.capturedMeetRoomCode || "";
               const currentRoom = isMeetRoomUrl() ? getMeetRoomCode() : "";
@@ -3625,6 +3827,9 @@
         if (changes.audioFallbackActive) {
           audioFallbackActive = Boolean(changes.audioFallbackActive.newValue);
         }
+        if (changes.whisperMode) {
+          whisperModePref = changes.whisperMode.newValue || "auto";
+        }
         if (changes.isCapturing && changes.isCapturing.newValue === true && showMeetJoinPrompt) {
           dismissMeetJoinPrompt(false);
         }
@@ -3637,7 +3842,7 @@
           isCapturing
         ) {
           cleanupSession();
-        } else if (isCapturing && (changes.isPaused || changes.audioFallbackActive || changes.wordCount)) {
+        } else if (isCapturing && (changes.isPaused || changes.audioFallbackActive || changes.whisperMode || changes.wordCount)) {
           if (changes.isPaused) isPaused = Boolean(changes.isPaused.newValue);
           if (changes.wordCount) wordCount = changes.wordCount.newValue || 0;
           renderPill();

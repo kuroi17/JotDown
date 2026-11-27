@@ -313,6 +313,9 @@ input.capture-subject-name {
 }
 .edit-subject { flex: none; color: var(--popup-accent); margin: 0 -3px -3px 0; }
 .edit-subject:hover { background: transparent; }
+.popup-onboarding > .popup-primary { margin-top: 12px; }
+.popup-onboarding > .dashboard-link { margin-top: 8px; }
+
 .dashboard-link {
   width: 100%;
   border-color: #c7a7f5;

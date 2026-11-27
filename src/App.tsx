@@ -514,14 +514,16 @@ function RowActionsDropdown({
   onReview,
   onRename,
   onMove,
-  onExport,
+  onExportPdf,
+  onExportMarkdown,
   onDelete,
   className,
 }: {
   onReview: () => void;
   onRename: () => void;
   onMove?: () => void;
-  onExport?: () => void;
+  onExportPdf?: () => void;
+  onExportMarkdown?: () => void;
   onDelete: () => void;
   className?: string;
 }) {
@@ -600,17 +602,30 @@ function RowActionsDropdown({
               <span className="font-medium">Move to Folder</span>
             </button>
           )}
-          {onExport && (
+          {onExportPdf && (
             <button
               type="button"
               onClick={() => {
                 setOpen(false);
-                onExport();
+                onExportPdf();
+              }}
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
+            >
+              <Printer size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+              <span className="font-medium">Export as PDF</span>
+            </button>
+          )}
+          {onExportMarkdown && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onExportMarkdown();
               }}
               className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
             >
               <Download size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
-              <span className="font-medium">Export</span>
+              <span className="font-medium">Export as Markdown</span>
             </button>
           )}
           <div className="my-1 border-t border-[#f0edff]" />
@@ -2212,7 +2227,6 @@ function ReviewPage({
     }
 
     autoFinishedRef.current.add(lecture.id);
-    onAutoFinishConsumed();
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -2322,6 +2336,8 @@ function ReviewPage({
       } catch {
         setWhisperStatus(null);
         setPolishStatus(null);
+      } finally {
+        if (!cancelled) onAutoFinishConsumed();
       }
     }, 1200);
 
@@ -3162,10 +3178,13 @@ function LibraryPage({
     });
   };
 
-  const exportLecture = (lecture: Lecture) => {
+  const exportLectureMarkdown = (lecture: Lecture) => {
     const mdBody = lecture.slides
       .map((item) => {
         const sections = [`## Slide ${item.number}: ${item.title} (${item.time})`];
+        if (item.imageDataUrl) {
+          sections.push(`![Slide ${item.number}: ${item.title}](${item.imageDataUrl})`);
+        }
         const plainPolished = stripHtml(item.polished).trim();
         const isPlaceholder = /Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plainPolished);
         if (plainPolished && !isPlaceholder) {
@@ -3196,7 +3215,120 @@ function LibraryPage({
     link.download = `${lecture.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.md`;
     link.click();
     URL.revokeObjectURL(url);
-    toast({ message: "Lecture exported as Markdown." });
+    toast({ message: "Lecture exported as Markdown (.md)." });
+  };
+
+  const exportLecturePdf = (lecture: Lecture) => {
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const slidesHtml = lecture.slides
+      .map((item) => {
+        const shotHtml = item.imageDataUrl
+          ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="Slide ${item.number}: ${escapeHtml(item.title)}" />`
+          : "";
+        const plainPolished = stripHtml(item.polished).trim();
+        const hasPolished = Boolean(
+          plainPolished && !/Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plainPolished),
+        );
+        const polishedHtml = hasPolished
+          ? `<div class="notes"><h3>Summary & Key Points</h3>${item.polished}</div>`
+          : "";
+        const transcriptHtml =
+          item.transcript && item.transcript.length > 0
+            ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
+                .map((seg) => {
+                  const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
+                  return `<p class="raw-line"><strong>${escapeHtml(speaker)}</strong> <span class="raw-time">(${escapeHtml(seg.time)})</span> — ${escapeHtml(seg.text)}</p>`;
+                })
+                .join("")}</div>`
+            : "";
+        const personalHtml = item.personal
+          ? `<div class="personal"><h3>My Notes</h3><div>${item.personal}</div></div>`
+          : "";
+        return `
+          <section class="slide">
+            <div class="slide-head">
+              <h2>Slide ${item.number}: ${escapeHtml(item.title)}</h2>
+              <span>${escapeHtml(item.time)}</span>
+            </div>
+            ${shotHtml}
+            ${polishedHtml}
+            ${transcriptHtml}
+            ${personalHtml}
+          </section>
+        `;
+      })
+      .join("");
+
+    const docHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(lecture.title)}</title>
+  <style>
+    @page { margin: 16mm; }
+    body { font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #14153f; line-height: 1.55; margin: 0; padding: 0; }
+    header { border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 14px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .date { font-size: 13px; color: #64748b; }
+    .slide { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #e2e8f0; }
+    .slide-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; break-after: avoid; }
+    .slide-head h2 { font-size: 15px; margin: 0; }
+    .slide-head span { font-size: 12px; color: #64748b; }
+    .slide-shot { display: block; width: 100%; max-height: 280px; object-fit: contain; border-radius: 8px; border: 1px solid #e2e8f0; margin: 6px 0 10px; background: #0f172a; }
+    .notes { font-size: 13px; }
+    .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
+    .raw-line { font-size: 12.5px; margin: 0 0 4px; }
+    .raw-time { color: #64748b; font-size: 11.5px; }
+    .personal { margin-top: 8px; padding: 8px 10px; background: #f8fafc; border-left: 2px solid #6247f5; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>${escapeHtml(lecture.title)}</h1>
+    <div class="date">${escapeHtml(formatDate(lecture.date))}</div>
+  </header>
+  ${slidesHtml}
+</body>
+</html>`;
+
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    document.body.appendChild(iframe);
+    const frameDoc = iframe.contentWindow?.document;
+    if (frameDoc) {
+      frameDoc.open();
+      frameDoc.write(docHtml);
+      frameDoc.close();
+      const images = Array.from(frameDoc.querySelectorAll("img"));
+      const waitImages = Promise.all(
+        images.map((img) =>
+          img.complete
+            ? img.decode?.().catch(() => {})
+            : new Promise<void>((resolve) => {
+                img.onload = () => resolve();
+                img.onerror = () => resolve();
+              }),
+        ),
+      );
+      Promise.race([waitImages, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]).then(() => {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        window.setTimeout(() => iframe.remove(), 1200);
+      });
+    } else {
+      iframe.remove();
+    }
   };
 
   if (openFolderId) {
@@ -3277,7 +3409,8 @@ function LibraryPage({
                   onReview={() => onOpenLecture(lecture.id)}
                   onRename={() => setRenameLectureTarget(lecture)}
                   onMove={() => setMoveLecture(lecture)}
-                  onExport={() => exportLecture(lecture)}
+                  onExportPdf={() => exportLecturePdf(lecture)}
+                  onExportMarkdown={() => exportLectureMarkdown(lecture)}
                   onDelete={() => setDeleteLectureTarget(lecture)}
                 />
               </article>
@@ -3483,7 +3616,8 @@ function LibraryPage({
                     onReview={() => onOpenLecture(lecture.id)}
                     onRename={() => setRenameLectureTarget(lecture)}
                     onMove={() => setMoveLecture(lecture)}
-                    onExport={() => exportLecture(lecture)}
+                    onExportPdf={() => exportLecturePdf(lecture)}
+                  onExportMarkdown={() => exportLectureMarkdown(lecture)}
                     onDelete={() => setDeleteLectureTarget(lecture)}
                   />
                 </article>

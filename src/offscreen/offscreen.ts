@@ -203,8 +203,11 @@ function computeRms(samples: Float32Array): number {
 }
 
 function enqueueSlideAutoProcess(job: PendingSlideJob) {
-  if (!liveWhisperEnabled || !sessionAttached) return;
+  // Option A: Run sequential per-slide Taglish Whisper during Meet on ALL devices (WebGPU + CPU/WASM)
+  // whenever whisperMode is "auto" or "live" (1 slide at a time; bounded queue keeps Meet smooth).
+  if (!sessionAttached || activeWhisperMode === "off" || activeWhisperMode === "post") return;
   if (job.durationSec < 2) return;
+  if (slideProcessQueue.length >= 6) return;
   slideProcessQueue.push(job);
   void drainSlideQueue();
 }
@@ -390,7 +393,7 @@ async function processAudioChunk(
     windowEndSec,
   });
 
-  if (!check || !check.needsWhisper || check.reason !== "captions-missing") {
+  if (!check || !check.needsWhisper) {
     return;
   }
 
@@ -620,13 +623,16 @@ chrome.runtime.onMessage.addListener(
 
     if (message.action === "OFFSCREEN_START_CAPTURE") {
       (async () => {
-        const primeRes = await primeAudioStream(message.streamId, message.whisperMode || "live");
+        const mode = message.whisperMode || "auto";
+        const primeRes = await primeAudioStream(message.streamId, mode);
         if (!primeRes.ok) return primeRes;
         return await attachSession(
           message.lectureId,
           message.activeSlideId,
           message.startTime,
-          message.whisperMode || "live",
+          mode,
+          message.lectureTitle,
+          message.aiModel,
         );
       })()
         .then((res) => sendResponse(res))
