@@ -18,7 +18,15 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "js": [
+        "content/overlay-styles.js",
+        "content/slide-math.js",
+        "content/caption-dom.js",
+        "content/caption-scraper.js",
+        "content/local-audio.js",
+        "content/meet-prompt.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],

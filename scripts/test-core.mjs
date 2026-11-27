@@ -7,11 +7,27 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 
 const ROOT = process.cwd();
-const bgSrc = fs.readFileSync(path.join(ROOT, "public/background.js"), "utf8");
-const contentSrc = fs.readFileSync(
-  path.join(ROOT, "public/content.js"),
-  "utf8",
-);
+const readJoin = (files) =>
+  files.map((f) => fs.readFileSync(path.join(ROOT, f), "utf8")).join("\n");
+
+const BG_SCRIPT_FILES = [
+  "public/background/caption-utils.js",
+  "public/background/offscreen-audio.js",
+  "public/background/whisper-handlers.js",
+  "public/background.js",
+];
+const CONTENT_SCRIPT_FILES = [
+  "public/content/overlay-styles.js",
+  "public/content/slide-math.js",
+  "public/content/caption-dom.js",
+  "public/content/caption-scraper.js",
+  "public/content/local-audio.js",
+  "public/content/meet-prompt.js",
+  "public/content.js",
+];
+
+const bgSrc = readJoin(BG_SCRIPT_FILES);
+const contentSrc = readJoin(CONTENT_SCRIPT_FILES);
 
 let passed = 0;
 let failed = 0;
@@ -165,8 +181,8 @@ test("UI caption noise filter blocks Meet icon strings ('language', 'closed_capt
 // 4. Syntax & dist artifact integrity check
 test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bundles", () => {
   for (const f of [
-    "public/content.js",
-    "public/background.js",
+    ...CONTENT_SCRIPT_FILES,
+    ...BG_SCRIPT_FILES,
     "public/db.js",
   ]) {
     execSync(`node --check "${path.join(ROOT, f)}"`, { stdio: "pipe" });
@@ -176,7 +192,16 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
   for (const req of [
     "manifest.json",
     "background.js",
+    "background/caption-utils.js",
+    "background/offscreen-audio.js",
+    "background/whisper-handlers.js",
     "content.js",
+    "content/overlay-styles.js",
+    "content/slide-math.js",
+    "content/caption-dom.js",
+    "content/caption-scraper.js",
+    "content/local-audio.js",
+    "content/meet-prompt.js",
     "db.js",
     "index.html",
     "popup.html",
@@ -289,7 +314,12 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     ),
     "offscreen.ts must enqueue sequential per-slide Whisper in auto mode on both CPU and WebGPU (Option A)",
   );
-  const appSrc = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
+  const appSrc = readJoin([
+    "src/App.tsx",
+    "src/pages/ReviewPage.tsx",
+    "src/pages/lectureExport.ts",
+    "src/pages/LibraryPage.tsx",
+  ]);
   assert(
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
       appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
