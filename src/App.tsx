@@ -169,6 +169,7 @@ const Folder = rIcon(FolderIconSvg);
 const FolderOpen = rIcon(FolderIconSvg);
 import {
   defaultAppearance,
+  getSlideQuickNotes,
   seedBookmarks,
   seedFolders,
   seedLectures,
@@ -181,24 +182,26 @@ import {
 } from "./data";
 import {
   broadcastSync,
+  deleteBookmark,
   deleteLectureAudio,
   exportBackupJson,
   getLectureAudioSlideIds,
   importBackupJson,
   loadOrSeedDatabase,
+  putBookmark,
   readFullSnapshot,
   setMeta,
   subscribeSync,
-  syncBookmarks,
   syncFolders,
   syncLectures,
+  updateBookmarkNote,
   type LocalAiModelId,
   type WhisperMode,
 } from "./db/jotdownDb";
 import { cancelLocalPolish, polishSlideLocally, prewarmLocalAiIfCached, type PolishProgress } from "./ai/localPolisher";
 import {
   cancelLocalWhisper,
-  mergeWhisperIntoSlideTranscript,
+  saveWhisperComparison,
   transcribeSlideAudioLocally,
   type WhisperProgress,
 } from "./ai/localWhisper";
@@ -304,10 +307,12 @@ function Modal({
   children,
   onClose,
   width = "560px",
+  labelledBy,
 }: {
   children: ReactNode;
   onClose?: () => void;
   width?: string;
+  labelledBy?: string;
 }) {
   return (
     <div
@@ -315,7 +320,7 @@ function Modal({
       role="presentation"
       onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}
     >
-      <div className="modal-card" style={{ maxWidth: width }} role="dialog" aria-modal="true">
+      <div className="modal-card" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
         {onClose && (
           <button className="icon-btn modal-close" onClick={onClose} aria-label="Close dialog">
             <X size={19} />
@@ -940,7 +945,6 @@ function App() {
   const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
   const [folders, setFolders] = useState<LibraryFolder[]>(seedFolders);
   const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
-  const [whisperMode, setWhisperMode] = useState<WhisperMode>("auto");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
   const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
   const [lectureId, setLectureId] = useState(capturedLectureId || ACTIVE_RECORDING_ID);
@@ -963,11 +967,9 @@ function App() {
   const liveLectureIdRef = useRef<string | null>(null);
   const isLiveCapturingRef = useRef(false);
   const lastSyncedLectures = useRef<Lecture[]>(seedLectures);
-  const lastSyncedBookmarks = useRef<BookmarkType[]>(seedBookmarks);
   const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
-  const lastSyncedWhisperMode = useRef<WhisperMode>("auto");
   const refreshTriggerRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -990,21 +992,17 @@ function App() {
       folders: LibraryFolder[];
       appearance: Appearance;
       aiModel: LocalAiModelId;
-      whisperMode: WhisperMode;
     }) => {
       if (cancelled) return;
       lastSyncedLectures.current = snapshot.lectures;
-      lastSyncedBookmarks.current = snapshot.bookmarks;
       lastSyncedFolders.current = snapshot.folders;
       lastSyncedAppearance.current = snapshot.appearance;
       lastSyncedAiModel.current = snapshot.aiModel;
-      lastSyncedWhisperMode.current = snapshot.whisperMode;
       setLectures(snapshot.lectures);
       setBookmarks(snapshot.bookmarks);
       setFolders(snapshot.folders);
       setAppearance(snapshot.appearance);
       setAiModel(snapshot.aiModel);
-      setWhisperMode(snapshot.whisperMode);
     };
 
     const runSnapshotRefresh = () => {
@@ -1189,14 +1187,6 @@ function App() {
   }, [lectures]);
 
   useEffect(() => {
-    if (!hydratedRef.current || bookmarks === lastSyncedBookmarks.current) return;
-    lastSyncedBookmarks.current = bookmarks;
-    syncBookmarks(bookmarks)
-      .then(() => broadcastSync("bookmarks"))
-      .catch(() => {});
-  }, [bookmarks]);
-
-  useEffect(() => {
     if (!hydratedRef.current || folders === lastSyncedFolders.current) return;
     lastSyncedFolders.current = folders;
     syncFolders(folders)
@@ -1224,19 +1214,6 @@ function App() {
       });
     }
   }, [aiModel]);
-
-  useEffect(() => {
-    if (!hydratedRef.current || whisperMode === lastSyncedWhisperMode.current) return;
-    lastSyncedWhisperMode.current = whisperMode;
-    setMeta("whisperMode", whisperMode)
-      .then(() => broadcastSync("whisperMode"))
-      .catch(() => {});
-    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode }, () => {
-        void chrome.runtime.lastError;
-      });
-    }
-  }, [whisperMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1267,7 +1244,11 @@ function App() {
         item.id === lecture.id
           ? {
               ...item,
-              slides: item.slides.map((slide) => (slide.id === nextSlide.id ? nextSlide : slide)),
+              slides: item.slides.map((slide) =>
+                slide.id === nextSlide.id
+                  ? { ...nextSlide, quickNote: slide.quickNote, quickNotes: slide.quickNotes }
+                  : slide,
+              ),
             }
           : item,
       ),
@@ -1300,7 +1281,93 @@ function App() {
     }
   };
 
-  const addBookmark = (
+  const updateQuickNote = async (slide: Slide, noteId: string, text: string | null) => {
+    if (text !== null && !text.trim()) {
+      setToast({ message: "Write a quick note before saving." });
+      return;
+    }
+    const remove = text === null;
+    const success = remove ? "Quick note deleted." : "Quick note saved.";
+    const failure = remove ? "Could not delete the quick note." : "Could not save the quick note.";
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      try {
+        const result = await chrome.runtime.sendMessage({
+          action: "UPDATE_SLIDE_QUICK_NOTE",
+          lectureId: lecture.id,
+          slideId: slide.id,
+          noteId,
+          text,
+          remove,
+        });
+        if (result?.status !== (remove ? "deleted" : "saved")) throw new Error(failure);
+        refreshTriggerRef.current?.();
+      } catch {
+        setToast({ message: failure });
+        return;
+      }
+      setToast({ message: success });
+      return;
+    }
+    setLectures((current) =>
+      current.map((item) =>
+        item.id === lecture.id
+          ? {
+              ...item,
+              slides: item.slides.map((entry) => entry.id === slide.id
+                ? {
+                    ...entry,
+                    quickNote: undefined,
+                    quickNotes: getSlideQuickNotes(entry).flatMap((note) =>
+                      note.id === noteId ? (text === null ? [] : [{ ...note, text }]) : [note]
+                    ),
+                  }
+                : entry),
+            }
+          : item,
+      ),
+    );
+  };
+
+  const notifyBookmarksChanged = () => {
+    broadcastSync("bookmarks");
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      void chrome.storage.local.set({ lastSyncAt: Date.now() }).catch(() => {});
+    }
+  };
+
+  const saveBookmark = async (bookmark: BookmarkType) => {
+    await putBookmark(bookmark);
+    setBookmarks((items) => items.some((item) => item.id === bookmark.id) ? items : [...items, bookmark]);
+    notifyBookmarksChanged();
+  };
+
+  const removeBookmark = async (bookmark: BookmarkType) => {
+    try {
+      await deleteBookmark(bookmark.id);
+      setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
+      notifyBookmarksChanged();
+      setToast({
+        message: "Bookmark removed.",
+        action: "Undo",
+        onAction: () => {
+          void saveBookmark(bookmark).catch(() => setToast({ message: "Could not restore the bookmark." }));
+        },
+      });
+    } catch {
+      setToast({ message: "Could not remove the bookmark." });
+    }
+  };
+
+  const saveBookmarkNote = async (id: string, note: string) => {
+    const saved = await updateBookmarkNote(id, note);
+    if (saved) {
+      setBookmarks((items) => items.map((item) => item.id === id ? { ...item, note } : item));
+      notifyBookmarksChanged();
+    }
+    return saved;
+  };
+
+  const addBookmark = async (
     currentLecture: Lecture,
     slide: Slide,
     category: BookmarkType["category"] = "Definitions",
@@ -1309,18 +1376,11 @@ function App() {
       (item) => item.lectureId === currentLecture.id && item.slideId === slide.id,
     );
     if (existing) {
-      const removed = existing;
-      setBookmarks((items) => items.filter((item) => item.id !== existing.id));
-      setToast({
-        message: "Bookmark removed.",
-        action: "Undo",
-        onAction: () => setBookmarks((items) => [...items, removed]),
-      });
+      await removeBookmark(existing);
       return;
     }
-    setBookmarks((items) => [
-      ...items,
-      {
+    try {
+      await saveBookmark({
         id: `b-${Date.now()}`,
         lectureId: currentLecture.id,
         slideId: slide.id,
@@ -1328,9 +1388,11 @@ function App() {
         category,
         timestamp: slide.time,
         excerpt: slide.transcript[0]?.text || "Saved lecture moment",
-      },
-    ]);
-    setToast({ message: "Moment added to bookmarks." });
+      });
+      setToast({ message: "Moment added to bookmarks." });
+    } catch {
+      setToast({ message: "Could not save the bookmark." });
+    }
   };
 
   const counts = {
@@ -1413,12 +1475,12 @@ function App() {
                     : null
                 }
                 aiModel={aiModel}
-                whisperMode={whisperMode}
                 autoFinish={autoFinishLectureId === lecture.id}
                 onAutoFinishConsumed={() => setAutoFinishLectureId(null)}
                 onBack={() => setPage(reviewOrigin)}
                 onSlideChange={setSlideId}
                 onUpdateSlide={updateSlide}
+                onUpdateQuickNote={updateQuickNote}
                 onBookmark={(slide) => addBookmark(lecture, slide)}
                 onApplyAppearance={(next) => {
                   setAppearance(next);
@@ -1464,14 +1526,8 @@ function App() {
               lectures={activeLectures}
               bookmarks={bookmarks}
               onOpen={openLecture}
-              onRemove={(bookmark) => {
-                setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
-                setToast({
-                  message: "Bookmark removed.",
-                  action: "Undo",
-                  onAction: () => setBookmarks((items) => [...items, bookmark]),
-                });
-              }}
+              onSaveNote={saveBookmarkNote}
+              onRemove={removeBookmark}
             />
           </div>
           <div hidden={page !== "settings"}>
@@ -1481,20 +1537,9 @@ function App() {
               folders={folders}
               appearance={appearance}
               aiModel={aiModel}
-              whisperMode={whisperMode}
               onAiModelChange={(nextModel) => {
                 setAiModel(nextModel);
                 setToast({ message: `Local AI model set to ${nextModel}.` });
-              }}
-              onWhisperModeChange={(nextMode) => {
-                setWhisperMode(nextMode);
-                const labels: Record<WhisperMode, string> = {
-                  auto: "Adaptive (WebGPU Live / CPU Post-Lecture)",
-                  live: "Live Whisper Assist",
-                  post: "Post-Lecture Only",
-                  off: "Google Meet Captions Only",
-                };
-                setToast({ message: `Hybrid Whisper mode set to ${labels[nextMode]}.` });
               }}
               onRestore={(data) => {
                 importBackupJson({
@@ -1507,18 +1552,15 @@ function App() {
                 })
                   .then((snapshot) => {
                     lastSyncedLectures.current = snapshot.lectures;
-                    lastSyncedBookmarks.current = snapshot.bookmarks;
                     lastSyncedFolders.current = snapshot.folders;
                     lastSyncedAppearance.current = snapshot.appearance;
                     lastSyncedAiModel.current = snapshot.aiModel;
-                    lastSyncedWhisperMode.current = snapshot.whisperMode;
-                    setLectures(snapshot.lectures);
+                                  setLectures(snapshot.lectures);
                     setBookmarks(snapshot.bookmarks);
                     setFolders(snapshot.folders);
                     setAppearance(snapshot.appearance);
                     setAiModel(snapshot.aiModel);
-                    setWhisperMode(snapshot.whisperMode);
-                    setToast({ message: "Backup restored to IndexedDB successfully." });
+                                  setToast({ message: "Backup restored to IndexedDB successfully." });
                   })
                   .catch(() => {
                     setToast({ message: "Failed to restore backup to IndexedDB." });
@@ -1566,12 +1608,12 @@ function ReviewPage({
   locationLabel,
   liveStatus,
   aiModel,
-  whisperMode,
   autoFinish,
   onAutoFinishConsumed,
   onBack,
   onSlideChange,
   onUpdateSlide,
+  onUpdateQuickNote,
   onBookmark,
   onApplyAppearance,
   toast,
@@ -1583,12 +1625,12 @@ function ReviewPage({
   locationLabel: string;
   liveStatus: "active" | "paused" | null;
   aiModel: LocalAiModelId;
-  whisperMode: WhisperMode;
   autoFinish: boolean;
   onAutoFinishConsumed: () => void;
   onBack: () => void;
   onSlideChange: (id: string) => void;
   onUpdateSlide: (slide: Slide) => void;
+  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<void>;
   onBookmark: (slide: Slide) => void;
   onApplyAppearance: (appearance: Appearance) => void;
   toast: (toast: Toast) => void;
@@ -1615,7 +1657,9 @@ function ReviewPage({
   const exportRef = useRef<HTMLDivElement>(null);
   const thumbStripRef = useRef<HTMLDivElement>(null);
   const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
+  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ slide: Slide; noteId: string } | null>(null);
   const slide = lecture.slides[index] || lecture.slides[0];
+  const quickNotes = slide ? getSlideQuickNotes(slide) : [];
 
   useEffect(() => {
     let active = true;
@@ -1674,7 +1718,7 @@ function ReviewPage({
   useEffect(() => {
     const onKeyNav = (e: KeyboardEvent) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      if (appearanceOpen || clearPersonalConfirm) return;
+      if (appearanceOpen || clearPersonalConfirm || quickNoteToDelete) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1695,7 +1739,7 @@ function ReviewPage({
     };
     window.addEventListener("keydown", onKeyNav);
     return () => window.removeEventListener("keydown", onKeyNav);
-  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm]);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm, quickNoteToDelete]);
 
   useEffect(() => {
     if (!appearanceOpen) setAppearanceDraft(appearance);
@@ -2046,7 +2090,7 @@ function ReviewPage({
 
   const getSlideRawText = (targetSlide: Slide) =>
     targetSlide.transcript
-      .map((seg) => `(${seg.time}) ${seg.text}`)
+      .map((seg) => `(${seg.time}) ${seg.correctedText || seg.text}`)
       .join("\n")
       .trim();
 
@@ -2081,24 +2125,9 @@ function ReviewPage({
       );
       if (whisperAbortRef.current) return;
 
-      const merged = mergeWhisperIntoSlideTranscript(
-        slide.transcript,
-        result.text,
-        slide.time || "00:00",
-        lecture.instructor,
-      );
+      const transcript = await saveWhisperComparison(lecture.id, slide.id, result.text);
+      if (transcript) onUpdateSlide({ ...slide, transcript, whisperCompared: true });
       setWhisperStatus(null);
-      if (!merged) {
-        toast({
-          message: `Slide ${slide.number} checked — raw captions already contain the spoken text.`,
-        });
-        return;
-      }
-
-      onUpdateSlide({ ...slide, transcript: merged });
-      toast({
-        message: `Slide ${slide.number} Whisper audio added while keeping original captions (${result.device.toUpperCase()}).`,
-      });
     } catch (err) {
       setWhisperStatus(null);
       const msg = err instanceof Error ? err.message : String(err);
@@ -2220,10 +2249,6 @@ function ReviewPage({
   useEffect(() => {
     if (!autoFinish || liveStatus || lecture.slides.length === 0) return;
     if (autoFinishedRef.current.has(lecture.id)) return;
-    if (whisperMode === "off") {
-      onAutoFinishConsumed();
-      return;
-    }
 
     autoFinishedRef.current.add(lecture.id);
 
@@ -2239,7 +2264,7 @@ function ReviewPage({
         const slidesToVerify = lecture.slides.filter(
           (s) =>
             audioIds.has(s.id) &&
-            !s.transcript.some((seg) => seg.source === "whisper-verified"),
+            !s.whisperCompared && !s.transcript.some((seg) => seg.source === "whisper-verified"),
         );
 
         const updatedSlideMap = new Map<string, Slide>();
@@ -2263,22 +2288,16 @@ function ReviewPage({
                 },
               );
               if (cancelled || whisperAbortRef.current) break;
-              const merged = mergeWhisperIntoSlideTranscript(
-                target.transcript,
-                res.text,
-                target.time || "00:00",
-                lecture.instructor,
-              );
-              if (merged) {
-                const verifiedSlide: Slide = {
-                  ...target,
-                  transcript: merged,
-                };
+              const transcript = await saveWhisperComparison(lecture.id, target.id, res.text);
+              if (transcript) {
+                const verifiedSlide = { ...target, transcript, whisperCompared: true };
                 updatedSlideMap.set(target.id, verifiedSlide);
                 onUpdateSlide(verifiedSlide);
               }
-            } catch {
-              // Non-fatal: keep raw Meet captions on silent or empty audio clips
+            } catch (error) {
+              if (!/silent|no clear speech|WHISPER_CANCELLED/i.test(String(error))) {
+                toast({ message: `Local transcription failed for Slide ${target.number}.` });
+              }
             }
           }
           setWhisperStatus(null);
@@ -2340,7 +2359,7 @@ function ReviewPage({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [autoFinish, liveStatus, lecture.id, whisperMode, aiModel]);
+  }, [autoFinish, liveStatus, lecture.id, aiModel]);
 
   if (!slide) {
     return (
@@ -2501,6 +2520,26 @@ function ReviewPage({
               <Edit3 size={15} /> My Notes
             </button>
           </div>
+          {tab === "personal" && quickNotes.length > 0 && (
+            <div className="review-quick-note">
+              <strong>My Quick Notes</strong>
+              {quickNotes.map((note, index) => (
+                <form key={`${slide.id}:${note.id}`} onSubmit={(event) => {
+                  event.preventDefault();
+                  const text = new FormData(event.currentTarget).get("note");
+                  if (typeof text === "string") void onUpdateQuickNote(slide, note.id, text);
+                }}>
+                  <textarea key={note.text} name="note" rows={2} aria-label={`Quick note ${index + 1}`} defaultValue={note.text} />
+                  <div className="review-quick-note-actions">
+                    <Button variant="ghost" type="button" onClick={() => setQuickNoteToDelete({ slide, noteId: note.id })}>
+                      Delete quick note
+                    </Button>
+                    <Button variant="secondary" type="submit">Save quick note</Button>
+                  </div>
+                </form>
+              ))}
+            </div>
+          )}
           {tab === "personal" && <PersonalNotesToolbar />}
           <div
             className={cx(
@@ -2557,7 +2596,7 @@ function ReviewPage({
                               segment.source === "whisper-fallback") && (
                               <span
                                 className="whisper-verified-badge"
-                                title="Verified locally from lecture audio via Whisper"
+                                title="Transcribed locally from lecture audio"
                               >
                                 ✓ Whisper
                               </span>
@@ -2566,7 +2605,15 @@ function ReviewPage({
                         )}
                         <div className="transcript-body-line">
                           {liveAppearance.timestamps && <time>{segment.time}</time>}
-                          <p>{segment.text}</p>
+                          <div>
+                            <p>{segment.correctedText || segment.text}</p>
+                            {segment.correctedText && (
+                              <details className="transcript-original">
+                                <summary>Original Meet caption</summary>
+                                <p>{segment.text}</p>
+                              </details>
+                            )}
+                          </div>
                         </div>
                       </article>
                     );
@@ -2613,7 +2660,7 @@ function ReviewPage({
               </div>
             </div>
           )}
-          {tab === "raw" && audioSlideIds.has(slide.id) && (
+          {tab === "raw" && !liveStatus && !autoFinish && !slide.whisperCompared && audioSlideIds.has(slide.id) && (
             <div className="notes-actions">
               <Button
                 variant="secondary"
@@ -2621,7 +2668,7 @@ function ReviewPage({
                 disabled={Boolean(whisperStatus) || Boolean(polishStatus)}
                 onClick={handleVerifySlideAudio}
               >
-                Verify Audio with Whisper
+                Retry Local Transcription
               </Button>
             </div>
           )}
@@ -2677,6 +2724,14 @@ function ReviewPage({
           )}
         </section>
       </div>
+      {quickNoteToDelete && (
+        <ConfirmModal
+          title="Delete this quick note?"
+          description="This note will be removed from the slide."
+          onClose={() => setQuickNoteToDelete(null)}
+          onConfirm={() => void onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null)}
+        />
+      )}
       {clearPersonalConfirm && (
         <ConfirmModal
           title="Clear Personal Note"
@@ -4185,14 +4240,17 @@ function BookmarksPage({
   lectures,
   bookmarks,
   onOpen,
+  onSaveNote,
   onRemove,
 }: {
   lectures: Lecture[];
   bookmarks: BookmarkType[];
   onOpen: (lectureId: string, slideId?: string) => void;
+  onSaveNote: (id: string, note: string) => Promise<boolean>;
   onRemove: (bookmark: BookmarkType) => void;
 }) {
   const [filter, setFilter] = useState("All");
+  const [editingBookmark, setEditingBookmark] = useState<BookmarkType | null>(null);
   const filtered = bookmarks.filter((bookmark) => filter === "All" || bookmark.category === filter);
   const grouped = lectures
     .map((lecture) => ({
@@ -4261,11 +4319,22 @@ function BookmarksPage({
                       </div>
                       <h3>{bookmark.title}</h3>
                       <p>“{bookmark.excerpt}”</p>
+                      {bookmark.note && (
+                        <p className="bookmark-note"><strong>Note</strong> {bookmark.note}</p>
+                      )}
                     </div>
                     <div className="bookmark-actions">
                       <Button variant="secondary" onClick={() => onOpen(lecture.id, slide.id)}>
                         Open Moment
                       </Button>
+                      <button
+                        className="icon-btn"
+                        onClick={() => setEditingBookmark(bookmark)}
+                        aria-label="Edit bookmark note"
+                        title="Edit bookmark note"
+                      >
+                        <Edit3 size={17} />
+                      </button>
                       <button
                         className="icon-btn"
                         onClick={() => onRemove(bookmark)}
@@ -4287,7 +4356,68 @@ function BookmarksPage({
           text="Save an important moment from Lecture Review, or choose another filter."
         />
       )}
+      {editingBookmark && (
+        <BookmarkNoteEditor
+          bookmark={editingBookmark}
+          onSave={onSaveNote}
+          onClose={() => setEditingBookmark(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function BookmarkNoteEditor({
+  bookmark,
+  onSave,
+  onClose,
+}: {
+  bookmark: BookmarkType;
+  onSave: (id: string, note: string) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [note, setNote] = useState(bookmark.note || "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  return (
+    <Modal width="360px" labelledBy="bookmark-note-editor-title" onClose={saving ? undefined : onClose}>
+      <form
+        className="bookmark-note-editor"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (saving) return;
+          setSaving(true);
+          setError("");
+          try {
+            if (await onSave(bookmark.id, note.trim())) {
+              onClose();
+              return;
+            }
+            setError("This bookmark is no longer available.");
+          } catch {
+            setError("Could not save the note. Try again.");
+          }
+          setSaving(false);
+        }}
+      >
+        <h2 id="bookmark-note-editor-title">Edit bookmark note</h2>
+        <textarea
+          aria-label="Bookmark note"
+          placeholder="What makes this moment important?"
+          rows={3}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          readOnly={saving}
+          autoFocus
+        />
+        {error && <p className="bookmark-note-error" role="alert">{error}</p>}
+        <div>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={saving}>Save Note</Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -4297,9 +4427,7 @@ function SettingsPage({
   folders,
   appearance,
   aiModel,
-  whisperMode,
   onAiModelChange,
-  onWhisperModeChange,
   onRestore,
   onChange,
   toast,
@@ -4309,9 +4437,7 @@ function SettingsPage({
   folders: LibraryFolder[];
   appearance: Appearance;
   aiModel: LocalAiModelId;
-  whisperMode: WhisperMode;
   onAiModelChange: (model: LocalAiModelId) => void;
-  onWhisperModeChange: (mode: WhisperMode) => void;
   onRestore: (data: StoredState) => void;
   onChange: (lectures: Lecture[]) => void;
   toast: (toast: Toast) => void;
@@ -4367,25 +4493,6 @@ function SettingsPage({
               ]}
             />
           </div>
-          <div className="settings-row">
-            <div>
-              <strong>Automatic Taglish Whisper + Local AI</strong>
-              <p>
-                Automatically transcribes completed slides with on-device Whisper Base (preserves
-                Taglish + Meet speaker photos) and polishes notes locally in the background.
-              </p>
-            </div>
-            <CustomSelect
-              value={whisperMode}
-              onChange={(val) => onWhisperModeChange(val as WhisperMode)}
-              options={[
-                { value: "auto", label: "Automatic (WebGPU Live / CPU Post-Lecture)" },
-                { value: "live", label: "Always Live per Slide" },
-                { value: "post", label: "Post-Lecture Auto-Finish Only" },
-                { value: "off", label: "Off (Google Meet captions only)" },
-              ]}
-            />
-          </div>
         </div>
       )}
     </div>
@@ -4396,13 +4503,13 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
   const [openFaq, setOpenFaq] = useState(0);
   const steps = [
     [
-      "Enable Google Meet captions",
-      "Turn on captions so JotDown can use the visible lecture text as its primary source.",
+      "Automatic Meet captions",
+      "JotDown enables and hides Meet captions during capture. Their text is saved and captions become visible again when you stop.",
       MessageSquareText,
     ],
     [
       "Open the JotDown extension",
-      "Choose the suggested subject and check the simulated connection status.",
+      "Choose a subject for the lecture and allow Chrome to share the Meet tab audio.",
       MonitorPlay,
     ],
     [
@@ -4419,11 +4526,11 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
   const faqs = [
     [
       "What does JotDown capture?",
-      "Shared lecture slides, Meet caption text, timestamps, and the bookmarks you add during a session.",
+      "Shared slides, Meet caption text, timestamps, bookmarks, and Meet tab audio for on-device Whisper transcription.",
     ],
     [
-      "What is not captured?",
-      "The prototype does not capture real audio, video, microphones, private chat, or participant cameras.",
+      "What permission do I need?",
+      "Confirm instructor consent and allow Chrome to share the Meet tab audio.",
     ],
     [
       "Where is my data stored?",
@@ -4431,11 +4538,11 @@ function GettingStarted({ onStart, onComplete }: { onStart: () => void; onComple
     ],
     [
       "What happens when captions are unavailable?",
-      "Transcript capture may be unavailable. A local Whisper-Tiny WebGPU/WASM fallback is proposed, but is simulated here.",
+      "When tab audio is available, on-device Whisper can transcribe clear speech alongside Meet captions.",
     ],
     [
       "Does JotDown use cloud AI?",
-      "No required cloud AI. Proposed polishing runs on-device; this prototype transparently simulates that work.",
+      "Whisper transcription and note polishing run on your device.",
     ],
     [
       "Can I edit generated notes?",
@@ -4726,17 +4833,6 @@ function PrivacyPage({
                 <h2>Permissions & Capture</h2>
               </div>
               <Settings2 size={22} />
-            </div>
-            <div className="drawer-field">
-              <span>Caption source preference</span>
-              <CustomSelect
-                value="meet"
-                onChange={() => {}}
-                options={[
-                  { value: "meet", label: "Google Meet live captions" },
-                  { value: "local", label: "Local Whisper fallback (Phase 4)" },
-                ]}
-              />
             </div>
             <div className="setting-row">
               <span>

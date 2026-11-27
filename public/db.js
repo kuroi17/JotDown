@@ -79,11 +79,38 @@ const JotDownDB = (() => {
     await txDone(tx);
   }
 
-  async function putBookmark(bookmark) {
+  async function getSlideBookmarks(lectureId, slideId) {
+    const db = await open();
+    const tx = db.transaction("bookmarks", "readonly");
+    const bookmarks = await reqToPromise(tx.objectStore("bookmarks").getAll());
+    await txDone(tx);
+    return bookmarks.filter((bookmark) => bookmark.lectureId === lectureId && bookmark.slideId === slideId);
+  }
+
+  async function saveBookmarkNote(bookmark, createIfMissing) {
     const db = await open();
     const tx = db.transaction("bookmarks", "readwrite");
-    tx.objectStore("bookmarks").put(bookmark);
+    const store = tx.objectStore("bookmarks");
+    const existing = await reqToPromise(store.get(bookmark.id));
+    const matches = existing?.lectureId === bookmark.lectureId && existing.slideId === bookmark.slideId;
+    let saved;
+    if (matches || (!existing && createIfMissing)) {
+      saved = { ...(existing || bookmark), note: bookmark.note };
+      store.put(saved);
+    }
     await txDone(tx);
+    return saved;
+  }
+
+  async function deleteSlideBookmark(lectureId, slideId, bookmarkId) {
+    const db = await open();
+    const tx = db.transaction("bookmarks", "readwrite");
+    const store = tx.objectStore("bookmarks");
+    const bookmark = await reqToPromise(store.get(bookmarkId));
+    const matches = bookmark?.lectureId === lectureId && bookmark.slideId === slideId;
+    if (matches) store.delete(bookmarkId);
+    await txDone(tx);
+    return matches;
   }
 
   async function saveSlideAudioBlob(slideId, lectureId, blob, mimeType, durationSec) {
@@ -122,7 +149,9 @@ const JotDownDB = (() => {
     open,
     getLecture,
     putLecture,
-    putBookmark,
+    getSlideBookmarks,
+    saveBookmarkNote,
+    deleteSlideBookmark,
     saveSlideAudioBlob,
     broadcastSync,
   };

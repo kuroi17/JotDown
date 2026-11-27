@@ -12,8 +12,11 @@ export type Transcript = {
   speaker: string;
   avatarUrl?: string | null;
   text: string;
+  correctedText?: string;
   source?: "meet" | "whisper-verified" | "whisper-fallback";
 };
+
+export type QuickNote = { id: string; text: string; time: string };
 
 export type Slide = {
   id: string;
@@ -23,12 +26,19 @@ export type Slide = {
   kicker: string;
   points: string[];
   transcript: Transcript[];
+  whisperCompared?: boolean;
   polished: string;
   originalPolished: string;
   personal: string;
+  quickNote?: { text: string; time: string };
+  quickNotes?: QuickNote[];
   theme: "violet" | "teal" | "blue" | "warm";
   imageDataUrl?: string;
 };
+
+export function getSlideQuickNotes(slide: Slide): QuickNote[] {
+  return slide.quickNotes ?? (slide.quickNote ? [{ ...slide.quickNote, id: "legacy-quick-note" }] : []);
+}
 
 export type Lecture = {
   id: string;
@@ -63,6 +73,7 @@ export type Bookmark = {
   category: "Exam Tips" | "Definitions" | "Questions";
   timestamp: string;
   excerpt: string;
+  note?: string;
 };
 
 export type Appearance = {
