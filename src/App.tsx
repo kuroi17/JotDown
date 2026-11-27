@@ -5,11 +5,9 @@ import {
   Button,
   cx,
   EmptyState,
-  formatDate,
   LEGACY_STORAGE_KEY,
   Logo,
   navGroups,
-  stripHtml,
   type Page,
   type Toast,
 } from "./components/DashboardPrimitives";
@@ -76,6 +74,7 @@ function App() {
     arrivedFromCapture ? { message: "Lecture saved locally and ready to review." } : null,
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sharedIncomingCount, setSharedIncomingCount] = useState(0);
 
   const hydratedRef = useRef(false);
   const liveLectureIdRef = useRef<string | null>(null);
@@ -456,7 +455,7 @@ function App() {
     library: activeLectures.length,
     search: 0,
     bookmarks: bookmarks.length,
-    shared: 0,
+    shared: sharedIncomingCount,
     settings: 0,
   };
 
@@ -595,27 +594,24 @@ function App() {
           </div>
           <div hidden={page !== "shared"}>
             <SharedSpace
+              lectures={activeLectures}
+              folders={folders}
               onLibrary={() => navigate("library")}
-              onReviewerChange={() => {}}
-              libraryLectures={activeLectures.map((item) => {
-                const folderName = folders.find((f) => f.id === item.folderId)?.name;
-                const firstSlide = item.slides[0];
-                const rawExcerpt =
-                  firstSlide?.transcript?.[0]?.text ||
-                  (firstSlide?.polished ? stripHtml(firstSlide.polished).trim() : "") ||
-                  "Saved locally in My Library.";
-
-                return {
-                  title: item.title,
-                  date: formatDate(item.date),
-                  duration: item.duration,
-                  course: folderName || "Recordings",
-                  excerpt: rawExcerpt,
-                };
-              })}
-              folders={folders.map((folder) =>
-                folder.description ? `${folder.name} — ${folder.description}` : folder.name,
-              )}
+              onOpenLecture={(nextId) => openLecture(nextId)}
+              onReceiveLecture={(receivedLecture, fromName) => {
+                setLectures((prev) => [receivedLecture, ...prev]);
+                setToast({
+                  message: `Received "${receivedLecture.title}" from ${fromName} — saved in My Library.`,
+                  action: "Open",
+                  onAction: () => {
+                    setLectureId(receivedLecture.id);
+                    setSlideId(receivedLecture.slides[0]?.id || "");
+                    setReviewOrigin("library");
+                    setPage("review");
+                  },
+                });
+              }}
+              onIncomingCountChange={setSharedIncomingCount}
             />
           </div>
           <div hidden={page !== "settings"}>

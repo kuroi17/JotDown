@@ -397,5 +397,31 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
   );
 });
 
+test("Shared Space WebRTC P2P engine enforces privacy-first scope and real pairing/transfer wiring", () => {
+  const peerSrc = fs.readFileSync(
+    path.join(ROOT, "src/p2p/sharedSpacePeer.ts"),
+    "utf8",
+  );
+  const sharedUiSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/SharedSpace.tsx"),
+    "utf8",
+  );
+  assert(
+    peerSrc.includes("SharedSpacePeerManager") &&
+      peerSrc.includes("LECTURE_CHUNK_START") &&
+      peerSrc.includes("LECTURE_CHUNK_END") &&
+      peerSrc.includes('personal: scope === "full" ? slide.personal || "" : ""') &&
+      peerSrc.includes("UNPOLISHED_PLACEHOLDER_HTML"),
+    "sharedSpacePeer.ts must implement chunked WebRTC transfer and strip personal/polished notes in raw scope",
+  );
+  assert(
+    sharedUiSrc.includes("SharedSpacePeerManager") &&
+      sharedUiSrc.includes("connectToCode") &&
+      sharedUiSrc.includes("onReceiveLecture") &&
+      !sharedUiSrc.includes("BIO 4826"),
+    "SharedSpace.tsx must use live WebRTC peer manager with no hardcoded BIO 4826 mock",
+  );
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);
 if (failed > 0) process.exit(1);
