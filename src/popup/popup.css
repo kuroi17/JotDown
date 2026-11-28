@@ -20,13 +20,13 @@
   --popup-description-size: 14px;
   --popup-label-size: 12px;
   --popup-padding-block: 16px;
-  --popup-gap: 13px;
-  --popup-mascot-height: 127px;
-  --popup-mascot-size: 147px;
-  --popup-button-height: 46px;
+  --popup-gap: 7px;
+  --popup-mascot-height: 98px;
+  --popup-mascot-size: 135px;
+  --popup-button-height: 40px;
   --privacy-icon-size: 44px;
   --privacy-card-padding: 8px;
-  --privacy-card-gap: 8px;
+  --privacy-card-gap: 6px;
   --permission-gap: 17px;
 }
 
