@@ -218,6 +218,8 @@ export function buildShareableLecture(lecture: Lecture, scope: ShareScope): Lect
       id: `${receivedId}-s${idx + 1}-t${segIdx + 1}`,
     })),
     personal: scope === "full" ? slide.personal || "" : "",
+    quickNote: scope === "full" ? slide.quickNote : undefined,
+    quickNotes: scope === "full" ? slide.quickNotes : undefined,
     polished: scope === "full" ? slide.polished || UNPOLISHED_PLACEHOLDER_HTML : UNPOLISHED_PLACEHOLDER_HTML,
   }));
 
@@ -250,6 +252,10 @@ export function estimateLectureShareSize(lecture: Lecture, scope: ShareScope) {
     }
     if (scope === "full") {
       personalBytes += enc.encode(slide.personal || "").length;
+      personalBytes += enc.encode(slide.quickNote?.text || "").length;
+      for (const note of slide.quickNotes || []) {
+        personalBytes += enc.encode(note.text).length;
+      }
       polishedBytes += enc.encode(slide.polished || "").length;
     }
   }

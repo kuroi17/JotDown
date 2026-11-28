@@ -6,7 +6,7 @@ import meetIcon from "./google-meet.png";
 const DEFAULT_SUBJECT = "Computer science";
 const MEET_REQUIRED = "Open an active Google Meet tab to start capture.";
 const CAPTURE_START_ERROR = "Could not start capture. Refresh the Meet tab and try again.";
-const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
+const NOTICE = "I’m capturing captions, shared slides, and tab audio with JotDown for personal study. Audio is transcribed on this device.";
 const PREVIEW_STORAGE = "jotdown-extension-state";
 
 type CaptureState = {
@@ -40,6 +40,7 @@ function getHostname(url?: string) {
 
 export default function Popup() {
   const extension = typeof chrome !== "undefined" && Boolean(chrome.storage?.local && chrome.tabs);
+  const [interfaceReady, setInterfaceReady] = useState(!extension);
   const [state, setState] = useState<CaptureState | null>(null);
   const [tab, setTab] = useState<ActiveTab | null>(null);
   const [recordingTab, setRecordingTab] = useState<ActiveTab | null>(null);
@@ -86,13 +87,19 @@ export default function Popup() {
     };
     chrome.storage.onChanged.addListener(onStorageChange);
     chrome.tabs.onUpdated.addListener(onTabUpdated);
-    chrome.storage.local.get(STATE_KEYS).then((saved: CaptureState) => {
+    chrome.storage.local.get(STATE_KEYS).then(async (saved: CaptureState) => {
+      if (disposed) return;
+      if (saved.isCapturing && typeof saved.capturingTabId === "number") {
+        await chrome.tabs.sendMessage(saved.capturingTabId, { action: "CLOSE_LIVE_PREVIEW" }).catch(() => {});
+      }
       if (!disposed) setState((updated) => ({ ...saved, ...updated }));
     }).catch(() => {
       if (!disposed) {
         setState((updated) => updated ?? {});
         setError("Could not load JotDown settings. Reopen the popup to try again.");
       }
+    }).finally(() => {
+      if (!disposed) setInterfaceReady(true);
     });
     chrome.tabs.query({ active: true, currentWindow: true }).then(async ([activeTab]: ActiveTab[]) => {
       if (disposed) return;
@@ -174,7 +181,10 @@ export default function Popup() {
     audioAutoRequestedRef.current = lectureId;
     chrome.runtime
       .sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId })
-      .catch(() => {});
+      .then((result: { status?: string } | undefined) => {
+        if (result?.status !== "active") setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
+      })
+      .catch(() => setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect."));
   }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, state?.whisperMode]);
 
   async function saveSubject(subject: string) {
@@ -295,6 +305,8 @@ export default function Popup() {
     window.close();
   }
 
+  if (!interfaceReady) return null;
+
   let mood: JotMood = isMeet ? "ready" : "idle";
   if (showingOnboarding) mood = "idle";
   else if (isActive) mood = state?.isPaused ? "paused" : "listening";
@@ -362,12 +374,6 @@ export default function Popup() {
           </div>
 
           <div className="capture-card recording-status">
-            <div className="tab-heading">
-              <span>Status</span>
-              <span className="meet-badge recording-badge" data-paused={Boolean(state?.isPaused)}>
-                {state?.isPaused ? "Paused" : "Recording"}
-              </span>
-            </div>
             <div className="tab-details">
               <img src={meetIcon} alt="" width="27" height="22" />
               <div><strong>Google Meet</strong><p title={recordingAddress}>{recordingAddress}</p></div>
@@ -408,7 +414,7 @@ export default function Popup() {
               <span className="privacy-icon"><MessageSquareText size={24} aria-hidden="true" /></span>
               <div>
                 <h3>Captured</h3>
-                <p>Live captions and shared slides from the meeting.</p>
+                <p>JotDown enables Meet captions, hides them during capture, and saves their text and shared slides. Captions become visible again when you stop.</p>
               </div>
             </section>
             <section>
@@ -421,8 +427,8 @@ export default function Popup() {
             <section>
               <span className="privacy-icon"><Database size={24} aria-hidden="true" /></span>
               <div>
-                <h3>Stored locally</h3>
-                <p>Captures and notes are processed on this device.</p>
+                <h3>Processed locally</h3>
+                <p>Allow Chrome to share the Meet tab audio. On-device Whisper compares the speech with Meet captions and preserves the original text.</p>
               </div>
             </section>
           </div>

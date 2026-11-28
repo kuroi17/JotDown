@@ -173,7 +173,16 @@ export const syncLectures = (lectures: Lecture[]) => upsertStore("lectures", lec
 export const getAllBookmarks = () => getAllFromStore<Bookmark>("bookmarks");
 export const putBookmark = (bookmark: Bookmark) => putOne("bookmarks", bookmark);
 export const deleteBookmark = (id: string) => deleteOne("bookmarks", id);
-export const syncBookmarks = (bookmarks: Bookmark[]) => replaceStore("bookmarks", bookmarks);
+
+export async function updateBookmarkNote(id: string, note: string): Promise<boolean> {
+  const db = await openDb();
+  const tx = db.transaction("bookmarks", "readwrite");
+  const store = tx.objectStore("bookmarks");
+  const bookmark = await reqToPromise<Bookmark | undefined>(store.get(id));
+  if (bookmark) store.put({ ...bookmark, note });
+  await txDone(tx);
+  return Boolean(bookmark);
+}
 
 // --- Folders ---
 export const getAllFolders = () => getAllFromStore<LibraryFolder>("folders");

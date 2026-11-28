@@ -41,63 +41,19 @@ export function isWhisperHallucination(raw: string): boolean {
   return false;
 }
 
-function normalizeWords(text: string): string[] {
-  return (text || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-}
+declare const chrome: any;
 
-/**
- * Additive, non-destructive merge: keeps 100% of original Google Meet raw caption segments
- * untouched and appends/refreshes a Whisper audio segment only when Whisper captured valid,
- * non-hallucinated speech with additional words (or when Meet captions are absent).
- */
-export function mergeWhisperIntoSlideTranscript(
-  existing: TranscriptSegment[],
-  whisperText: string,
-  fallbackTime: string,
-  fallbackInstructor?: string,
-): TranscriptSegment[] | null {
-  const cleaned = (whisperText || "").replace(/\s+/g, " ").trim();
-  if (isWhisperHallucination(cleaned)) return null;
-
-  const rawMeetSegs = (existing || []).filter(
-    (seg) => seg.source !== "whisper-verified" && seg.source !== "whisper-fallback",
-  );
-  const meetCombined = rawMeetSegs.map((s) => s.text || "").join(" ");
-  const meetWords = normalizeWords(meetCombined);
-  const whisperWords = normalizeWords(cleaned);
-
-  if (rawMeetSegs.length > 0) {
-    if (meetWords.length >= 8 && whisperWords.length < 4) return null;
-    if (meetWords.join(" ") === whisperWords.join(" ")) return null;
-  }
-
-  const existingNamed = existing.find(
-    (seg) =>
-      seg.speaker &&
-      seg.speaker !== "Speaker" &&
-      seg.speaker !== "Speaker (Audio)" &&
-      seg.speaker !== "Speaker (Whisper)",
-  );
-  const speaker =
-    existingNamed?.speaker ||
-    (fallbackInstructor && fallbackInstructor !== "Google Meet" ? fallbackInstructor : "Speaker");
-  const avatarUrl = existingNamed?.avatarUrl || null;
-  const segTime = rawMeetSegs[0]?.time || existing[0]?.time || fallbackTime || "00:00";
-
-  const verifiedSegment: TranscriptSegment = {
-    id: `whisper-verified-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    time: segTime,
-    speaker,
-    avatarUrl,
-    text: cleaned,
-    source: "whisper-verified",
-  };
-
-  return [...rawMeetSegs, verifiedSegment];
+export async function saveWhisperComparison(
+  lectureId: string,
+  slideId: string,
+  text: string,
+): Promise<TranscriptSegment[] | null> {
+  const result = await chrome.runtime.sendMessage({
+    action: "APPLY_SLIDE_WHISPER_TRANSCRIPT", lectureId, slideId, text,
+  });
+  if (result?.status === "ignored-hallucination") return null;
+  if (result?.status !== "saved") throw new Error("Could not save the transcription comparison.");
+  return result.transcript;
 }
 
 let whisperWorker: Worker | null = null;

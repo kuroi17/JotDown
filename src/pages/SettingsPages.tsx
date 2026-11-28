@@ -51,7 +51,7 @@ import {
   type Lecture,
   type LibraryFolder,
 } from "../data";
-import { exportBackupJson, type LocalAiModelId, type WhisperMode } from "../db/jotdownDb";
+import { exportBackupJson, type LocalAiModelId } from "../db/jotdownDb";
 
 export function SettingsPage({
   lectures,
@@ -59,9 +59,7 @@ export function SettingsPage({
   folders,
   appearance,
   aiModel,
-  whisperMode,
   onAiModelChange,
-  onWhisperModeChange,
   onRestore,
   onChange,
   toast,
@@ -71,9 +69,7 @@ export function SettingsPage({
   folders: LibraryFolder[];
   appearance: Appearance;
   aiModel: LocalAiModelId;
-  whisperMode: WhisperMode;
   onAiModelChange: (model: LocalAiModelId) => void;
-  onWhisperModeChange: (mode: WhisperMode) => void;
   onRestore: (data: StoredState) => void;
   onChange: (lectures: Lecture[]) => void;
   toast: (toast: Toast) => void;
@@ -129,25 +125,6 @@ export function SettingsPage({
               ]}
             />
           </div>
-          <div className="settings-row">
-            <div>
-              <strong>Automatic Taglish Whisper + Local AI</strong>
-              <p>
-                Automatically transcribes completed slides with on-device Whisper Base (preserves
-                Taglish + Meet speaker photos) and polishes notes locally in the background.
-              </p>
-            </div>
-            <CustomSelect
-              value={whisperMode}
-              onChange={(val) => onWhisperModeChange(val as WhisperMode)}
-              options={[
-                { value: "auto", label: "Automatic (WebGPU Live / CPU Post-Lecture)" },
-                { value: "live", label: "Always Live per Slide" },
-                { value: "post", label: "Post-Lecture Auto-Finish Only" },
-                { value: "off", label: "Off (Google Meet captions only)" },
-              ]}
-            />
-          </div>
         </div>
       )}
     </div>
@@ -158,13 +135,13 @@ export function GettingStarted({ onStart, onComplete }: { onStart: () => void; o
   const [openFaq, setOpenFaq] = useState(0);
   const steps = [
     [
-      "Enable Google Meet captions",
-      "Turn on captions so JotDown can use the visible lecture text as its primary source.",
+      "Automatic Meet captions",
+      "JotDown enables and hides Meet captions during capture. Their text is saved and captions become visible again when you stop.",
       MessageSquareText,
     ],
     [
       "Open the JotDown extension",
-      "Choose the suggested subject and check the simulated connection status.",
+      "Choose a subject for the lecture and allow Chrome to share the Meet tab audio.",
       MonitorPlay,
     ],
     [
@@ -181,11 +158,11 @@ export function GettingStarted({ onStart, onComplete }: { onStart: () => void; o
   const faqs = [
     [
       "What does JotDown capture?",
-      "Shared lecture slides, Meet caption text, timestamps, and the bookmarks you add during a session.",
+      "Shared slides, Meet caption text, timestamps, bookmarks, and Meet tab audio for on-device Whisper transcription.",
     ],
     [
-      "What is not captured?",
-      "The prototype does not capture real audio, video, microphones, private chat, or participant cameras.",
+      "What permission do I need?",
+      "Confirm instructor consent and allow Chrome to share the Meet tab audio.",
     ],
     [
       "Where is my data stored?",
@@ -193,11 +170,11 @@ export function GettingStarted({ onStart, onComplete }: { onStart: () => void; o
     ],
     [
       "What happens when captions are unavailable?",
-      "Transcript capture may be unavailable. A local Whisper-Tiny WebGPU/WASM fallback is proposed, but is simulated here.",
+      "When tab audio is available, on-device Whisper can transcribe clear speech alongside Meet captions.",
     ],
     [
       "Does JotDown use cloud AI?",
-      "No required cloud AI. Proposed polishing runs on-device; this prototype transparently simulates that work.",
+      "Whisper transcription and note polishing run on your device.",
     ],
     [
       "Can I edit generated notes?",
@@ -343,6 +320,8 @@ export function GettingStarted({ onStart, onComplete }: { onStart: () => void; o
   );
 }
 
+// CaptureFlow removed from dashboard; capture is managed via the Chrome Extension popup & floating indicator.
+
 export function PrivacyPage({
   lectures,
   bookmarks,
@@ -486,17 +465,6 @@ export function PrivacyPage({
                 <h2>Permissions & Capture</h2>
               </div>
               <Settings2 size={22} />
-            </div>
-            <div className="drawer-field">
-              <span>Caption source preference</span>
-              <CustomSelect
-                value="meet"
-                onChange={() => {}}
-                options={[
-                  { value: "meet", label: "Google Meet live captions" },
-                  { value: "local", label: "Local Whisper fallback (Phase 4)" },
-                ]}
-              />
             </div>
             <div className="setting-row">
               <span>

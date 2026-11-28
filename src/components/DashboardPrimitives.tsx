@@ -216,10 +216,12 @@ export function Modal({
   children,
   onClose,
   width = "560px",
+  labelledBy,
 }: {
   children: ReactNode;
   onClose?: () => void;
   width?: string;
+  labelledBy?: string;
 }) {
   return (
     <div
@@ -227,7 +229,7 @@ export function Modal({
       role="presentation"
       onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}
     >
-      <div className="modal-card" style={{ maxWidth: width }} role="dialog" aria-modal="true">
+      <div className="modal-card" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
         {onClose && (
           <button className="icon-btn modal-close" onClick={onClose} aria-label="Close dialog">
             <X size={19} />

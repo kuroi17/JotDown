@@ -143,42 +143,7 @@ test("64x36 mean-centered diff detects same-template text slide transition (~12%
   assert.equal(diffApi.isSlideChanged(slideA, slideB), true);
 });
 
-// 3. UI noise filtering in public/content.js
-const ignoredMatch = contentSrc.match(
-  /const IGNORED_CAPTION_STRINGS = new Set\(\[[\s\S]*?\]\);/,
-);
-const isIgnoredFnMatch = contentSrc.match(
-  /function isIgnoredUiText\(text\) \{[\s\S]*?\n  \}/,
-);
-assert(
-  ignoredMatch && isIgnoredFnMatch,
-  "Could not locate isIgnoredUiText in public/content.js",
-);
-const isIgnoredUiText = new Function(
-  ignoredMatch[0] + "\n" + isIgnoredFnMatch[0] + "\nreturn isIgnoredUiText;",
-)();
-
-test("UI caption noise filter blocks Meet icon strings ('language', 'closed_caption', 'Jump to bottom')", () => {
-  for (const noise of [
-    "language",
-    "closed_caption",
-    "Jump to bottom",
-    "arrow_downward",
-    "Turn off captions",
-  ]) {
-    assert.equal(
-      isIgnoredUiText(noise),
-      true,
-      `Expected "${noise}" to be ignored`,
-    );
-  }
-  assert.equal(
-    isIgnoredUiText("A t-test compares the means of two groups."),
-    false,
-  );
-});
-
-// 4. Syntax & dist artifact integrity check
+// 3. Syntax & dist artifact integrity check
 test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bundles", () => {
   for (const f of [
     ...CONTENT_SCRIPT_FILES,
@@ -334,18 +299,34 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   assert(
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
       appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
-      appSrc.includes("mergeWhisperIntoSlideTranscript") &&
-      appSrc.includes("Verify Audio with Whisper") &&
+      appSrc.includes("saveWhisperComparison") &&
+      appSrc.includes("Retry Local Transcription") &&
       !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
       appSrc.includes("document.title = safePdfTitle") &&
       appSrc.includes("formatSlideHeading"),
-    "Dashboard must use additive mergeWhisperIntoSlideTranscript, preserve Verify Audio with Whisper, apply Appearance on Raw Transcript, and use unified lectureExport with lecture title PDF naming",
+    "Lecture Review must compare audio with captions, offer a retry, apply Appearance to the raw transcript, and use unified lecture exports",
   );
   const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
   assert(
     popupSrc.includes("START_AUDIO_FALLBACK"),
     "Popup.tsx must auto-attach Whisper tab audio when opened during an active Workflow 1 recording",
   );
+});
+
+test("Whisper comparison requires matching context and preserves original captions", () => {
+  const from = bgSrc.indexOf("function captionTokens(");
+  const to = bgSrc.indexOf("function toggleMeetBackgroundKeepAlive(", from);
+  assert(from >= 0 && to > from);
+  const compare = new Function(bgSrc.slice(from, to) + "return compareMeetCaptions;")();
+  const text = "We are going to estimatte the population mean.";
+  const original = { id: "one", time: "00:03", speaker: "Instructor", text };
+  const spoken = "We are going to estimate the population mean.";
+  assert.deepEqual(compare([original], spoken), [{ ...original, correctedText: spoken }]);
+  assert.deepEqual(compare([original], "We are going to explain the population mean."), [original]);
+  assert.deepEqual(compare([original], "Today they estimate the population mean."), [original]);
+  assert.deepEqual(compare([original], `${spoken} ${spoken}`), [original]);
+  assert.deepEqual(compare([original, { ...original, id: "two" }], spoken), [original, { ...original, id: "two" }]);
+  assert.equal(original.text, text);
 });
 
 test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across manifest, background, and content", () => {
@@ -380,13 +361,14 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
     contentSrc.includes("startMeetJoinWatcher") &&
       contentSrc.includes("jotdown-meet-prompt") &&
       contentSrc.includes("DISMISS_MEET_PROMPT") &&
-      contentSrc.includes("autoCaptionTriggeredRoom") &&
-      contentSrc.includes("ensureMeetCaptionsEnabled({ allowIdle: true })") &&
+      contentSrc.includes("maskMeetCaptions(document)") &&
+      contentSrc.includes("ensureMeetCaptionsEnabled()") &&
+      contentSrc.includes("restoreCaptionVisibility()") &&
       contentSrc.includes("persistMeetPromptSubject") &&
       !contentSrc.includes("prompt-btn-dashboard") &&
-      /<button[^>]*id="jotdown-caption-hint"/.test(contentSrc) &&
+      !contentSrc.includes("jotdown-caption-hint") &&
       contentSrc.includes("startLocalTabAudioCapture"),
-    "content.js missing single-modal Workflow 1 & 2, idle auto-caption, clickable Whisper button, or direct tab audio capture",
+    "Content script must enable and hide captions during capture, restore visibility, and attach tab audio automatically",
   );
   assert(
     bgSrc.includes("MEET_CALL_STATUS") &&
@@ -411,6 +393,8 @@ test("Shared Space WebRTC P2P engine enforces privacy-first scope and real pairi
       peerSrc.includes("LECTURE_CHUNK_START") &&
       peerSrc.includes("LECTURE_CHUNK_END") &&
       peerSrc.includes('personal: scope === "full" ? slide.personal || "" : ""') &&
+      peerSrc.includes('quickNote: scope === "full" ? slide.quickNote : undefined') &&
+      peerSrc.includes('quickNotes: scope === "full" ? slide.quickNotes : undefined') &&
       peerSrc.includes("UNPOLISHED_PLACEHOLDER_HTML"),
     "sharedSpacePeer.ts must implement chunked WebRTC transfer and strip personal/polished notes in raw scope",
   );

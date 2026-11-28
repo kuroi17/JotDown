@@ -24,7 +24,11 @@
   html {
     background: #f8fafc;
     color: var(--navy);
+    caret-color: transparent;
     font-family: var(--font-body);
+  }
+  :is(input, textarea, [contenteditable]):read-write {
+    caret-color: auto;
   }
   body {
     min-width: 320px;
@@ -840,6 +844,36 @@
   min-height: 300px;
   outline: none;
   padding: 0 5px;
+}
+.review-quick-note {
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--lavender);
+  font-size: 13px;
+}
+.review-quick-note form {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.review-quick-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.review-quick-note textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--surface);
+  font: inherit;
 }
 .editable-note:empty::before {
   content: attr(data-placeholder);
@@ -2729,10 +2763,50 @@ select {
   color: #666879;
   line-height: 1.5;
 }
+.bookmark-copy .bookmark-note {
+  margin-top: 6px;
+  color: var(--navy);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .bookmark-actions {
   display: flex;
   align-items: center;
   gap: 5px;
+}
+.bookmark-note-editor {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+}
+.bookmark-note-editor h2 {
+  padding-right: 32px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.bookmark-note-editor textarea {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--lavender);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.bookmark-note-editor textarea:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+}
+.bookmark-note-editor > div {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.bookmark-note-error {
+  color: #9a294a;
+  font-size: 12px;
 }
 .welcome-modal {
   padding: 29px;

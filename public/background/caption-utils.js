@@ -13,8 +13,6 @@ const DEFAULT_STATE = {
   subject: "Computer science",
   whisperMode: "auto",
   audioFallbackActive: false,
-  liveWhisperActive: false,
-  whisperDevice: "wasm",
 };
 
 const CONTENT_SCRIPT_FILES = [
@@ -169,6 +167,10 @@ function inferSubjectId(subject) {
   return "it314";
 }
 
+function getSlideQuickNotes(slide) {
+  return slide.quickNotes ?? (slide.quickNote ? [{ ...slide.quickNote, id: "legacy-quick-note" }] : []);
+}
+
 function parseTimeToSec(timeStr) {
   if (!timeStr || typeof timeStr !== "string") return 0;
   const parts = timeStr.split(":").map((n) => Number(n) || 0);
@@ -208,6 +210,67 @@ function isWhisperHallucination(raw) {
   const words = norm.split(" ").filter(Boolean);
   if (words.length >= 4 && new Set(words).size / words.length < 0.25) return true;
   return false;
+}
+
+function captionTokens(text) {
+  return Array.from(text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)*/gu), (match) => ({
+    word: match[0],
+    key: match[0].normalize("NFC").toLowerCase().replace(/’/g, "'"),
+    offset: match.index,
+  }));
+}
+
+function captionContext(tokens, index) {
+  return [tokens[index - 2].key, tokens[index - 1].key, tokens[index + 1].key, tokens[index + 2].key].join(" ");
+}
+
+function isSupportedCaptionCorrection(original, candidate) {
+  if (original === candidate || Math.min(original.length, candidate.length) < 4) return false;
+  if (!/^\p{L}+$/u.test(original) || !/^\p{L}+$/u.test(candidate)) return false;
+
+  const [shorter, longer] = original.length <= candidate.length ? [original, candidate] : [candidate, original];
+  if (longer.length - shorter.length > 1) return false;
+  let firstDifference = 0;
+  while (firstDifference < shorter.length && shorter[firstDifference] === longer[firstDifference]) {
+    firstDifference++;
+  }
+  if (shorter.length === longer.length) {
+    return shorter.slice(firstDifference + 1) === longer.slice(firstDifference + 1);
+  }
+  return shorter.slice(firstDifference) === longer.slice(firstDifference + 1);
+}
+
+function compareMeetCaptions(rawCaptions, whisperText) {
+  const whisperTokens = captionTokens(whisperText);
+  const whisperContexts = new Map();
+  for (let i = 2; i < whisperTokens.length - 2; i++) {
+    const context = captionContext(whisperTokens, i);
+    whisperContexts.set(context, whisperContexts.has(context) ? null : whisperTokens[i]);
+  }
+  const captionRows = rawCaptions.map((caption) => captionTokens(caption.text));
+  const meetContexts = new Map();
+  for (const tokens of captionRows) {
+    for (let i = 2; i < tokens.length - 2; i++) {
+      const context = captionContext(tokens, i);
+      meetContexts.set(context, (meetContexts.get(context) || 0) + 1);
+    }
+  }
+
+  return rawCaptions.map((caption, row) => {
+    const tokens = captionRows[row];
+    let corrected = caption.text;
+    for (let i = tokens.length - 3; i >= 2; i--) {
+      const original = tokens[i];
+      const context = captionContext(tokens, i);
+      const candidate = whisperContexts.get(context);
+      if (!candidate || meetContexts.get(context) !== 1 || !isSupportedCaptionCorrection(original.key, candidate.key)) continue;
+      // Leave capitalized names and acronyms as captured.
+      if (original.word !== original.key || candidate.word !== candidate.key) continue;
+      corrected = corrected.slice(0, original.offset) + candidate.word + corrected.slice(original.offset + original.word.length);
+    }
+    const { correctedText: _oldCorrection, ...raw } = caption;
+    return corrected === raw.text ? raw : { ...raw, correctedText: corrected };
+  });
 }
 
 function toggleMeetBackgroundKeepAlive(tabId, enabled) {

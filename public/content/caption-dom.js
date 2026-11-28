@@ -2,33 +2,18 @@
 (function () {
   if (window.__JOTDOWN_CAPTION_DOM__) return;
 
-  const IGNORED_CAPTION_STRINGS = new Set([
-    "jump to bottom",
-    "arrow_downwardjump to bottom",
-    "arrow_downward jump to bottom",
-    "turn off captions",
-    "turn on captions",
-    "caption settings",
-    "open caption settings",
-    "settings",
-    "english",
-    "english (us)",
-    "english (uk)",
-    "font size",
-    "font color",
-    "format_size",
-    "arrow_downward",
-    "closed_caption",
-    "closed_caption_off",
-    "closed_caption_disabled",
-    "subtitles",
-    "language",
-    "text_fields",
-    "tune",
-    "circle",
-    "more_vert",
-  ]);
-
+  const MEET_CAPTION_REGIONS = '[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i]';
+  const MEET_CAPTION_CONTAINERS = '[jsname="dsyhDe"], .a4cQT, .iOzk7, [jsname="YSxPC"]';
+  const MEET_CAPTION_TURNS = ".nMcdL, .TBMuR, [data-speaker-id]";
+  const MEET_CAPTION_TEXT = '[jsname="tgaKEf"], .bh44bd, .ygicle, .VbkSUe';
+  const MEET_CAPTION_SPEAKER = ".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name], [data-name]";
+  const MEET_CAPTION_UI = [
+    '#jotdown-overlay-root, .gPfPb, button, select, option, input, textarea',
+    '[role="button"], [role="combobox"], [role="listbox"], [role="option"], [role="toolbar"]',
+    '[role="menu"], [role="menubar"], [role^="menuitem"], [role="dialog"], [role="alertdialog"]',
+    '[role="region"]:is([aria-label*="caption settings" i], [aria-label*="caption language" i])',
+    '.google-symbols, .google-material-icons, .material-icons, svg',
+  ].join(", ");
   function isMeetPage() {
     return window.location.hostname.includes("meet.google.com");
   }
@@ -72,59 +57,35 @@
     return docs;
   }
 
-  function isIgnoredUiText(text) {
-    const clean = (text || "").trim().toLowerCase().replace(/\s+/g, " ");
-    if (!clean || clean.length < 2) return true;
-    if (IGNORED_CAPTION_STRINGS.has(clean)) return true;
-    if (clean.includes("arrow_downward") || clean.includes("jump to bottom")) return true;
-    return false;
+  function captionElements(container, selector) {
+    const elements = Array.from(container.querySelectorAll(selector));
+    if (container.matches(selector)) elements.unshift(container);
+    return elements.filter((element) => !element.closest(MEET_CAPTION_UI));
   }
 
   function findCaptionContainers() {
     const found = new Set();
     const docs = getActiveDocuments();
 
+    const selector = isMeetPage()
+      ? MEET_CAPTION_REGIONS + ", " + MEET_CAPTION_CONTAINERS
+      : MEET_CAPTION_REGIONS;
     for (const doc of docs) {
-      const isPip = doc !== document;
-      const isHidden = Boolean(doc.hidden);
-      const winHeight = doc.defaultView?.innerHeight || window.innerHeight;
-      let docMatches = 0;
-
-      doc.querySelectorAll('[role="region"][aria-label*="Caption" i]').forEach((el) => {
-        if (!el.closest("#jotdown-overlay-root")) {
-          found.add(el);
-          docMatches++;
-        }
-      });
-
-      if (isMeetPage()) {
-        doc.querySelectorAll('[jsname="dsyhDe"], .a4cQT, .iOzk7, [jsname="YSxPC"]').forEach((el) => {
-          if (!el.closest("#jotdown-overlay-root")) {
-            found.add(el);
-            docMatches++;
-          }
-        });
+      const containers = captionElements(doc.documentElement, selector);
+      if (containers.length) {
+        containers.forEach((container) => found.add(container));
+        continue;
       }
 
-      if (docMatches === 0) {
-        doc.querySelectorAll('[aria-live="polite"]').forEach((el) => {
-          if (el.closest("#jotdown-overlay-root")) return;
-          if (isHidden || isPip) {
-            if ((el.textContent || "").trim().length >= 2) {
-              found.add(el);
-              docMatches++;
-            }
-            return;
-          }
-          const rect = el.getBoundingClientRect();
-          if (rect.width >= 180 && rect.height >= 20 && rect.bottom > winHeight * 0.4) {
-            found.add(el);
-            docMatches++;
-          }
-        });
+      // Meet also uses polite live regions for UI announcements. Require caption markup.
+      for (const region of captionElements(doc.documentElement, '[aria-live="polite"]')) {
+        if (captionElements(region, ".nMcdL, .TBMuR, " + MEET_CAPTION_TEXT).length) {
+          found.add(region);
+        }
       }
     }
 
+    // Filter out nested containers so we never process both parent and child
     const list = Array.from(found);
     return list.filter((el) => !list.some((other) => other !== el && other.contains(el)));
   }
@@ -201,18 +162,20 @@
 
   function isMeetCaptionsRegionVisible(docs) {
     for (const doc of docs) {
-      const regions = doc.querySelectorAll(
-        '[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i], .a4cQT'
-      );
+      const regions = doc.querySelectorAll(MEET_CAPTION_REGIONS + ", .a4cQT");
       for (const el of regions) {
-        if (el.closest("#jotdown-overlay-root")) continue;
-        if (!isElementVisiblyRendered(el, doc)) continue;
+        if (el.closest(MEET_CAPTION_UI)) continue;
+        // Our visual masking keeps caption layout and DOM text available.
+        const style = doc.defaultView?.getComputedStyle(el);
+        if (style?.display === "none" || style?.visibility === "hidden") continue;
         const rect = el.getBoundingClientRect();
         if (rect.width <= 40 || rect.height <= 16) continue;
+        // Never mistake the 2026 Meet "Turn on captions | Translate speech" sub-bar for active captions!
         const rawText = (el.innerText || el.textContent || "").toLowerCase();
         if (rawText.includes("turn on captions") || rawText.includes("translate speech")) {
           continue;
         }
+        // Require either a real caption block inside OR a caption region with non-empty content/height
         if (
           el.querySelector(".nMcdL, .TBMuR, .iOzk7, .ygicle, [data-speaker-id]") ||
           rawText.trim().length > 0 ||
@@ -520,108 +483,49 @@
     );
   }
 
+  function outermostCaptionElements(elements) {
+    return elements.filter((element) =>
+      !elements.some((other) => other !== element && other.contains(element))
+    );
+  }
+
+  function readCaptionText(root) {
+    // Keep spoken text intact and skip control and speaker-label subtrees by structure.
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+      if (node.nodeType === Node.TEXT_NODE || node.nodeName === "BR") return NodeFilter.FILTER_ACCEPT;
+      return node.matches(MEET_CAPTION_UI + ", " + MEET_CAPTION_SPEAKER)
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_SKIP;
+    });
+    let text = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      text += node.nodeName === "BR" ? " " : node.nodeValue;
+    }
+    return text;
+  }
+
   function extractCaptionEntries(container) {
     const entries = [];
-
-    const turnBlocks = Array.from(container.querySelectorAll(".nMcdL, .TBMuR, [data-speaker-id]"));
-    const rawBlocks =
-      turnBlocks.length > 0
-        ? turnBlocks
-        : Array.from(container.querySelectorAll('[jsname="tgaKEf"], .bh44bd, .ygicle'));
-
-    const blocks = rawBlocks.filter(
-      (b) => !rawBlocks.some((other) => other !== b && other.contains(b))
+    const turns = captionElements(container, MEET_CAPTION_TURNS).filter((turn) =>
+      turn.matches(".nMcdL, .TBMuR") || captionElements(turn, MEET_CAPTION_TEXT + ", " + MEET_CAPTION_SPEAKER).length
     );
+    const blocks = outermostCaptionElements(turns.length ? turns : captionElements(container, MEET_CAPTION_TEXT));
 
-    if (blocks.length > 0) {
-      blocks.forEach((block) => {
-        const wrapper = turnBlocks.length > 0 ? block : block.parentElement || block;
-        let speaker = "Speaker";
-        let avatarUrl = null;
+    for (const block of blocks) {
+      const bodies = outermostCaptionElements(captionElements(block, MEET_CAPTION_TEXT));
+      const text = (bodies.length ? bodies : [block]).map(readCaptionText).join(" ").replace(/\s+/g, " ").trim();
+      if (!text) continue;
 
-        const imgEl = wrapper.querySelector("img");
-        if (imgEl) {
-          const alt = (imgEl.getAttribute("alt") || "").trim();
-          if (alt && alt.toLowerCase() !== "profile photo" && alt.toLowerCase() !== "avatar") {
-            speaker = alt;
-          }
-          if (imgEl.src && !imgEl.src.startsWith("data:")) {
-            avatarUrl = imgEl.src;
-          }
-        }
-
-        const nameEl = wrapper.querySelector(".NWpY1d, .zs7s8d, .KcIKyf, [data-self-name], [data-name]");
-        if (nameEl) {
-          const txt = (nameEl.textContent || "").trim();
-          if (txt && txt.length <= 50) {
-            speaker = txt;
-          }
-        }
-        speaker = speaker.trim() || "Speaker";
-
-        if (!avatarUrl) {
-          avatarUrl = resolveSpeakerAvatar(speaker, wrapper);
-        } else {
-          cacheSpeakerAvatar(speaker, avatarUrl);
-        }
-
-        const textEl =
-          turnBlocks.length > 0
-            ? block.querySelector('.ygicle, .VbkSUe, [jsname="tgaKEf"], .bh44bd')
-            : null;
-        const rawText = ((textEl ? textEl.textContent : block.textContent) || "")
-          .replace(/\s+/g, " ")
-          .trim();
-        const text =
-          !textEl && speaker !== "Speaker" && rawText.startsWith(speaker)
-            ? rawText.slice(speaker.length).trim()
-            : rawText;
-
-        if (!isIgnoredUiText(text)) {
-          entries.push({ node: block, speaker, avatarUrl, text });
-        }
-      });
-      return entries;
-    }
-
-    const directChildren = Array.from(container.children).filter(
-      (child) => child.tagName !== "BUTTON" && (child.textContent || "").trim().length > 0
-    );
-
-    for (const child of directChildren) {
-      const lines = (child.innerText || child.textContent || "")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !isIgnoredUiText(l));
-
-      if (lines.length === 0) continue;
-      let speaker = "Speaker";
-      let avatarUrl = null;
-      let text = "";
-      const imgInChild = child.querySelector("img");
-      if (imgInChild && imgInChild.src && !imgInChild.src.startsWith("data:")) {
-        avatarUrl = imgInChild.src;
-        const alt = (imgInChild.getAttribute("alt") || "").trim();
-        if (alt && alt.toLowerCase() !== "profile photo" && alt.toLowerCase() !== "avatar") {
-          speaker = alt;
-        }
-      }
-      if (lines.length >= 2 && lines[0].length <= 42) {
-        speaker = lines[0];
-        text = lines.slice(1).join(" ");
-      } else {
-        text = lines.join(" ");
-      }
-
-      if (!avatarUrl) {
-        avatarUrl = resolveSpeakerAvatar(speaker, child);
-      } else {
-        cacheSpeakerAvatar(speaker, avatarUrl);
-      }
-
-      if (!isIgnoredUiText(text)) {
-        entries.push({ node: child, speaker, avatarUrl, text });
-      }
+      const wrapper = turns.length ? block : block.parentElement || block;
+      const img = captionElements(wrapper, "img")[0];
+      const alt = (img?.getAttribute("alt") || "").trim();
+      const name = (captionElements(wrapper, MEET_CAPTION_SPEAKER)[0]?.textContent || "").trim();
+      let speaker = alt && !/^(profile photo|avatar)$/i.test(alt) ? alt : "Speaker";
+      if (name && name.length <= 50) speaker = name;
+      let avatarUrl = img?.src && !img.src.startsWith("data:") ? img.src : null;
+      if (avatarUrl) cacheSpeakerAvatar(speaker, avatarUrl);
+      else avatarUrl = resolveSpeakerAvatar(speaker, wrapper);
+      entries.push({ node: block, speaker, avatarUrl, text });
     }
 
     return entries;
@@ -858,11 +762,12 @@
   }
 
   window.__JOTDOWN_CAPTION_DOM__ = {
-    IGNORED_CAPTION_STRINGS,
+    MEET_CAPTION_REGIONS,
+    MEET_CAPTION_CONTAINERS,
+    MEET_CAPTION_UI,
     isMeetPage,
     getPipDocument,
     getActiveDocuments,
-    isIgnoredUiText,
     findCaptionContainers,
     cacheSpeakerAvatar,
     resolveSpeakerAvatar,

@@ -147,8 +147,8 @@ function buildSimulatedMeetHtml() {
     </div>
   </div>
 
-  <div id="captions-region" role="region" aria-label="Captions" class="captions-bar" style="display:none">
-    <div class="nMcdL"><div class="NWpY1d">Speaker</div><div class="ygicle">language</div></div>
+  <div id="captions-region" role="region" aria-label="Captions" class="captions-bar" style="display:none;opacity:0.8;pointer-events:auto">
+    <div><div role="listbox" aria-label="Caption language"><div role="option">English (Australia)</div></div></div>
   </div>
 
   <div class="toolbar" id="meet-toolbar" role="region" aria-label="Call controls">
@@ -314,8 +314,10 @@ async function startFromMeetPrompt(meetPage, subject) {
   const start = prompt.getByRole("button", { name: "Start Capture" });
   await start.waitFor();
   assert(await start.isDisabled(), "Meet capture should require instructor consent");
-  await prompt.getByRole("button", { name: "Edit subject" }).click();
   const input = prompt.locator("#prompt-subject-input");
+  assert.equal(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
+  await prompt.getByRole("button", { name: "Edit subject" }).click();
+  assert.notEqual(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
   await input.fill(subject);
   await input.press("Enter");
   await prompt.getByRole("checkbox").check();
@@ -329,6 +331,11 @@ async function runSimulatedE2E() {
   const executablePath = ensureChromiumExecutable();
   const tempProfile = fs.mkdtempSync(path.join(os.tmpdir(), "jotdown-e2e-"));
   const consoleErrors = [];
+  const profileDir = path.join(tempProfile, "Default");
+  fs.mkdirSync(profileDir);
+  fs.writeFileSync(path.join(profileDir, "Preferences"), JSON.stringify({
+    settings: { a11y: { caretbrowsing: { enabled: true } } },
+  }));
 
   const context = await chromium.launchPersistentContext(tempProfile, {
     headless: false,
@@ -365,15 +372,10 @@ async function runSimulatedE2E() {
     await meetPage.waitForTimeout(1800);
     console.log("[2/6] Opened simulated Google Meet lecture tab (4-slide beige deck + Material icon CC off)");
 
-    // Verify Workflow 1: Centered Anti-Forgot JotDown modal appears & captions auto-enable on Meet room arrival BEFORE accepting!
     await meetPage.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
     const promptTitle = await meetPage.locator("#jotdown-meet-prompt .meet-prompt-title").textContent();
     assert(promptTitle?.includes("Capture this lecture with JotDown"), `Unexpected prompt title: ${promptTitle}`);
-    await meetPage.waitForFunction(
-      () => window.__simState?.ccEnabled === true && document.getElementById("cc-btn")?.getAttribute("aria-expanded") === "false",
-      { timeout: 6000 },
-    );
-    console.log("      PASS: Centered Anti-Forgot modal appeared & Meet captions auto-enabled on arrival (before accepting modal)!");
+    assert.equal(await meetPage.evaluate(() => window.__simState.ccEnabled), false, "Leave Meet captions alone before consent");
 
     // Set whisperMode=off in extension storage (so E2E doesn't download 150MB Whisper model in temp profile),
     // then complete Workflow 1 DIRECTLY inside the centered Meet modal (edit subject, check consent, click Start Capture)!
@@ -393,20 +395,23 @@ async function runSimulatedE2E() {
     console.log("[3/6] Completed the three-step Meet prompt and started capture");
 
     // Verify opening the popup during capture shows the recording view.
-    const activePopup = await context.newPage();
-    await activePopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
-    await activePopup.getByRole("heading", { name: "Capturing your lecture…" }).waitFor({ timeout: 5000 });
-    assert.equal(await activePopup.locator(".jot-mascot").getAttribute("data-mood"), "listening");
-    await activePopup.locator(".recording-status .tab-details p").filter({ hasText: meetPage.url() }).waitFor({ timeout: 5000 });
+    const initialPopup = await context.newPage();
+    await initialPopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
+    await initialPopup.getByRole("heading", { name: "Capturing your lecture…" }).waitFor({ timeout: 5000 });
+    assert.equal(await initialPopup.locator(".jot-mascot").getAttribute("data-mood"), "listening");
+    await initialPopup.locator(".recording-status .tab-details p").filter({ hasText: meetPage.url() }).waitFor({ timeout: 5000 });
+    await initialPopup.close();
     await meetPage.bringToFront();
     console.log("      PASS: The recording popup opens directly with Jot listening.");
 
-    // Verify auto-enable Google Meet captions clicked live 2026 sub-bar button[jsname="RrG0hf"] AND closed the sub-bar!
-    await meetPage.waitForFunction(
-      () => window.__simState?.ccEnabled === true && document.getElementById("cc-btn")?.getAttribute("aria-expanded") === "false",
-      { timeout: 6000 },
-    );
-    console.log("      PASS: JotDown automatically enabled 2026 Google Meet captions & closed sub-bar cleanly!");
+    await meetPage.waitForFunction(() => {
+      const captionRegion = document.getElementById("captions-region");
+      return window.__simState?.ccEnabled === true &&
+        document.getElementById("cc-btn")?.getAttribute("aria-expanded") === "false" &&
+        getComputedStyle(captionRegion).opacity === "0" &&
+        getComputedStyle(captionRegion).display !== "none";
+    }, undefined, { timeout: 6000 });
+    console.log("      PASS: Meet captions enabled after consent and were visually hidden with their DOM available.");
 
     // Open Dashboard in a background tab to verify real-time live sync WITHOUT hard refresh
     const dashPage = await context.newPage();
@@ -414,14 +419,145 @@ async function runSimulatedE2E() {
     await dashPage.waitForTimeout(800);
     await meetPage.bringToFront();
 
-    // Slide 1 captions (clean English)
+    // The language selector was present before any speech. Add one inside a speech block too.
+    await meetPage.waitForTimeout(900);
     await meetPage.evaluate(() => {
       window.__pushCaption(
         "Jhudilyn Mae Macalalad",
         "At the end of this lesson, students are expected to explain inferential statistics and differentiate test types.",
       );
+      const selector = document.createElement("button");
+      selector.setAttribute("role", "combobox");
+      selector.textContent = " English (Australia)";
+      document.querySelector("#captions-region .ygicle").appendChild(selector);
     });
     await meetPage.waitForTimeout(1600);
+
+    const toolbar = meetPage.locator("#jotdown-pill");
+    const previewButton = toolbar.getByRole("button", { name: "Live Preview" });
+    const preview = meetPage.getByRole("region", { name: "Live Preview", includeHidden: true });
+    const toolbarBounds = await toolbar.boundingBox();
+    assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
+    assert.equal(await toolbar.locator(".btn-group button").count(), 5);
+    await previewButton.hover();
+    assert(await toolbar.getByText("Live Preview", { exact: true }).isVisible(), "Preview tooltip should appear on hover");
+    await previewButton.click();
+    await preview.getByRole("heading", { name: "Slide 1 of 1" }).waitFor();
+    await preview.getByText("explain inferential statistics", { exact: false }).waitFor();
+    const lectureNotes = preview.locator(".live-preview-notes p");
+    assert.doesNotMatch(await lectureNotes.textContent(), /English \(Australia\)/,
+      "The Meet language selector must not appear in Live Preview");
+    await lectureNotes.click();
+    assert.deepEqual(await lectureNotes.evaluate((element) => ({
+      editable: element.isContentEditable,
+      caret: getComputedStyle(element).caretColor,
+    })), { editable: false, caret: "rgba(0, 0, 0, 0)" });
+
+    // The same words still belong in the transcript when they are spoken.
+    const spokenExample = "English (Australia) is the example, so jump to bottom of the page.";
+    await meetPage.evaluate((text) => window.__pushCaption("Jhudilyn Mae Macalalad", text), spokenExample);
+    await preview.getByText(spokenExample, { exact: false }).waitFor();
+    console.log("      PASS: Lecture Notes exclude the Meet language selector and keep the same words in speech.");
+    await preview.getByRole("img", { name: "Captured slide" }).evaluate((image) => image.decode());
+    const panelBounds = await preview.boundingBox();
+    const viewportWidth = meetPage.viewportSize().width;
+    assert(panelBounds && panelBounds.width < viewportWidth / 2, "Live Preview should be a narrow side panel");
+    assert.equal(panelBounds.width, 326);
+    assert.equal(panelBounds.height, 480);
+    assert(viewportWidth - (panelBounds.x + panelBounds.width) <= 16, "Live Preview should sit along the right edge");
+    assert.deepEqual(await toolbar.boundingBox(), toolbarBounds, "Opening the side panel should keep the toolbar in place");
+    await toolbar.getByRole("button", { name: "Pause", exact: true }).click();
+    assert(await toolbar.getByRole("button", { name: "Bookmark" }).isDisabled());
+    await toolbar.getByRole("button", { name: "Resume", exact: true }).click();
+
+    const notesCard = preview.getByRole("button", { name: "My Notes", exact: true });
+    const bookmarksCard = preview.getByRole("button", { name: "Bookmarks", exact: true });
+    const noteDialog = meetPage.getByRole("dialog", { name: /^(Quick Note|Edit Note)$/ });
+    const quickNotes = noteDialog.getByRole("textbox", { name: "Quick note" });
+    const noteMoment = noteDialog.locator(".recording-entry-meta");
+    const saveNote = noteDialog.getByRole("button", { name: "Save Note", exact: true });
+    const cancelNote = noteDialog.getByRole("button", { name: "Cancel", exact: true });
+    const saveQuickNote = async (text) => {
+      await quickNotes.fill(text);
+      await saveNote.click();
+      await noteDialog.waitFor({ state: "hidden" });
+      await meetPage.locator("#toast.show").getByText("Note saved", { exact: true }).waitFor();
+    };
+    const panelBookmark = preview.getByRole("textbox", { name: "Bookmark note" });
+    const editor = preview.locator("#jotdown-preview-editor");
+    const saveEntry = editor.getByRole("button", { name: "Save", exact: true });
+    const cancelEntry = editor.getByRole("button", { name: "Cancel", exact: true });
+    const entryRow = (text) => editor.getByRole("listitem").filter({ hasText: text });
+    const savePreviewText = async (field, text, kind) => {
+      await field.fill(text);
+      await saveEntry.click();
+      await meetPage.locator("#toast.show").getByText(`${kind} saved`, { exact: true }).waitFor();
+      await entryRow(text).waitFor();
+      assert.equal(await field.inputValue(), "");
+    };
+    const confirmEntryDeletion = async (text, kind) => {
+      const row = entryRow(text);
+      const confirmation = editor.getByRole("group", { name: "Confirm deletion" });
+      await row.getByRole("button", { name: "Delete" }).click();
+      await confirmation.getByText(`Delete this ${kind}?`, { exact: true }).waitFor();
+      await confirmation.getByRole("button", { name: "Cancel deletion" }).click();
+      assert(await row.isVisible());
+      await row.getByRole("button", { name: "Delete" }).click();
+      await confirmation.getByRole("button", { name: "Confirm deletion" }).click();
+      await row.waitFor({ state: "hidden" });
+    };
+    assert(await quickNotes.isHidden());
+    assert(await panelBookmark.isHidden());
+    const previousSlide = preview.getByRole("button", { name: "Previous", exact: true });
+    const nextSlide = preview.getByRole("button", { name: "Next", exact: true });
+    const latestSlide = preview.getByRole("button", { name: "Latest Slide", exact: true });
+    assert(await previousSlide.isDisabled());
+    assert(await nextSlide.isDisabled());
+    await notesCard.focus();
+    await meetPage.keyboard.press("Tab");
+    assert(await bookmarksCard.evaluate((element) =>
+      element === element.getRootNode().activeElement &&
+      element.matches(":focus-visible") &&
+      getComputedStyle(element).outlineStyle !== "none" &&
+      getComputedStyle(element).caretColor === "rgba(0, 0, 0, 0)"
+    ), "A non-editable button should retain its keyboard focus ring without showing a caret");
+    assert.equal(await previousSlide.locator("svg").count(), 1);
+    assert.equal(await nextSlide.locator("svg").count(), 1);
+    const indicator = await preview.locator(".live-preview-slide").boundingBox();
+    assert(Math.abs(indicator.x + indicator.width / 2 - (panelBounds.x + panelBounds.width / 2)) <= 1);
+    const dragResizeHandle = async (handle, dx, dy) => {
+      const bounds = await preview.locator(`[data-resize="${handle}"]`).boundingBox();
+      const x = bounds.x + bounds.width / 2;
+      const y = bounds.y + bounds.height / 2;
+      await meetPage.mouse.move(x, y);
+      await meetPage.mouse.down();
+      await meetPage.mouse.move(x + dx, y + dy, { steps: 5 });
+      await meetPage.mouse.up();
+    };
+    await dragResizeHandle("left", -42, 0);
+    const afterEdgeResize = await preview.boundingBox();
+    assert.equal(afterEdgeResize.width, panelBounds.width + 42);
+    assert.equal(afterEdgeResize.height, panelBounds.height);
+
+    const firstQuickNote = "Review the definitions of the two test types.";
+    const secondQuickNote = "Compare normality assumptions with nonparametric tests.";
+    const additionalQuickNote = "Try a practice question before class.";
+    const initialQuickNote = "Review definitions.";
+    await notesCard.click();
+    await preview.getByRole("dialog", { name: "Quick Note" }).waitFor();
+    assert(await panelBookmark.isHidden());
+    assert.equal(await quickNotes.getAttribute("placeholder"), "Write something important before you forget…");
+    assert.equal(await editor.locator("select").count(), 0);
+    assert(await saveNote.isDisabled(), "A personal note should have text");
+    const firstNoteMoment = await noteMoment.textContent();
+    assert.match(firstNoteMoment, /^Slide 1 · \d{2}:\d{2}$/);
+    await quickNotes.fill(initialQuickNote);
+    assert.notEqual(await quickNotes.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
+    await quickNotes.evaluate((element) => element.setSelectionRange(7, 7));
+    await dragResizeHandle("corner", -28, 38);
+    const resizedPanel = await preview.boundingBox();
+    assert.equal(resizedPanel.width, afterEdgeResize.width + 28);
+    assert.equal(resizedPanel.height, afterEdgeResize.height + 38);
 
     // Slide 2: Same-template transition ("Why use Parametric Test?")
     await meetPage.evaluate(() => window.__setSimSlide(1, false));
@@ -434,6 +570,109 @@ async function runSimulatedE2E() {
     });
     await meetPage.waitForTimeout(1400);
 
+    await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
+    assert.equal(await quickNotes.inputValue(), initialQuickNote);
+    assert.equal(await noteMoment.textContent(), firstNoteMoment, "The note should keep its slide and timestamp");
+    assert(await quickNotes.evaluate((element) =>
+      element.getRootNode().activeElement === element && element.selectionStart === 7
+    ), "A newly captured slide should leave the note's focus and caret in place");
+    assert.equal(await editor.getByRole("listitem").count(), 0, "Typing and waiting should never save the note");
+    await saveQuickNote(initialQuickNote);
+    await entryRow(initialQuickNote).waitFor();
+    await entryRow(initialQuickNote).getByRole("button", { name: "Edit" }).click();
+    assert.equal(await quickNotes.inputValue(), initialQuickNote);
+    assert.equal(await noteMoment.textContent(), firstNoteMoment);
+    await quickNotes.fill("Discard this note edit");
+    await cancelNote.click();
+    await noteDialog.waitFor({ state: "hidden" });
+    assert(await entryRow(initialQuickNote).isVisible());
+    await entryRow(initialQuickNote).getByRole("button", { name: "Edit" }).click();
+    await saveQuickNote(firstQuickNote);
+    await entryRow(firstQuickNote).waitFor();
+    await notesCard.click();
+    assert.equal(await quickNotes.inputValue(), "");
+    await saveQuickNote(additionalQuickNote);
+    await entryRow(additionalQuickNote).waitFor();
+    await notesCard.click();
+    await saveQuickNote("Temporary quick note");
+    await confirmEntryDeletion("Temporary quick note", "note");
+    console.log("      PASS: Static text and buttons hide the caret, while keyboard focus and note editing work with caret browsing enabled.");
+    await nextSlide.click();
+    await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
+    await preview.getByText("Parametric tests require data", { exact: false }).waitFor();
+    assert.equal(await preview.getByText("explain inferential statistics", { exact: false }).count(), 0);
+    await previousSlide.click();
+    await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
+    await preview.getByText("explain inferential statistics", { exact: false }).waitFor();
+    await entryRow(firstQuickNote).waitFor();
+    assert(await noteDialog.isHidden());
+    assert.equal(await editor.getByRole("listitem").count(), 2);
+    await bookmarksCard.click();
+    assert(await quickNotes.isHidden());
+    assert.equal(await panelBookmark.getAttribute("placeholder"), "What makes this moment important?");
+    const firstPanelBookmark = "Review the first slide before the quiz.";
+    const secondPanelBookmark = "Return to this definition during revision.";
+    await panelBookmark.fill("Discard this bookmark draft");
+    await cancelEntry.click();
+    assert.equal(await panelBookmark.inputValue(), "");
+    assert.equal(await editor.getByRole("listitem").count(), 0);
+    await savePreviewText(panelBookmark, firstPanelBookmark, "Bookmark");
+    await savePreviewText(panelBookmark, secondPanelBookmark, "Bookmark");
+    await savePreviewText(panelBookmark, "Temporary bookmark", "Bookmark");
+    await confirmEntryDeletion("Temporary bookmark", "bookmark");
+    assert.equal(await editor.getByRole("listitem").count(), 2);
+    assert.doesNotMatch(await editor.textContent(), /\b\d{2}:\d{2}\b|Saved/);
+    await notesCard.click();
+    assert(await panelBookmark.isHidden());
+    await quickNotes.press("Escape");
+    assert(await noteDialog.isHidden());
+    assert(await preview.isVisible());
+    await entryRow(firstQuickNote).waitFor();
+    await latestSlide.click();
+    await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
+    await notesCard.click();
+    assert.match(await noteMoment.textContent(), /^Slide 2 · \d{2}:\d{2}$/);
+    await saveQuickNote(secondQuickNote);
+    await latestSlide.click();
+    await previewButton.click();
+    assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
+    assert(await preview.isHidden());
+    const timerWhenClosed = await toolbar.locator("#jotdown-timer").textContent();
+    await toolbar.getByRole("button", { name: "Stop & Review", exact: true }).click();
+    await meetPage.getByRole("button", { name: "Keep capturing" }).click();
+
+    const toolbarNotes = toolbar.getByRole("button", { name: "Notes", exact: true });
+    await toolbarNotes.hover();
+    assert(await toolbar.getByText("Notes", { exact: true }).isVisible());
+    await toolbarNotes.click();
+    await toolbar.getByRole("dialog", { name: "Quick Note" }).waitFor();
+    await quickNotes.fill("Discard this toolbar note");
+    await cancelNote.click();
+    assert(await noteDialog.isHidden());
+    await toolbarNotes.click();
+    assert.equal(await quickNotes.inputValue(), "");
+    const toolbarNoteMoment = await noteMoment.textContent();
+    assert.match(toolbarNoteMoment, /^Slide 2 · \d{2}:\d{2}$/);
+    const toolbarNote = "Check whether the samples are independent.";
+    await saveQuickNote(toolbarNote);
+
+    const bookmarkButton = toolbar.getByRole("button", { name: "Bookmark", exact: true });
+    const bookmarkPopup = meetPage.getByRole("dialog", { name: "Bookmark moment" });
+    const noteField = bookmarkPopup.getByPlaceholder("What makes this moment important?");
+    await bookmarkButton.click();
+    await noteField.fill("Discard this draft");
+    await bookmarkPopup.getByRole("button", { name: "Cancel" }).click();
+    await bookmarkPopup.waitFor({ state: "hidden" });
+
+    const bookmarkNote = "Review the normality assumption.";
+    await bookmarkButton.click();
+    assert.equal(await noteField.inputValue(), "");
+    await noteField.fill(bookmarkNote);
+    const bookmarkMoment = bookmarkPopup.locator(".recording-entry-meta");
+    const pinnedMoment = await bookmarkMoment.textContent();
+    assert.match(pinnedMoment, /^Slide 2 · \d{2}:\d{2}$/);
+    const bookmarkTime = pinnedMoment.split(" · ")[1];
+
     // Slide 3: Same-template transition ("T-Test Overview")
     await meetPage.evaluate(() => window.__setSimSlide(2, false));
     await meetPage.waitForTimeout(7000);
@@ -444,6 +683,106 @@ async function runSimulatedE2E() {
       );
     });
     await meetPage.waitForTimeout(1400);
+
+    assert.notEqual(await toolbar.locator("#jotdown-timer").textContent(), timerWhenClosed);
+    assert.equal(await toolbar.locator("#jotdown-slides").textContent(), "3 Slides");
+    assert.equal(await bookmarkMoment.textContent(), pinnedMoment, "Draft should keep its original slide and timestamp");
+    await bookmarkPopup.getByRole("button", { name: "Save Bookmark" }).click();
+    await bookmarkPopup.waitFor({ state: "hidden" });
+    await meetPage.locator("#toast.show").getByText("Bookmark saved", { exact: true }).waitFor();
+    await bookmarkButton.click();
+    assert.match(await bookmarkMoment.textContent(), /^Slide 3 · \d{2}:\d{2}$/);
+    assert.equal(await noteField.inputValue(), "");
+    await bookmarkPopup.getByRole("button", { name: "Save Bookmark" }).click();
+    await bookmarkPopup.waitFor({ state: "hidden" });
+
+    await previewButton.click();
+    await preview.getByRole("heading", { name: "Slide 3 of 3" }).waitFor();
+    await preview.getByText("A t-test is a statistical tool", { exact: false }).waitFor();
+    await previousSlide.click();
+    await preview.getByRole("heading", { name: "Slide 2 of 3" }).waitFor();
+    await entryRow(secondQuickNote).waitFor();
+    await entryRow(toolbarNote).waitFor();
+    await bookmarksCard.click();
+    await entryRow(bookmarkNote).getByRole("button", { name: "Edit" }).click();
+    assert.equal(await panelBookmark.inputValue(), bookmarkNote, "The panel should open the bookmark saved by the toolbar");
+    const editedInPanel = "Review normality before choosing a parametric test.";
+    await savePreviewText(panelBookmark, editedInPanel, "Bookmark");
+
+    const bookmarksNav = dashPage.getByRole("navigation", { name: "Primary navigation" })
+      .getByRole("button", { name: /^Bookmarks/ });
+    await dashPage.bringToFront();
+    await bookmarksNav.click();
+    const liveBookmark = dashPage.locator(".bookmark-card").filter({ hasText: editedInPanel });
+    await liveBookmark.getByRole("button", { name: "Edit bookmark note" }).click();
+    const dashboardEditor = dashPage.getByRole("dialog", { name: "Edit bookmark note" });
+    const editedInWorkspace = "Choose a parametric test after checking the normality assumption.";
+    await dashboardEditor.getByRole("textbox", { name: "Bookmark note" }).fill(editedInWorkspace);
+    await dashboardEditor.getByRole("button", { name: "Save Note" }).click();
+    await meetPage.bringToFront();
+    await entryRow(editedInWorkspace).waitFor({ timeout: 5000 });
+    await notesCard.click();
+    await cancelNote.click();
+    await latestSlide.click();
+    await preview.getByRole("heading", { name: "Slide 3 of 3" }).waitFor();
+
+    const [extensionWorker] = context.serviceWorkers();
+    const nativePopupOpened = await extensionWorker.evaluate(async (meetUrl) => {
+      const [meetTab] = await chrome.tabs.query({ url: meetUrl });
+      await chrome.windows.update(meetTab.windowId, { focused: true });
+      try {
+        await chrome.action.openPopup({ windowId: meetTab.windowId });
+        return true;
+      } catch (error) {
+        if (!/active browser window|window.*focused/i.test(String(error))) throw error;
+        return false;
+      }
+    }, meetPage.url());
+    const popupCount = () => extensionWorker.evaluate(async () =>
+      (await chrome.runtime.getContexts({ contextTypes: ["POPUP"] })).length
+    );
+    if (nativePopupOpened) {
+      await preview.waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await popupCount(), 1, "Opening the Chrome action popup should dismiss the Meet panel");
+      // CDP can dispatch a page click while the Chrome popup still has browser focus.
+      await previewButton.click();
+      assert(await preview.isHidden(), "The native popup should take precedence over Live Preview");
+      await dashPage.bringToFront();
+      if (await popupCount()) {
+        await dashPage.evaluate(() => chrome.extension.getViews({ type: "popup" })[0]?.close());
+        console.log("      Native popup dismissal used the popup window's close action because CDP did not move browser focus.");
+      }
+      for (let attempt = 0; attempt < 20 && await popupCount(); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(await popupCount(), 0);
+    } else {
+      const popupPage = await context.newPage();
+      await popupPage.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
+      await popupPage.getByRole("heading", { name: "Capturing your lecture…" }).waitFor({ timeout: 5000 });
+      await preview.waitFor({ state: "hidden", timeout: 5000 });
+      await popupPage.close();
+      console.log("      Popup handoff used the popup page because Chromium had no focused browser window.");
+    }
+    await meetPage.bringToFront();
+    await previewButton.click();
+    await preview.getByRole("heading", { name: "Slide 3 of 3" }).waitFor();
+    const desktopViewport = meetPage.viewportSize();
+    await meetPage.setViewportSize({ width: 390, height: 520 });
+    const narrowPanel = await preview.boundingBox();
+    const meetControls = await meetPage.locator("#leave-call-btn").boundingBox();
+    assert(narrowPanel && narrowPanel.x >= 0 && narrowPanel.x + narrowPanel.width <= 390);
+    assert(meetControls && narrowPanel.y + narrowPanel.height <= meetControls.y, "Keep Meet call controls clear on small screens");
+    await notesCard.click();
+    const narrowNotePopup = await noteDialog.boundingBox();
+    assert(narrowNotePopup && narrowNotePopup.x >= narrowPanel.x &&
+      narrowNotePopup.x + narrowNotePopup.width <= narrowPanel.x + narrowPanel.width);
+    assert(narrowNotePopup.y + narrowNotePopup.height <= meetControls.y);
+    await cancelNote.click();
+    await meetPage.setViewportSize(desktopViewport);
+    await previewButton.press("Escape");
+    assert(await preview.isHidden());
+    console.log("      PASS: Live Preview navigation, explicit Save and Cancel, multiple entries, confirmed deletion, and popup handoff.");
 
     // Slide 4: Same-template transition ("Problem Statement")
     await meetPage.evaluate(() => window.__setSimSlide(3, false));
@@ -456,7 +795,7 @@ async function runSimulatedE2E() {
     });
     await meetPage.waitForTimeout(1400);
 
-    // Push a realistic Taglish Google Meet gibberish line on Slide 4 to verify Hybrid Whisper trigger & upgrade
+    // Preserve an imperfect Meet caption as captured on Slide 4.
     await meetPage.evaluate(() => {
       window.__pushCaption(
         "Jhudilyn Mae Macalalad",
@@ -474,50 +813,18 @@ async function runSimulatedE2E() {
     // Check Dashboard live sync BEFORE clicking Stop (no reload!)
     await dashPage.bringToFront();
     await dashPage.waitForTimeout(1000);
-    const liveDashInfo = await dashPage.evaluate(async () => {
-      const thumbs = document.querySelectorAll(".slide-thumb").length;
-      const head = document.querySelector(".slide-viewer .card-head h2")?.textContent || "";
-      const stored = await chrome.storage.local.get(["activeLectureId", "activeSlideId"]);
-      const lectureId = stored.activeLectureId;
-      const slide1Check = await chrome.runtime.sendMessage({
-        action: "CHECK_WINDOW_CAPTION_QUALITY",
-        lectureId,
-        slideId: `${lectureId}-s1`,
-        windowStartSec: 0,
-        windowEndSec: 12,
-      });
-      const slide4Check = await chrome.runtime.sendMessage({
-        action: "CHECK_WINDOW_CAPTION_QUALITY",
-        lectureId,
-        slideId: stored.activeSlideId,
-        windowStartSec: 15,
-        windowEndSec: 45,
-      });
-      const hallucinationCheck = await chrome.runtime.sendMessage({
-        action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
-        lectureId,
-        slideId: stored.activeSlideId,
-        text: "you you",
-      });
-      const taglishApply = await chrome.runtime.sendMessage({
-        action: "APPLY_SLIDE_WHISPER_TRANSCRIPT",
-        lectureId,
-        slideId: stored.activeSlideId,
-        text: "Dito sa Data Analysis quiz, ikukumpara natin ang male at female scores gamit ang two-tailed t-test at 0.05 level of significance.",
-      });
-      return { thumbs, head, slide1Check, slide4Check, hallucinationCheck, taglishApply };
-    });
+    const liveDashInfo = await dashPage.evaluate(() => ({
+      thumbs: document.querySelectorAll(".slide-thumb").length,
+      head: document.querySelector(".slide-viewer .card-head h2")?.textContent || "",
+    }));
     console.log(
       `[5/6] Live Dashboard (NO refresh): ${liveDashInfo.thumbs} slide thumbs visible | Auto-followed to: "${liveDashInfo.head.trim()}"`,
     );
-    console.log(
-      `      Hybrid Whisper gate: Slide 1 clean (needsWhisper=${liveDashInfo.slide1Check?.needsWhisper}) | Slide 4 gibberish (needsWhisper=${liveDashInfo.slide4Check?.needsWhisper}, reason=${liveDashInfo.slide4Check?.reason})`,
-    );
-    console.log(
-      `      Per-slide Taglish Whisper upgrade: status=${liveDashInfo.taglishApply?.status} (Slide ${liveDashInfo.taglishApply?.slideNumber})`,
-    );
 
     // Verify the open recording view received updated counts without a refresh, then stop from it.
+    const activePopup = await context.newPage();
+    await activePopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
+    await activePopup.getByRole("heading", { name: "Capturing your lecture…" }).waitFor({ timeout: 5000 });
     await activePopup.bringToFront();
     const metrics = activePopup.locator(".recording-metrics dd");
     assert.equal(await metrics.first().textContent(), "4");
@@ -561,9 +868,15 @@ async function runSimulatedE2E() {
     );
 
     const slideCount = finalLecture.slides.length;
+    const firstSlideNotes = finalLecture.slides[0].quickNotes;
+    assert.deepEqual(firstSlideNotes.map(({ text }) => text).sort(), [firstQuickNote, additionalQuickNote].sort());
+    assert.equal(firstSlideNotes.find(({ text }) => text === firstQuickNote).time, firstNoteMoment.split(" · ")[1]);
+    assert.equal(firstSlideNotes.find(({ text }) => text === additionalQuickNote).time, finalLecture.slides[0].time);
+    assert.deepEqual(finalLecture.slides[1].quickNotes.map(({ text }) => text), [toolbarNote, secondQuickNote]);
+    assert.equal(finalLecture.slides[1].quickNotes[0].time, toolbarNoteMoment.split(" · ")[1]);
     const allSegs = finalLecture.slides.flatMap((s) => s.transcript || []);
     const speakers = [...new Set(allSegs.map((s) => s.speaker))];
-    const hasNoise = allSegs.some((s) => s.text.trim().toLowerCase() === "language");
+    const languageMentions = allSegs.flatMap((s) => s.text.match(/English \(Australia\)/g) || []);
     const hasAvatars = allSegs.some((s) => Boolean(s.avatarUrl));
     const hasAllImages = finalLecture.slides.every((s) => Boolean(s.imageDataUrl));
     const allSlidesAligned = finalLecture.slides.every((s) => (s.transcript || []).length >= 1);
@@ -575,36 +888,67 @@ async function runSimulatedE2E() {
     console.log(`      Captions saved:    ${allSegs.length}`);
     console.log(`      Speakers detected: ${speakers.join(", ")}`);
     console.log(`      Avatars captured:  ${hasAvatars}`);
-    console.log(`      UI noise leaked:   ${hasNoise}`);
     console.log(`      JS runtime errors: ${refErrors.length}`);
 
     assert.equal(slideCount, 4, `Expected exactly 4 slides (no red-pen duplicate), got ${slideCount}`);
     assert(liveDashInfo.thumbs >= 4, `Dashboard did not live-sync all 4 slides without refresh (got ${liveDashInfo.thumbs})`);
     assert.equal(liveDashInfo.head.trim(), "Slide 4", `Dashboard did not auto-follow to Slide 4 (got "${liveDashInfo.head}")`);
-    assert.equal(liveDashInfo.slide1Check?.needsWhisper, false, "Clean Slide 1 should NOT trigger live Whisper");
-    assert.equal(liveDashInfo.slide4Check?.needsWhisper, true, "Gibberish Slide 4 MUST trigger live Whisper");
-    assert.equal(
-      liveDashInfo.hallucinationCheck?.status,
-      "ignored-hallucination",
-      "Whisper silence hallucination ('you you') must be rejected without touching raw captions",
-    );
-    assert.equal(liveDashInfo.taglishApply?.status, "saved", "Per-slide Taglish Whisper upgrade failed");
-    const slide4Segs = finalLecture.slides[3]?.transcript || [];
-    assert(
-      slide4Segs.some((s) => s.source !== "whisper-verified" && /administered a ten-item quiz/i.test(s.text)),
-      "Additive Whisper rule violated: original Google Meet raw captions on Slide 4 were deleted/overwritten!",
-    );
-    assert(
-      slide4Segs.some((s) => s.source === "whisper-verified" && /ikukumpara natin/i.test(s.text) && s.speaker === "Jhudilyn Mae Macalalad" && Boolean(s.avatarUrl)),
-      "Slide 4 Taglish Whisper addition did not preserve speaker + avatar + Taglish text",
-    );
+    const captionVisibility = await meetPage.locator("#captions-region").evaluate((region) => ({
+      enabled: window.__simState.ccEnabled,
+      opacity: getComputedStyle(region).opacity,
+      pointerEvents: getComputedStyle(region).pointerEvents,
+    }));
+    assert.deepEqual(captionVisibility, { enabled: true, opacity: "0.8", pointerEvents: "auto" });
+    assert(finalLecture.slides[3].transcript.some((segment) => segment.text.includes("administered a ten-item quiz")));
+    console.log("      PASS: Stop restored the original caption visibility and kept Meet captions enabled.");
     assert.equal(allSlidesAligned, true, "Every slide should have its synced caption(s)");
     assert(hasAllImages, "One or more slides missing imageDataUrl");
     assert(speakers.includes("Jhudilyn Mae Macalalad"), "Missing primary speaker");
     assert(speakers.includes("Aaron Rovic De Castro"), "Missing second speaker");
     assert.equal(hasAvatars, true, "Missing speaker avatar URLs");
-    assert.equal(hasNoise, false, "UI noise 'language' leaked into transcript!");
+    assert.equal(languageMentions.length, 1, "Only the spoken mention of English (Australia) should be saved");
+    assert(finalLecture.slides[0].transcript.some((segment) => segment.text.includes(spokenExample)));
     assert.equal(refErrors.length, 0, `JS errors detected: ${refErrors.join(" | ")}`);
+
+    await dashPage.locator(".slide-viewer .card-head h2").filter({ hasText: /^Slide 1$/ }).waitFor();
+    await dashPage.getByRole("button", { name: "My Notes", exact: true }).click();
+    const reviewQuickNote = dashPage.getByRole("textbox", { name: "Quick note 2" });
+    assert.equal(await reviewQuickNote.inputValue(), firstQuickNote);
+    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 1" }).inputValue(), additionalQuickNote);
+    const editedQuickNote = "Review definitions and try two practice questions.";
+    await reviewQuickNote.fill(editedQuickNote);
+    await reviewQuickNote.locator("..").getByRole("button", { name: "Save quick note" }).click();
+    await dashPage.getByText("Quick note saved.", { exact: true }).waitFor();
+    const deleteReviewNote = dashPage.getByRole("textbox", { name: "Quick note 1" })
+      .locator("..").getByRole("button", { name: "Delete quick note" });
+    const deleteNoteDialog = dashPage.getByRole("dialog").filter({ hasText: "Delete this quick note?" });
+    await deleteReviewNote.click();
+    await deleteNoteDialog.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 1" }).inputValue(), additionalQuickNote);
+    await deleteReviewNote.click();
+    await deleteNoteDialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await dashPage.getByText("Quick note deleted.", { exact: true }).waitFor();
+
+    await bookmarksNav.click();
+    const savedBookmarks = dashPage.locator(".bookmark-group").filter({
+      has: dashPage.getByRole("heading", { name: `${editedSubject} Lecture`, exact: true }),
+    }).locator(".bookmark-card");
+    const annotatedBookmark = savedBookmarks.filter({ hasText: `Slide 2 (${bookmarkTime})` });
+    await annotatedBookmark.getByText(editedInWorkspace, { exact: false }).waitFor();
+    await savedBookmarks.getByText(firstPanelBookmark, { exact: false }).waitFor();
+    await savedBookmarks.getByText(secondPanelBookmark, { exact: false }).waitFor();
+    assert.equal(await savedBookmarks.count(), 4, "Cancel should discard its draft and a blank note should still save");
+    const plainBookmark = savedBookmarks.filter({ hasText: "Slide 3 (" });
+    assert.equal(await plainBookmark.count(), 1);
+    assert.equal(await plainBookmark.locator(".bookmark-note").count(), 0);
+    await annotatedBookmark.getByRole("button", { name: "Edit bookmark note" }).click();
+    const noteEditor = dashPage.getByRole("dialog", { name: "Edit bookmark note" });
+    const editorField = noteEditor.getByRole("textbox", { name: "Bookmark note" });
+    assert.equal(await editorField.inputValue(), editedInWorkspace);
+    const editedNote = "Compare normality assumptions with nonparametric tests.";
+    await editorField.fill(editedNote);
+    await noteEditor.getByRole("button", { name: "Save Note" }).click();
+    await annotatedBookmark.getByText(editedNote, { exact: false }).waitFor();
 
     // Verify REAL Meeting #2: Auto-Stop & Redirect on red Leave Call button + Multi-session IndexedDB persistence!
     const lec1Id = finalLecture.id;
@@ -627,6 +971,12 @@ async function runSimulatedE2E() {
       window.__pushCaption("Prof. Reyes", "Second meeting verified for auto-stop on red Leave call button.");
     });
     await meetPage2.waitForTimeout(1400);
+    await meetPage2.getByRole("button", { name: "Live Preview", exact: true }).click();
+    const restoredPanel = meetPage2.getByRole("region", { name: "Live Preview" });
+    await restoredPanel.waitFor();
+    const restoredBounds = await restoredPanel.boundingBox();
+    assert.equal(restoredBounds.width, resizedPanel.width);
+    assert.equal(restoredBounds.height, resizedPanel.height);
 
     // Click Google Meet's red Leave Call button (NOT JotDown's Stop button!)
     await meetPage2.locator("#leave-call-btn").click();
@@ -666,21 +1016,25 @@ async function runSimulatedE2E() {
     await dashPage.locator('button:has-text("Recordings")').click();
     await dashPage.waitForTimeout(500);
 
-    const libraryCheck = await dashPage.evaluate(async () => {
+    const libraryCheck = await dashPage.evaluate(async (lectureId) => {
       const db = await new Promise((res, rej) => {
         const req = indexedDB.open("jotdown-db", 2);
         req.onsuccess = () => res(req.result);
         req.onerror = () => rej(req.error);
       });
-      const ids = await new Promise((res) => {
+      const recordings = await new Promise((res) => {
         const g = db.transaction("lectures", "readonly").objectStore("lectures").getAll();
-        g.onsuccess = () => res(g.result.filter((l) => !l.deleted).map((l) => l.id));
+        g.onsuccess = () => res(g.result.filter((l) => !l.deleted));
       });
       const rowTitles = Array.from(document.querySelectorAll(".recording-row strong, .recording-title")).map(
         (el) => el.textContent?.trim() || "",
       );
-      return { ids, rowTitles };
-    });
+      return {
+        ids: recordings.map((lecture) => lecture.id),
+        quickNotes: recordings.find((lecture) => lecture.id === lectureId)?.slides[0]?.quickNotes.map(({ text }) => text),
+        rowTitles,
+      };
+    }, lec1Id);
 
     assert(libraryCheck.ids.includes(lec1Id), "First captured lecture vanished after second real Meet session + reload!");
     assert(
@@ -688,9 +1042,14 @@ async function runSimulatedE2E() {
       "Second captured lecture missing after reload!",
     );
     assert(libraryCheck.ids.length >= 14, `Expected >= 14 lectures (12 seed + 2 recordings), got ${libraryCheck.ids.length}`);
+    assert.deepEqual(libraryCheck.quickNotes, [editedQuickNote], "Lecture Review quick-note edits and deletes should persist after reload");
     console.log(
       `      Multi-session DB:  ${libraryCheck.ids.length} active lectures persisted (Meeting #1 + Meeting #2 both intact!)`,
     );
+
+    await bookmarksNav.click();
+    await annotatedBookmark.getByText(editedNote, { exact: false }).waitFor();
+    console.log("      PASS: Bookmark draft preserved its moment, optional notes saved, and edits persisted after reload.");
 
     console.log("\nALL E2E CHECKS PASSED 100%!\n");
   } finally {

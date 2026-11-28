@@ -53,7 +53,6 @@ async function stopOffscreenDocument() {
   }
   await chrome.storage.local.set({
     audioFallbackActive: false,
-    liveWhisperActive: false,
   });
   JotDownDB.broadcastSync("audio-fallback-stopped");
 }
@@ -63,21 +62,17 @@ async function primeCaptureAudio(tabId, whisperMode) {
   if (!streamId) return;
 
   await ensureOffscreenDocument();
-  const result = await sendOffscreenMessage(
-    {
-      action: "OFFSCREEN_PRIME_STREAM",
-      streamId,
-      whisperMode,
-    },
-    5,
-  );
+  const result = await sendOffscreenMessage({
+    action: "OFFSCREEN_PRIME_STREAM",
+    streamId,
+    whisperMode,
+  }, 5);
   if (result?.ok) {
     await chrome.storage.local.set({
       audioFallbackActive: true,
-      liveWhisperActive: Boolean(result.liveWhisperEnabled),
-      whisperDevice: result.device || "wasm",
     });
   }
+  return Boolean(result?.ok);
 }
 
 async function sendConfirmedCapture(tabId, subject) {

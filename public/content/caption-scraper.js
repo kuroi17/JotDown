@@ -5,7 +5,9 @@
   const {
     isMeetPage,
     getActiveDocuments,
-    isIgnoredUiText,
+    MEET_CAPTION_REGIONS,
+    MEET_CAPTION_CONTAINERS,
+    MEET_CAPTION_UI,
     findCaptionContainers,
     isElementVisiblyRendered,
     isMeetCaptionsRegionVisible,
@@ -34,7 +36,7 @@
     let captionRetryTimers = [];
     let captionMountObserver = null;
     let hasDetectedCaptions = false;
-    let showCaptionsHint = false;
+    const captionStyles = new Map();
     let captionSeq = 0;
     const captionNodeState = new WeakMap();
     const pendingCaptionFlushes = new Map();
@@ -54,9 +56,9 @@
       }
     }
 
-    function ensureMeetCaptionsEnabled({ allowIdle = false } = {}) {
+    function ensureMeetCaptionsEnabled() {
       if (!isMeetPage()) return;
-      const stillAllowed = () => (allowIdle || deps.isCapturing()) && !hasDetectedCaptions;
+      const stillAllowed = () => deps.isCapturing() && !hasDetectedCaptions;
       clearCaptionRetryTimers();
 
       function findMeetCaptionsToggle(doc) {
@@ -87,10 +89,12 @@
 
       function isCaptionConfirmedOn(docs) {
         for (const doc of docs) {
+          // Live-verified 2026 Google Meet ON-state signal on the bottom toolbar button
           const toggle = doc.querySelector('button[aria-label="Captions and translation"]');
           if (toggle && toggle.getAttribute("aria-pressed") === "true") {
             return true;
           }
+          // Live-verified 2026 Google Meet sub-bar button ("Turn off live captions" when ON, "Turn on captions" when OFF)
           const subBtn = doc.querySelector('button[jsname="RrG0hf"]');
           if (subBtn && isElementVisiblyRendered(subBtn, doc)) {
             const lbl = (subBtn.getAttribute("aria-label") || "").toLowerCase();
@@ -101,9 +105,7 @@
         }
         if (isMeetCaptionsRegionVisible(docs)) return true;
         for (const doc of docs) {
-          const candidates = doc.querySelectorAll(
-            'button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]'
-          );
+          const candidates = doc.querySelectorAll('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]');
           for (const btn of candidates) {
             if (!isElementVisiblyRendered(btn, doc)) continue;
             if (isExplicitTurnOffCaptionsButton(btn, doc)) return true;
@@ -129,6 +131,7 @@
 
         lastCaptionHotkeyAt = Date.now();
         try {
+          // Live-verified on 2026 Google Meet: single bubbling keydown 'c' toggles captions with zero UI flash!
           const target = document.body || document.documentElement;
           target.dispatchEvent(
             new KeyboardEvent("keydown", {
@@ -146,24 +149,32 @@
         }
       }
 
+      // Live-verified 2026 Google Meet 2-step UI click flow:
+      // 1. Single native .click() on toggleBtn ("Captions and translation")
+      // 2. Observe .gPfPb (NOT .LuoWzc which Meet replaces!) for lazy-mounted button[jsname="RrG0hf"]
+      // 3. Single native .click() on button[jsname="RrG0hf"] (never followed by synthetic double-click!)
+      // 4. Close floating sub-bar via toggleBtn.click() while keeping captions ON
       async function runMeetUiClickFlow() {
         if (!stillAllowed()) return true;
         const docs = getActiveDocuments();
         if (isCaptionConfirmedOn(docs)) return true;
 
         for (const doc of docs) {
+          // Case A: Sub-bar "Turn on captions" is already visible
           let turnOnBtn = findSubBarTurnOnButton(doc);
           const toggleBtn = findMeetCaptionsToggle(doc);
 
           if (!turnOnBtn && toggleBtn) {
             if (toggleBtn.getAttribute("aria-pressed") === "true") return true;
 
+            // Legacy single-step Meet CC button (no dialog/sub-bar)
             const isSubBarTrigger =
               toggleBtn.getAttribute("aria-haspopup") === "dialog" ||
               toggleBtn.hasAttribute("aria-expanded") ||
               (toggleBtn.getAttribute("aria-label") || "").toLowerCase().includes("captions and translation");
 
             if (toggleBtn.getAttribute("aria-expanded") !== "true") {
+              lastCaptionToggleAt = Date.now();
               toggleBtn.click();
             }
 
@@ -171,6 +182,7 @@
               return true;
             }
 
+            // Wait for lazy-mounted button[jsname="RrG0hf"] inside .gPfPb / Call controls (never observe .LuoWzc!)
             turnOnBtn = await new Promise((resolve) => {
               const existing = findSubBarTurnOnButton(doc);
               if (existing) {
@@ -214,15 +226,17 @@
           if (turnOnBtn) {
             const label = (turnOnBtn.getAttribute("aria-label") || "").toLowerCase();
             if (!label.includes("turn off")) {
+              lastCaptionToggleAt = Date.now();
               turnOnBtn.click();
             }
 
+            // Close the floating sub-bar cleanly after captions activate while keeping captions ON
             await new Promise((r) => {
               const tid = window.setTimeout(r, 180);
               captionRetryTimers.push(tid);
             });
             if (
-              (allowIdle || deps.isCapturing()) &&
+              deps.isCapturing() &&
               toggleBtn &&
               toggleBtn.isConnected &&
               toggleBtn.getAttribute("aria-expanded") === "true" &&
@@ -239,8 +253,10 @@
       const initialDocs = getActiveDocuments();
       if (isCaptionConfirmedOn(initialDocs)) return;
 
+      // Layer 1 (t = 0ms): Instant zero-UI-flash 'c' shortcut when not typing in an input
       const firedShortcut = tryHotkeyFallback();
 
+      // Layer 2 (t = 280ms if shortcut was attempted, else immediate): Exact live-verified 2026 Meet UI click flow
       const t1 = window.setTimeout(() => {
         if (!stillAllowed()) return;
         if (isCaptionConfirmedOn(getActiveDocuments())) {
@@ -251,6 +267,7 @@
       }, firedShortcut ? 280 : 0);
       captionRetryTimers.push(t1);
 
+      // Layer 3 (t = 2800ms): Single safety verification retry in case Meet toolbar finished mounting late
       const t2 = window.setTimeout(() => {
         if (!stillAllowed()) return;
         if (isCaptionConfirmedOn(getActiveDocuments())) {
@@ -309,9 +326,7 @@
     }
 
     function flushCaptionRecord(record) {
-      const activeLectureId = deps.getActiveLectureId();
-      const activeSlideId = deps.getActiveSlideId();
-      if (!record || !activeLectureId || !record.segmentId || !record.text) return;
+      if (!record || !deps.getActiveLectureId() || !record.segmentId || !record.text) return;
       const cleanedText = collapseStutterLoops(record.text);
       if (!cleanedText || cleanedText === record.lastSentText) return;
 
@@ -324,14 +339,14 @@
       }
 
       record.lastSentText = cleanedText;
-      const dedupKey = `${record.slideId || activeSlideId}:${record.speaker}:${cleanedText}`;
+      const dedupKey = `${record.slideId || deps.getActiveSlideId()}:${record.speaker}:${cleanedText}`;
       if (dedupKey === lastCommittedKey) return;
       lastCommittedKey = dedupKey;
 
       deps.sendBgMessage({
         action: "CAPTURE_CAPTION",
-        lectureId: activeLectureId,
-        slideId: record.slideId || activeSlideId,
+        lectureId: deps.getActiveLectureId(),
+        slideId: record.slideId || deps.getActiveSlideId(),
         segment: {
           id: record.segmentId,
           time: record.time,
@@ -351,9 +366,7 @@
     }
 
     function scanMeetCaptions() {
-      const activeLectureId = deps.getActiveLectureId();
-      const activeSlideId = deps.getActiveSlideId();
-      if (!deps.isCapturing() || deps.isPaused() || !activeLectureId) return;
+      if (!deps.isCapturing() || deps.isPaused() || !deps.getActiveLectureId()) return;
       const containers = findCaptionContainers();
       if (containers.length === 0) return;
 
@@ -361,25 +374,18 @@
         const entries = extractCaptionEntries(container);
         if (entries.length === 0) continue;
 
-        if (!hasDetectedCaptions) {
-          hasDetectedCaptions = true;
-          clearCaptionRetryTimers();
-          if (showCaptionsHint) {
-            showCaptionsHint = false;
-            deps.renderPill();
-          }
-        }
+        hasDetectedCaptions = true;
 
         for (const { node, speaker, avatarUrl, text: fullText } of entries) {
           let record = captionNodeState.get(node);
 
           if (!record) {
             const initialSlice = collapseStutterLoops(cleanCaptionSlice(fullText));
-            if (!initialSlice || isIgnoredUiText(initialSlice)) continue;
+            if (!initialSlice) continue;
             captionSeq++;
             record = {
               segmentId: `cap-${Date.now()}-${captionSeq}`,
-              slideId: activeSlideId,
+              slideId: deps.getActiveSlideId(),
               speaker,
               avatarUrl: avatarUrl || null,
               slideStartWordIndex: 0,
@@ -390,7 +396,9 @@
               time: deps.getTimeStr(),
             };
             captionNodeState.set(node, record);
-          } else if (record.slideId !== activeSlideId) {
+          } else if (record.slideId !== deps.getActiveSlideId()) {
+            // Slide changed while this speaker's DOM node stayed mounted:
+            // flush previous slide's pending segment and lock startIdx at the end of previous slide's words
             if (record.segmentId) {
               const stale = pendingCaptionFlushes.get(record.segmentId);
               if (stale) {
@@ -408,6 +416,7 @@
             if (frontTrim >= 0) {
               const expectedIdx = Math.max(0, prevWords.length - frontTrim);
               startIdx = Math.min(nextWords.length, expectedIdx);
+              // Fine-tune within a tight +-6 word window around expectedIdx (never jumps back into old slides)
               for (let trim = 0; trim <= Math.min(2, prevWords.length - 1); trim++) {
                 const pLen = prevWords.length - trim;
                 let matched = false;
@@ -435,7 +444,7 @@
               }
             }
 
-            record.slideId = activeSlideId;
+            record.slideId = deps.getActiveSlideId();
             record.slideStartWordIndex = startIdx;
             record.committedPrefix = "";
             record.lastFullText = fullText;
@@ -445,10 +454,8 @@
             record.text = "";
             record.lastSentText = "";
 
-            const deltaSlice = collapseStutterLoops(
-              cleanCaptionSlice(nextWords.slice(startIdx).join(" "))
-            );
-            if (!deltaSlice || isIgnoredUiText(deltaSlice)) continue;
+            const deltaSlice = collapseStutterLoops(cleanCaptionSlice(nextWords.slice(startIdx).join(" ")));
+            if (!deltaSlice) continue;
 
             captionSeq++;
             record.segmentId = `cap-${Date.now()}-${captionSeq}`;
@@ -462,13 +469,16 @@
             const frontTrim = computeFrontTrim(prevWords, nextWords);
 
             if (frontTrim === 0) {
+              // Front of the DOM node did not move; clamp start index if ASR consolidated tail tokens right at slide start
               if (nextWords.length < record.slideStartWordIndex) {
                 record.slideStartWordIndex = nextWords.length;
               }
             } else if (frontTrim > 0) {
+              // Meet scrolled/trimmed frontTrim old words off the top of the DOM node
               if (record.slideStartWordIndex >= frontTrim) {
                 record.slideStartWordIndex -= frontTrim;
               } else {
+                // Preserve the exact words of the current slide that just scrolled off the top
                 const scrolledOff = cleanCaptionSlice(
                   prevWords.slice(record.slideStartWordIndex, frontTrim).join(" ")
                 );
@@ -480,6 +490,7 @@
                 record.slideStartWordIndex = 0;
               }
             } else {
+              // Disjoint new caption block inside the same container while staying on the same slide
               if (record.text) {
                 record.committedPrefix = record.text;
               }
@@ -500,7 +511,7 @@
               : visibleSlice;
             const nextSlice = collapseStutterLoops(combined);
 
-            if (!nextSlice || isIgnoredUiText(nextSlice)) continue;
+            if (!nextSlice) continue;
             if (nextSlice === record.text) continue;
 
             if (!record.segmentId) {
@@ -511,6 +522,7 @@
             record.text = nextSlice;
           }
 
+          // Schedule debounced flush (or flush immediately if text grew substantially)
           const existingPending = pendingCaptionFlushes.get(record.segmentId);
           if (existingPending) window.clearTimeout(existingPending.timer);
 
@@ -536,9 +548,11 @@
       try {
         const pipDoc = pipWin && !pipWin.closed ? pipWin.document : null;
         if (!pipDoc || !pipDoc.body) return;
+        maskMeetCaptions(pipDoc);
         pipCaptionObserver = new MutationObserver(() => {
-          if (deps.isCapturing() && !deps.isPaused()) {
-            scheduleCaptionScan();
+          if (deps.isCapturing()) {
+            maskMeetCaptions(pipDoc);
+            if (!deps.isPaused()) scheduleCaptionScan();
           }
         });
         pipCaptionObserver.observe(pipDoc.body, {
@@ -549,6 +563,7 @@
         pipWin.addEventListener(
           "pagehide",
           () => {
+            restoreCaptionVisibility(pipDoc);
             if (pipCaptionObserver) {
               pipCaptionObserver.disconnect();
               pipCaptionObserver = null;
@@ -575,13 +590,14 @@
     function startCaptionScraper() {
       stopCaptionScraper();
       hasDetectedCaptions = false;
-      showCaptionsHint = false;
 
+      maskMeetCaptions(document);
       ensureMeetCaptionsEnabled();
 
       captionObserver = new MutationObserver(() => {
-        if (deps.isCapturing() && !deps.isPaused()) {
-          scheduleCaptionScan();
+        if (deps.isCapturing()) {
+          maskMeetCaptions(document);
+          if (!deps.isPaused()) scheduleCaptionScan();
         }
       });
 
@@ -593,6 +609,7 @@
         });
       }
 
+      // Observe Google Meet Document Picture-in-Picture window when user switches tabs
       if (window.documentPictureInPicture) {
         if (window.documentPictureInPicture.window) {
           attachPipCaptionObserver(window.documentPictureInPicture.window);
@@ -606,19 +623,52 @@
         try {
           window.documentPictureInPicture.addEventListener("enter", pipEnterHandler);
         } catch {
-          // Covered by captionScanInterval
+          // Older browsers without enter event still covered by captionScanInterval
         }
       }
 
+      // Periodic fallback check in case captions region or PiP mounts lazily
       captionScanInterval = window.setInterval(scanMeetCaptions, 1500);
 
+      // Non-blocking hint on Google Meet if captions remain off after 10s
       if (isMeetPage()) {
         captionHintTimeout = window.setTimeout(() => {
-          if (deps.isCapturing() && !deps.isPaused() && !hasDetectedCaptions) {
-            showCaptionsHint = true;
-            deps.renderPill();
+          const docs = getActiveDocuments();
+          const captionsOn = docs.some((doc) => doc.querySelector('button[aria-label="Captions and translation"][aria-pressed="true"]'));
+          if (deps.isCapturing() && !deps.isPaused() && !hasDetectedCaptions && !captionsOn && !isMeetCaptionsRegionVisible(docs)) {
+            deps.showToast("Meet captions did not start. Turn them on in Google Meet.");
           }
         }, CAPTION_MISSING_HINT_MS);
+      }
+    }
+
+    function maskMeetCaptions(doc) {
+      if (!isMeetPage()) return;
+      for (const [region, properties] of captionStyles) {
+        if (!region.isConnected) restoreCaptionRegion(region, properties);
+      }
+      for (const region of doc.querySelectorAll(MEET_CAPTION_REGIONS + ", " + MEET_CAPTION_CONTAINERS)) {
+        if (!region.style || captionStyles.has(region) || region.closest(MEET_CAPTION_UI)) continue;
+        if (region.querySelector('button[jsname="RrG0hf"], button[aria-label="Turn on captions"]')) continue;
+        const properties = ["opacity", "pointer-events"].map((name) => [
+          name, region.style.getPropertyValue(name), region.style.getPropertyPriority(name),
+        ]);
+        captionStyles.set(region, properties);
+        region.style.setProperty("opacity", "0", "important");
+        region.style.setProperty("pointer-events", "none", "important");
+      }
+    }
+
+    function restoreCaptionRegion(region, properties) {
+      for (const [name, value, priority] of properties) {
+        region.style.setProperty(name, value, priority);
+      }
+      captionStyles.delete(region);
+    }
+
+    function restoreCaptionVisibility(doc) {
+      for (const [region, properties] of captionStyles) {
+        if (!doc || region.ownerDocument === doc) restoreCaptionRegion(region, properties);
       }
     }
 
@@ -653,7 +703,7 @@
         window.clearTimeout(captionHintTimeout);
         captionHintTimeout = null;
       }
-      showCaptionsHint = false;
+      restoreCaptionVisibility();
     }
 
     return {
@@ -663,7 +713,7 @@
       scanMeetCaptions,
       startCaptionScraper,
       stopCaptionScraper,
-      isShowingCaptionsHint: () => showCaptionsHint,
+      hasDetectedCaptions: () => hasDetectedCaptions,
     };
   };
 })();

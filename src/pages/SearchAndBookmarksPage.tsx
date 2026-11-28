@@ -3,13 +3,14 @@ import {
   Badge,
   Button,
   CustomSelect,
+  Modal,
   EmptyState,
   formatDate,
   highlight,
   SlideArtwork,
   stripHtml,
 } from "../components/DashboardPrimitives";
-import { ArrowRight, Bookmark, Play, Search, Trash2, X } from "../components/Icons";
+import { ArrowRight, Bookmark, Edit3, Play, Search, Trash2, X } from "../components/Icons";
 import { subjects, type Bookmark as BookmarkType, type Lecture } from "../data";
 
 export function SearchPage({
@@ -165,14 +166,17 @@ export function BookmarksPage({
   lectures,
   bookmarks,
   onOpen,
+  onSaveNote,
   onRemove,
 }: {
   lectures: Lecture[];
   bookmarks: BookmarkType[];
   onOpen: (lectureId: string, slideId?: string) => void;
+  onSaveNote: (id: string, note: string) => Promise<boolean>;
   onRemove: (bookmark: BookmarkType) => void;
 }) {
   const [filter, setFilter] = useState("All");
+  const [editingBookmark, setEditingBookmark] = useState<BookmarkType | null>(null);
   const filtered = bookmarks.filter((bookmark) => filter === "All" || bookmark.category === filter);
   const grouped = lectures
     .map((lecture) => ({
@@ -240,11 +244,22 @@ export function BookmarksPage({
                       </div>
                       <h3>{bookmark.title}</h3>
                       <p>“{bookmark.excerpt}”</p>
+                      {bookmark.note && (
+                        <p className="bookmark-note"><strong>Note</strong> {bookmark.note}</p>
+                      )}
                     </div>
                     <div className="bookmark-actions">
                       <Button variant="secondary" onClick={() => onOpen(lecture.id, slide.id)}>
                         Open Moment
                       </Button>
+                      <button
+                        className="icon-btn"
+                        onClick={() => setEditingBookmark(bookmark)}
+                        aria-label="Edit bookmark note"
+                        title="Edit bookmark note"
+                      >
+                        <Edit3 size={17} />
+                      </button>
                       <button
                         className="icon-btn"
                         onClick={() => onRemove(bookmark)}
@@ -266,6 +281,67 @@ export function BookmarksPage({
           text="Save an important moment from Lecture Review, or choose another filter."
         />
       )}
+      {editingBookmark && (
+        <BookmarkNoteEditor
+          bookmark={editingBookmark}
+          onSave={onSaveNote}
+          onClose={() => setEditingBookmark(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function BookmarkNoteEditor({
+  bookmark,
+  onSave,
+  onClose,
+}: {
+  bookmark: BookmarkType;
+  onSave: (id: string, note: string) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [note, setNote] = useState(bookmark.note || "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  return (
+    <Modal width="360px" labelledBy="bookmark-note-editor-title" onClose={saving ? undefined : onClose}>
+      <form
+        className="bookmark-note-editor"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (saving) return;
+          setSaving(true);
+          setError("");
+          try {
+            if (await onSave(bookmark.id, note.trim())) {
+              onClose();
+              return;
+            }
+            setError("This bookmark is no longer available.");
+          } catch {
+            setError("Could not save the note. Try again.");
+          }
+          setSaving(false);
+        }}
+      >
+        <h2 id="bookmark-note-editor-title">Edit bookmark note</h2>
+        <textarea
+          aria-label="Bookmark note"
+          placeholder="What makes this moment important?"
+          rows={3}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          readOnly={saving}
+          autoFocus
+        />
+        {error && <p className="bookmark-note-error" role="alert">{error}</p>}
+        <div>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={saving}>Save Note</Button>
+        </div>
+      </form>
+    </Modal>
   );
 }

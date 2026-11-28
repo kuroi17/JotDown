@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "../ai/localPolisher";
 import {
   cancelLocalWhisper,
-  mergeWhisperIntoSlideTranscript,
+  saveWhisperComparison,
   transcribeSlideAudioLocally,
   type WhisperProgress,
 } from "../ai/localWhisper";
@@ -40,8 +40,8 @@ import {
   Trash2,
   WandSparkles,
 } from "../components/Icons";
-import type { Appearance, Bookmark as BookmarkType, Lecture, Slide } from "../data";
-import { getLectureAudioSlideIds, type LocalAiModelId, type WhisperMode } from "../db/jotdownDb";
+import { getSlideQuickNotes, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
+import { getLectureAudioSlideIds, type LocalAiModelId } from "../db/jotdownDb";
 import {
   downloadLectureMarkdown,
   isPlaceholderPolished,
@@ -57,12 +57,12 @@ export function ReviewPage({
   locationLabel,
   liveStatus,
   aiModel,
-  whisperMode,
   autoFinish,
   onAutoFinishConsumed,
   onBack,
   onSlideChange,
   onUpdateSlide,
+  onUpdateQuickNote,
   onBookmark,
   onApplyAppearance,
   toast,
@@ -74,12 +74,12 @@ export function ReviewPage({
   locationLabel: string;
   liveStatus: "active" | "paused" | null;
   aiModel: LocalAiModelId;
-  whisperMode: WhisperMode;
   autoFinish: boolean;
   onAutoFinishConsumed: () => void;
   onBack: () => void;
   onSlideChange: (id: string) => void;
   onUpdateSlide: (slide: Slide) => void;
+  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<void>;
   onBookmark: (slide: Slide) => void;
   onApplyAppearance: (appearance: Appearance) => void;
   toast: (toast: Toast) => void;
@@ -106,7 +106,9 @@ export function ReviewPage({
   const exportRef = useRef<HTMLDivElement>(null);
   const thumbStripRef = useRef<HTMLDivElement>(null);
   const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
+  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ slide: Slide; noteId: string } | null>(null);
   const slide = lecture.slides[index] || lecture.slides[0];
+  const quickNotes = slide ? getSlideQuickNotes(slide) : [];
 
   useEffect(() => {
     let active = true;
@@ -165,7 +167,7 @@ export function ReviewPage({
   useEffect(() => {
     const onKeyNav = (e: KeyboardEvent) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      if (appearanceOpen || clearPersonalConfirm) return;
+      if (appearanceOpen || clearPersonalConfirm || quickNoteToDelete) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -186,7 +188,7 @@ export function ReviewPage({
     };
     window.addEventListener("keydown", onKeyNav);
     return () => window.removeEventListener("keydown", onKeyNav);
-  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm]);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm, quickNoteToDelete]);
 
   useEffect(() => {
     if (!appearanceOpen) setAppearanceDraft(appearance);
@@ -241,7 +243,7 @@ export function ReviewPage({
 
   const getSlideRawText = (targetSlide: Slide) =>
     targetSlide.transcript
-      .map((seg) => `(${seg.time}) ${seg.text}`)
+      .map((seg) => `(${seg.time}) ${seg.correctedText || seg.text}`)
       .join("\n")
       .trim();
 
@@ -276,24 +278,9 @@ export function ReviewPage({
       );
       if (whisperAbortRef.current) return;
 
-      const merged = mergeWhisperIntoSlideTranscript(
-        slide.transcript,
-        result.text,
-        slide.time || "00:00",
-        lecture.instructor,
-      );
+      const transcript = await saveWhisperComparison(lecture.id, slide.id, result.text);
+      if (transcript) onUpdateSlide({ ...slide, transcript, whisperCompared: true });
       setWhisperStatus(null);
-      if (!merged) {
-        toast({
-          message: `Slide ${slide.number} checked — raw captions already contain the spoken text.`,
-        });
-        return;
-      }
-
-      onUpdateSlide({ ...slide, transcript: merged });
-      toast({
-        message: `Slide ${slide.number} Whisper audio added while keeping original captions (${result.device.toUpperCase()}).`,
-      });
     } catch (err) {
       setWhisperStatus(null);
       const msg = err instanceof Error ? err.message : String(err);
@@ -415,10 +402,6 @@ export function ReviewPage({
   useEffect(() => {
     if (!autoFinish || liveStatus || lecture.slides.length === 0) return;
     if (autoFinishedRef.current.has(lecture.id)) return;
-    if (whisperMode === "off") {
-      onAutoFinishConsumed();
-      return;
-    }
 
     autoFinishedRef.current.add(lecture.id);
 
@@ -434,7 +417,7 @@ export function ReviewPage({
         const slidesToVerify = lecture.slides.filter(
           (s) =>
             audioIds.has(s.id) &&
-            !s.transcript.some((seg) => seg.source === "whisper-verified"),
+            !s.whisperCompared && !s.transcript.some((seg) => seg.source === "whisper-verified"),
         );
 
         const updatedSlideMap = new Map<string, Slide>();
@@ -458,22 +441,16 @@ export function ReviewPage({
                 },
               );
               if (cancelled || whisperAbortRef.current) break;
-              const merged = mergeWhisperIntoSlideTranscript(
-                target.transcript,
-                res.text,
-                target.time || "00:00",
-                lecture.instructor,
-              );
-              if (merged) {
-                const verifiedSlide: Slide = {
-                  ...target,
-                  transcript: merged,
-                };
+              const transcript = await saveWhisperComparison(lecture.id, target.id, res.text);
+              if (transcript) {
+                const verifiedSlide = { ...target, transcript, whisperCompared: true };
                 updatedSlideMap.set(target.id, verifiedSlide);
                 onUpdateSlide(verifiedSlide);
               }
-            } catch {
-              // Non-fatal: keep raw Meet captions on silent or empty audio clips
+            } catch (error) {
+              if (!/silent|no clear speech|WHISPER_CANCELLED/i.test(String(error))) {
+                toast({ message: `Local transcription failed for Slide ${target.number}.` });
+              }
             }
           }
           setWhisperStatus(null);
@@ -535,7 +512,7 @@ export function ReviewPage({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [autoFinish, liveStatus, lecture.id, whisperMode, aiModel]);
+  }, [autoFinish, liveStatus, lecture.id, aiModel]);
 
   if (!slide) {
     return (
@@ -696,6 +673,26 @@ export function ReviewPage({
               <Edit3 size={15} /> My Notes
             </button>
           </div>
+          {tab === "personal" && quickNotes.length > 0 && (
+            <div className="review-quick-note">
+              <strong>My Quick Notes</strong>
+              {quickNotes.map((note, index) => (
+                <form key={`${slide.id}:${note.id}`} onSubmit={(event) => {
+                  event.preventDefault();
+                  const text = new FormData(event.currentTarget).get("note");
+                  if (typeof text === "string") void onUpdateQuickNote(slide, note.id, text);
+                }}>
+                  <textarea key={note.text} name="note" rows={2} aria-label={`Quick note ${index + 1}`} defaultValue={note.text} />
+                  <div className="review-quick-note-actions">
+                    <Button variant="ghost" type="button" onClick={() => setQuickNoteToDelete({ slide, noteId: note.id })}>
+                      Delete quick note
+                    </Button>
+                    <Button variant="secondary" type="submit">Save quick note</Button>
+                  </div>
+                </form>
+              ))}
+            </div>
+          )}
           {tab === "personal" && <PersonalNotesToolbar />}
           <div
             className={cx(
@@ -752,7 +749,7 @@ export function ReviewPage({
                               segment.source === "whisper-fallback") && (
                               <span
                                 className="whisper-verified-badge"
-                                title="Verified locally from lecture audio via Whisper"
+                                title="Transcribed locally from lecture audio"
                               >
                                 ✓ Whisper
                               </span>
@@ -761,7 +758,15 @@ export function ReviewPage({
                         )}
                         <div className="transcript-body-line">
                           {liveAppearance.timestamps && <time>{segment.time}</time>}
-                          <p>{segment.text}</p>
+                          <div>
+                            <p>{segment.correctedText || segment.text}</p>
+                            {segment.correctedText && (
+                              <details className="transcript-original">
+                                <summary>Original Meet caption</summary>
+                                <p>{segment.text}</p>
+                              </details>
+                            )}
+                          </div>
                         </div>
                       </article>
                     );
@@ -808,7 +813,7 @@ export function ReviewPage({
               </div>
             </div>
           )}
-          {tab === "raw" && audioSlideIds.has(slide.id) && (
+          {tab === "raw" && !liveStatus && !autoFinish && !slide.whisperCompared && audioSlideIds.has(slide.id) && (
             <div className="notes-actions">
               <Button
                 variant="secondary"
@@ -816,7 +821,7 @@ export function ReviewPage({
                 disabled={Boolean(whisperStatus) || Boolean(polishStatus)}
                 onClick={handleVerifySlideAudio}
               >
-                Verify Audio with Whisper
+                Retry Local Transcription
               </Button>
             </div>
           )}
@@ -872,6 +877,14 @@ export function ReviewPage({
           )}
         </section>
       </div>
+      {quickNoteToDelete && (
+        <ConfirmModal
+          title="Delete this quick note?"
+          description="This note will be removed from the slide."
+          onClose={() => setQuickNoteToDelete(null)}
+          onConfirm={() => void onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null)}
+        />
+      )}
       {clearPersonalConfirm && (
         <ConfirmModal
           title="Clear Personal Note"

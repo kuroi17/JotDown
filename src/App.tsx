@@ -15,6 +15,7 @@ import { BookOpen, CheckCircle2, Menu, X } from "./components/Icons";
 import SharedSpace from "./components/SharedSpace";
 import {
   defaultAppearance,
+  getSlideQuickNotes,
   seedBookmarks,
   seedFolders,
   seedLectures,
@@ -26,16 +27,18 @@ import {
 } from "./data";
 import {
   broadcastSync,
+  deleteBookmark,
+  deleteLectureAudio,
   importBackupJson,
   loadOrSeedDatabase,
+  putBookmark,
   readFullSnapshot,
   setMeta,
   subscribeSync,
-  syncBookmarks,
   syncFolders,
   syncLectures,
+  updateBookmarkNote,
   type LocalAiModelId,
-  type WhisperMode,
 } from "./db/jotdownDb";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ReviewPage } from "./pages/ReviewPage";
@@ -56,7 +59,6 @@ function App() {
   const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
   const [folders, setFolders] = useState<LibraryFolder[]>(seedFolders);
   const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
-  const [whisperMode, setWhisperMode] = useState<WhisperMode>("auto");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
   const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
   const [lectureId, setLectureId] = useState(capturedLectureId || ACTIVE_RECORDING_ID);
@@ -80,11 +82,9 @@ function App() {
   const liveLectureIdRef = useRef<string | null>(null);
   const isLiveCapturingRef = useRef(false);
   const lastSyncedLectures = useRef<Lecture[]>(seedLectures);
-  const lastSyncedBookmarks = useRef<BookmarkType[]>(seedBookmarks);
   const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
-  const lastSyncedWhisperMode = useRef<WhisperMode>("auto");
   const refreshTriggerRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -107,21 +107,17 @@ function App() {
       folders: LibraryFolder[];
       appearance: Appearance;
       aiModel: LocalAiModelId;
-      whisperMode: WhisperMode;
     }) => {
       if (cancelled) return;
       lastSyncedLectures.current = snapshot.lectures;
-      lastSyncedBookmarks.current = snapshot.bookmarks;
       lastSyncedFolders.current = snapshot.folders;
       lastSyncedAppearance.current = snapshot.appearance;
       lastSyncedAiModel.current = snapshot.aiModel;
-      lastSyncedWhisperMode.current = snapshot.whisperMode;
       setLectures(snapshot.lectures);
       setBookmarks(snapshot.bookmarks);
       setFolders(snapshot.folders);
       setAppearance(snapshot.appearance);
       setAiModel(snapshot.aiModel);
-      setWhisperMode(snapshot.whisperMode);
     };
 
     const runSnapshotRefresh = () => {
@@ -306,14 +302,6 @@ function App() {
   }, [lectures]);
 
   useEffect(() => {
-    if (!hydratedRef.current || bookmarks === lastSyncedBookmarks.current) return;
-    lastSyncedBookmarks.current = bookmarks;
-    syncBookmarks(bookmarks)
-      .then(() => broadcastSync("bookmarks"))
-      .catch(() => {});
-  }, [bookmarks]);
-
-  useEffect(() => {
     if (!hydratedRef.current || folders === lastSyncedFolders.current) return;
     lastSyncedFolders.current = folders;
     syncFolders(folders)
@@ -341,19 +329,6 @@ function App() {
       });
     }
   }, [aiModel]);
-
-  useEffect(() => {
-    if (!hydratedRef.current || whisperMode === lastSyncedWhisperMode.current) return;
-    lastSyncedWhisperMode.current = whisperMode;
-    setMeta("whisperMode", whisperMode)
-      .then(() => broadcastSync("whisperMode"))
-      .catch(() => {});
-    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode }, () => {
-        void chrome.runtime.lastError;
-      });
-    }
-  }, [whisperMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -384,7 +359,11 @@ function App() {
         item.id === lecture.id
           ? {
               ...item,
-              slides: item.slides.map((slide) => (slide.id === nextSlide.id ? nextSlide : slide)),
+              slides: item.slides.map((slide) =>
+                slide.id === nextSlide.id
+                  ? { ...nextSlide, quickNote: slide.quickNote, quickNotes: slide.quickNotes }
+                  : slide,
+              ),
             }
           : item,
       ),
@@ -417,7 +396,93 @@ function App() {
     }
   };
 
-  const addBookmark = (
+  const updateQuickNote = async (slide: Slide, noteId: string, text: string | null) => {
+    if (text !== null && !text.trim()) {
+      setToast({ message: "Write a quick note before saving." });
+      return;
+    }
+    const remove = text === null;
+    const success = remove ? "Quick note deleted." : "Quick note saved.";
+    const failure = remove ? "Could not delete the quick note." : "Could not save the quick note.";
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      try {
+        const result = await chrome.runtime.sendMessage({
+          action: "UPDATE_SLIDE_QUICK_NOTE",
+          lectureId: lecture.id,
+          slideId: slide.id,
+          noteId,
+          text,
+          remove,
+        });
+        if (result?.status !== (remove ? "deleted" : "saved")) throw new Error(failure);
+        refreshTriggerRef.current?.();
+      } catch {
+        setToast({ message: failure });
+        return;
+      }
+      setToast({ message: success });
+      return;
+    }
+    setLectures((current) =>
+      current.map((item) =>
+        item.id === lecture.id
+          ? {
+              ...item,
+              slides: item.slides.map((entry) => entry.id === slide.id
+                ? {
+                    ...entry,
+                    quickNote: undefined,
+                    quickNotes: getSlideQuickNotes(entry).flatMap((note) =>
+                      note.id === noteId ? (text === null ? [] : [{ ...note, text }]) : [note]
+                    ),
+                  }
+                : entry),
+            }
+          : item,
+      ),
+    );
+  };
+
+  const notifyBookmarksChanged = () => {
+    broadcastSync("bookmarks");
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      void chrome.storage.local.set({ lastSyncAt: Date.now() }).catch(() => {});
+    }
+  };
+
+  const saveBookmark = async (bookmark: BookmarkType) => {
+    await putBookmark(bookmark);
+    setBookmarks((items) => items.some((item) => item.id === bookmark.id) ? items : [...items, bookmark]);
+    notifyBookmarksChanged();
+  };
+
+  const removeBookmark = async (bookmark: BookmarkType) => {
+    try {
+      await deleteBookmark(bookmark.id);
+      setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
+      notifyBookmarksChanged();
+      setToast({
+        message: "Bookmark removed.",
+        action: "Undo",
+        onAction: () => {
+          void saveBookmark(bookmark).catch(() => setToast({ message: "Could not restore the bookmark." }));
+        },
+      });
+    } catch {
+      setToast({ message: "Could not remove the bookmark." });
+    }
+  };
+
+  const saveBookmarkNote = async (id: string, note: string) => {
+    const saved = await updateBookmarkNote(id, note);
+    if (saved) {
+      setBookmarks((items) => items.map((item) => item.id === id ? { ...item, note } : item));
+      notifyBookmarksChanged();
+    }
+    return saved;
+  };
+
+  const addBookmark = async (
     currentLecture: Lecture,
     slide: Slide,
     category: BookmarkType["category"] = "Definitions",
@@ -426,18 +491,11 @@ function App() {
       (item) => item.lectureId === currentLecture.id && item.slideId === slide.id,
     );
     if (existing) {
-      const removed = existing;
-      setBookmarks((items) => items.filter((item) => item.id !== existing.id));
-      setToast({
-        message: "Bookmark removed.",
-        action: "Undo",
-        onAction: () => setBookmarks((items) => [...items, removed]),
-      });
+      await removeBookmark(existing);
       return;
     }
-    setBookmarks((items) => [
-      ...items,
-      {
+    try {
+      await saveBookmark({
         id: `b-${Date.now()}`,
         lectureId: currentLecture.id,
         slideId: slide.id,
@@ -445,9 +503,11 @@ function App() {
         category,
         timestamp: slide.time,
         excerpt: slide.transcript[0]?.text || "Saved lecture moment",
-      },
-    ]);
-    setToast({ message: "Moment added to bookmarks." });
+      });
+      setToast({ message: "Moment added to bookmarks." });
+    } catch {
+      setToast({ message: "Could not save the bookmark." });
+    }
   };
 
   const counts = {
@@ -531,12 +591,12 @@ function App() {
                     : null
                 }
                 aiModel={aiModel}
-                whisperMode={whisperMode}
                 autoFinish={autoFinishLectureId === lecture.id}
                 onAutoFinishConsumed={() => setAutoFinishLectureId(null)}
                 onBack={() => setPage(reviewOrigin)}
                 onSlideChange={setSlideId}
                 onUpdateSlide={updateSlide}
+                onUpdateQuickNote={updateQuickNote}
                 onBookmark={(slide) => addBookmark(lecture, slide)}
                 onApplyAppearance={(next) => {
                   setAppearance(next);
@@ -582,14 +642,8 @@ function App() {
               lectures={activeLectures}
               bookmarks={bookmarks}
               onOpen={openLecture}
-              onRemove={(bookmark) => {
-                setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
-                setToast({
-                  message: "Bookmark removed.",
-                  action: "Undo",
-                  onAction: () => setBookmarks((items) => [...items, bookmark]),
-                });
-              }}
+              onSaveNote={saveBookmarkNote}
+              onRemove={removeBookmark}
             />
           </div>
           <div hidden={page !== "shared"}>
@@ -621,20 +675,9 @@ function App() {
               folders={folders}
               appearance={appearance}
               aiModel={aiModel}
-              whisperMode={whisperMode}
               onAiModelChange={(nextModel) => {
                 setAiModel(nextModel);
                 setToast({ message: `Local AI model set to ${nextModel}.` });
-              }}
-              onWhisperModeChange={(nextMode) => {
-                setWhisperMode(nextMode);
-                const labels: Record<WhisperMode, string> = {
-                  auto: "Adaptive (WebGPU Live / CPU Post-Lecture)",
-                  live: "Live Whisper Assist",
-                  post: "Post-Lecture Only",
-                  off: "Google Meet Captions Only",
-                };
-                setToast({ message: `Hybrid Whisper mode set to ${labels[nextMode]}.` });
               }}
               onRestore={(data) => {
                 importBackupJson({
@@ -647,17 +690,14 @@ function App() {
                 })
                   .then((snapshot) => {
                     lastSyncedLectures.current = snapshot.lectures;
-                    lastSyncedBookmarks.current = snapshot.bookmarks;
                     lastSyncedFolders.current = snapshot.folders;
                     lastSyncedAppearance.current = snapshot.appearance;
                     lastSyncedAiModel.current = snapshot.aiModel;
-                    lastSyncedWhisperMode.current = snapshot.whisperMode;
                     setLectures(snapshot.lectures);
                     setBookmarks(snapshot.bookmarks);
                     setFolders(snapshot.folders);
                     setAppearance(snapshot.appearance);
                     setAiModel(snapshot.aiModel);
-                    setWhisperMode(snapshot.whisperMode);
                     setToast({ message: "Backup restored to IndexedDB successfully." });
                   })
                   .catch(() => {
