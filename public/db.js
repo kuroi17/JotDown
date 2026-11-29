@@ -79,12 +79,12 @@ const JotDownDB = (() => {
     await txDone(tx);
   }
 
-  async function getSlideBookmarks(lectureId, slideId) {
+  async function getLectureBookmarks(lectureId) {
     const db = await open();
     const tx = db.transaction("bookmarks", "readonly");
     const bookmarks = await reqToPromise(tx.objectStore("bookmarks").getAll());
     await txDone(tx);
-    return bookmarks.filter((bookmark) => bookmark.lectureId === lectureId && bookmark.slideId === slideId);
+    return bookmarks.filter((bookmark) => bookmark.lectureId === lectureId);
   }
 
   async function saveBookmarkNote(bookmark, createIfMissing) {
@@ -149,7 +149,7 @@ const JotDownDB = (() => {
     open,
     getLecture,
     putLecture,
-    getSlideBookmarks,
+    getLectureBookmarks,
     saveBookmarkNote,
     deleteSlideBookmark,
     saveSlideAudioBlob,

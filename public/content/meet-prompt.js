@@ -2,7 +2,7 @@
 (function () {
   if (window.__JOTDOWN_CREATE_MEET_PROMPT__) return;
 
-  const MEET_PROMPT_NOTICE = "I’m capturing captions, shared slides, and tab audio with JotDown for personal study. Audio is transcribed on this device.";
+  const MEET_PROMPT_NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
 
   function meetPromptIcon(path, size = 18) {
     return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
@@ -44,7 +44,7 @@
     let showMeetJoinPrompt = false;
     let meetPromptStep = "invitation";
     let meetPromptConsentChecked = false;
-    let meetPromptSubject = "Computer science";
+    let meetPromptSubject = "";
     let meetPromptReturnFocus = null;
     let disposeMeetPromptMascot = null;
     let meetPromptPollTimer = null;
@@ -65,6 +65,7 @@
       showMeetJoinPrompt = false;
       meetPromptStep = "invitation";
       meetPromptConsentChecked = false;
+      meetPromptSubject = "";
       if (meetPromptPollTimer) {
         window.clearInterval(meetPromptPollTimer);
         meetPromptPollTimer = null;
@@ -139,7 +140,7 @@
         card = shadowRoot.getElementById("jotdown-meet-prompt");
         card.onkeydown = (event) => {
           if (event.key !== "Tab") return;
-          const controls = card.querySelectorAll('button:not(:disabled), input:not(:disabled):not([tabindex="-1"])');
+          const controls = card.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled):not([tabindex="-1"])');
           const first = controls[0];
           const last = controls[controls.length - 1];
           const focused = shadowRoot.activeElement;
@@ -153,7 +154,6 @@
         };
       }
 
-      const next = meetPromptIcon('<path d="m9 6 6 6-6 6"/>');
       card.dataset.step = meetPromptStep;
       card.removeAttribute("aria-busy");
       card.removeAttribute("aria-label");
@@ -161,20 +161,16 @@
 
       if (meetPromptStep === "invitation") {
         card.innerHTML = `
-          <button id="prompt-btn-close" class="meet-prompt-close" type="button" title="Dismiss for this meeting" aria-label="Dismiss">
-            ${meetPromptIcon('<path d="m6 6 12 12M18 6 6 18"/>')}
-          </button>
           <div class="meet-prompt-panel">
             ${meetPromptMascot(meetPromptStep)}
             <h2 id="meet-prompt-heading" class="meet-prompt-title">Capture this lecture with JotDown?</h2>
-            <p class="meet-prompt-desc">Auto-enable captions and save slides and notes on your device.</p>
+            <p class="meet-prompt-desc">Stay focused. JotDown takes care of your notes and slides.</p>
             <div class="meet-prompt-actions">
               <button id="prompt-btn-later" class="meet-prompt-secondary" type="button">Not now</button>
               <button id="prompt-btn-setup" class="meet-prompt-primary" type="button">Set Up Capture</button>
             </div>
           </div>
         `;
-        card.querySelector("#prompt-btn-close").onclick = () => dismissMeetJoinPrompt(true);
         card.querySelector("#prompt-btn-later").onclick = () => dismissMeetJoinPrompt(true);
         card.querySelector("#prompt-btn-setup").onclick = () => setMeetPromptStep("onboarding");
       } else if (meetPromptStep === "onboarding") {
@@ -188,21 +184,20 @@
             <div class="meet-prompt-info-cards">
               <section class="meet-prompt-info-card">
                 <span class="meet-prompt-info-icon">${captions}</span>
-                <div><h3>Captured</h3><p>JotDown enables Meet captions, hides them during capture, and saves their text and shared slides. Captions become visible again when you stop.</p></div>
+                <div><h3>Captured</h3><p>JotDown takes care of your lecture notes and slides.</p></div>
               </section>
               <section class="meet-prompt-info-card">
                 <span class="meet-prompt-info-icon">${videoOff}</span>
-                <div><h3>Not captured</h3><p>No microphone or camera recordings.</p></div>
+                <div><h3>Not Captured</h3><p>No microphone or camera recordings.</p></div>
               </section>
               <section class="meet-prompt-info-card">
                 <span class="meet-prompt-info-icon">${storage}</span>
-                <div><h3>Processed locally</h3><p>Allow Chrome to share the Meet tab audio. On-device Whisper compares the speech with Meet captions and preserves the original text.</p></div>
+                <div><h3>Processed Locally</h3><p>Your lecture audio is processed privately on your device.</p></div>
               </section>
             </div>
-            <p class="meet-prompt-note">Confirm the instructor has allowed capture for personal study.</p>
             <div class="meet-prompt-actions">
               <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
-              <button id="prompt-btn-continue" class="meet-prompt-primary" type="button">Continue ${next}</button>
+              <button id="prompt-btn-continue" class="meet-prompt-primary" type="button">Review Permission</button>
             </div>
           </div>
         `;
@@ -211,16 +206,24 @@
       } else {
         card.removeAttribute("aria-labelledby");
         card.setAttribute("aria-label", "Capture permission");
-        renderMeetPromptPermission(card, next);
+        renderMeetPromptPermission(card);
       }
+
+      const closeLabel = meetPromptStep === "invitation" ? "Dismiss" : "Close popup";
+      card.insertAdjacentHTML("afterbegin", `
+        <button id="prompt-btn-close" class="meet-prompt-close" type="button" title="Dismiss for this meeting" aria-label="${closeLabel}">
+          ${meetPromptIcon('<path d="m6 6 12 12M18 6 6 18"/>', 16)}
+        </button>
+      `);
+      card.querySelector("#prompt-btn-close").onclick = () => dismissMeetJoinPrompt(true);
 
       void animateMeetPromptMascot(card);
       card.scrollTop = 0;
       card.focus({ preventScroll: true });
     }
 
-    function renderMeetPromptPermission(card, nextIcon) {
-      const edit = meetPromptIcon('<path d="m14 6 4 4M3 21l4.5-1 13-13a1.5 1.5 0 0 0-4-4l-13 13z"/>');
+    function renderMeetPromptPermission(card) {
+      const trash = meetPromptIcon('<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m5 4v6m4-6v6"/>', 15);
       const copy = meetPromptIcon('<rect width="13" height="14" x="8" y="8" rx="2"/><path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>');
       const copied = meetPromptIcon('<path d="m5 12 4 4L19 6"/>');
       card.innerHTML = `
@@ -229,9 +232,13 @@
           <div class="meet-prompt-field">
             <div>
               <label class="meet-prompt-label" for="prompt-subject-input">Subject</label>
-              <input id="prompt-subject-input" class="meet-prompt-input" type="text" readonly tabindex="-1" />
+              <input id="prompt-subject-input" class="meet-prompt-input" type="text" placeholder="Enter lecture title…" readonly />
             </div>
-            <button id="prompt-btn-edit" class="meet-prompt-text-button" type="button" aria-label="Edit subject" aria-pressed="false">${edit} Edit</button>
+            <div class="meet-prompt-subject-actions">
+              <button id="prompt-btn-delete-subject" class="meet-prompt-text-button" type="button" aria-label="Delete lecture title" title="Delete lecture title" hidden>${trash}</button>
+              <button class="meet-prompt-secondary" type="button" id="prompt-btn-cancel-subject" hidden>Cancel</button>
+              <button class="meet-prompt-primary" type="button" id="prompt-btn-save-subject" hidden>Save</button>
+            </div>
           </div>
           <label class="meet-prompt-consent">
             <input id="prompt-consent-check" type="checkbox" />
@@ -245,65 +252,68 @@
           <p class="meet-prompt-error" role="alert" hidden></p>
           <div class="meet-prompt-actions">
             <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
-            <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture ${nextIcon}</button>
+            <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture</button>
           </div>
         </div>
       `;
 
       const subjectInput = card.querySelector("#prompt-subject-input");
-      const editButton = card.querySelector("#prompt-btn-edit");
+      const subjectActions = card.querySelector(".meet-prompt-subject-actions");
+      const deleteButton = card.querySelector("#prompt-btn-delete-subject");
+      const saveButton = card.querySelector("#prompt-btn-save-subject");
+      const cancelButton = card.querySelector("#prompt-btn-cancel-subject");
       const backButton = card.querySelector("#prompt-btn-back");
       const consentBox = card.querySelector("#prompt-consent-check");
       const copyButton = card.querySelector("#prompt-btn-copy");
       const startButton = card.querySelector("#prompt-btn-start-direct");
       const error = card.querySelector(".meet-prompt-error");
 
-      function persistMeetPromptSubject(value) {
-        const cleaned = (value || "").trim() || "Computer science";
-        meetPromptSubject = cleaned;
-        if (typeof chrome !== "undefined" && chrome.storage?.local) {
-          try {
-            chrome.storage.local.set({ subject: cleaned });
-          } catch {}
-        }
-        return cleaned;
-      }
-
-      subjectInput.value = meetPromptSubject;
-      let savedSubject = meetPromptSubject;
-      function setSubjectEditing(editing) {
-        if (editing) {
-          savedSubject = meetPromptSubject;
-        } else {
-          subjectInput.value = persistMeetPromptSubject(subjectInput.value);
-        }
+      function renderSubjectField(editing) {
+        subjectInput.value = meetPromptSubject;
         subjectInput.readOnly = !editing;
-        subjectInput.tabIndex = editing ? 0 : -1;
-        editButton.setAttribute("aria-pressed", String(editing));
-        if (editing) subjectInput.focus();
+        subjectActions.hidden = !editing && !meetPromptSubject;
+        deleteButton.hidden = editing || !meetPromptSubject;
+        saveButton.hidden = !editing;
+        cancelButton.hidden = !editing;
+        startButton.disabled = editing || !meetPromptConsentChecked;
       }
-      editButton.onclick = () => setSubjectEditing(subjectInput.readOnly);
+      function setSubjectEditing(editing, focusSubject = true) {
+        renderSubjectField(editing);
+        if (focusSubject) subjectInput.focus();
+        else subjectInput.blur();
+      }
+      function saveSubject(focusSubject = true) {
+        meetPromptSubject = subjectInput.value.trim();
+        setSubjectEditing(false, focusSubject);
+      }
+      renderSubjectField(false);
+      deleteButton.onclick = (event) => {
+        meetPromptSubject = "";
+        setSubjectEditing(false, event.detail === 0);
+      };
+      saveButton.onclick = (event) => saveSubject(event.detail === 0);
+      cancelButton.onclick = () => setSubjectEditing(false);
       subjectInput.onclick = () => {
         if (subjectInput.readOnly) setSubjectEditing(true);
-      };
-      subjectInput.oninput = () => { meetPromptSubject = subjectInput.value; };
-      subjectInput.onblur = (event) => {
-        if (!subjectInput.readOnly && event.relatedTarget !== editButton) setSubjectEditing(false);
       };
       subjectInput.onkeydown = (event) => {
         if (event.key === "Tab") return;
         event.stopPropagation();
-        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
-        event.preventDefault();
-        if (event.key === "Escape") subjectInput.value = savedSubject;
-        setSubjectEditing(false);
-        editButton.focus();
+        if (event.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (subjectInput.readOnly) setSubjectEditing(true);
+          else saveSubject(false);
+        } else if (event.key === "Escape" && !subjectInput.readOnly) {
+          event.preventDefault();
+          setSubjectEditing(false);
+        }
       };
 
       backButton.onclick = () => setMeetPromptStep("onboarding");
       consentBox.onchange = () => {
         meetPromptConsentChecked = consentBox.checked;
-        startButton.disabled = !meetPromptConsentChecked;
+        startButton.disabled = !meetPromptConsentChecked || !subjectInput.readOnly;
       };
       copyButton.onclick = async () => {
         error.hidden = true;
@@ -319,14 +329,15 @@
         }
       };
       startButton.onclick = async () => {
-        if (meetPromptStep !== "permission" || !meetPromptConsentChecked || !consentBox.checked || isStartingCapture()) return;
-        const finalSubject = persistMeetPromptSubject(subjectInput.value || meetPromptSubject);
-        subjectInput.value = finalSubject;
-        const controls = [editButton, consentBox, copyButton, backButton, startButton];
+        if (meetPromptStep !== "permission" || !meetPromptConsentChecked || !consentBox.checked || !subjectInput.readOnly || isStartingCapture()) return;
+        const controls = [
+          subjectInput, deleteButton, consentBox, copyButton, backButton, startButton,
+          card.querySelector("#prompt-btn-close"),
+        ];
         for (const control of controls) control.disabled = true;
         card.setAttribute("aria-busy", "true");
         error.hidden = true;
-        const result = await startCaptureSession(finalSubject).catch(() => null);
+        const result = await startCaptureSession(meetPromptSubject).catch(() => null);
         if (result?.status === "started" || !card.isConnected) return;
         card.removeAttribute("aria-busy");
         for (const control of controls) control.disabled = false;
@@ -347,9 +358,8 @@
 
         if (showMeetJoinPrompt || isMeetPromptDismissed()) return;
 
-        const showNow = (savedSubject) => {
+        const showNow = () => {
           if (isCapturing() || showMeetJoinPrompt || isMeetPromptDismissed()) return;
-          if (savedSubject) meetPromptSubject = savedSubject;
           createHost();
           showMeetJoinPrompt = true;
           renderMeetJoinPrompt();
@@ -357,8 +367,8 @@
         };
 
         if (typeof chrome !== "undefined" && chrome.storage?.local) {
-          chrome.storage.local.get(["isCapturing", "subject"], (st) => {
-            if (!st?.isCapturing) showNow(st?.subject);
+          chrome.storage.local.get("isCapturing", (st) => {
+            if (!st?.isCapturing) showNow();
           });
         } else {
           showNow();

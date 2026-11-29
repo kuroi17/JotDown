@@ -72,11 +72,8 @@
   let livePreviewRequest = 0;
   let livePreviewIndex = null;
   let livePreviewSlide = null;
-  let livePreviewEditor = null;
-  let previewDeleteEntry = null;
   let entryWriteRequest = null;
-  let recordingEntryTrigger = null;
-  const previewDrafts = new Map();
+  let recordingEntryPopup = null;
   const defaultLivePreviewSize = { width: 326, height: 480 };
   let livePreviewSize;
 
@@ -153,9 +150,9 @@
 
     // Fallback: visible tab screenshot via background.js (for meeting grid, discussion stage, or non-Meet demo tabs)
     const panels = shadowRoot?.querySelectorAll(".live-preview:not([hidden]), .recording-entry-popup:not([hidden])") || [];
-    for (const panel of panels) panel.style.visibility = "hidden";
+    for (const panel of panels) panel.classList.add("capture-hidden");
     const tabRes = await sendBgMessage({ action: "CAPTURE_VISIBLE_TAB" });
-    for (const panel of panels) panel.style.removeProperty("visibility");
+    for (const panel of panels) panel.classList.remove("capture-hidden");
     if (tabRes && tabRes.dataUrl) {
       const img = await loadImageFromDataUrl(tabRes.dataUrl);
       if (img) {
@@ -175,7 +172,8 @@
   }
 
   async function commitSlide(imageDataUrl, luma) {
-    if (!activeLectureId) return;
+    const lectureId = activeLectureId;
+    if (!lectureId) return;
 
     lastSlideCommitTime = Date.now();
 
@@ -192,11 +190,12 @@
 
     const res = await sendBgMessage({
       action: "CAPTURE_SLIDE",
-      lectureId: activeLectureId,
+      lectureId,
       imageDataUrl,
       time: formatTime(seconds),
     });
 
+    if (activeLectureId !== lectureId) return;
     if (res && res.status === "saved") {
       slideCount = res.slideNumber;
       activeSlideId = res.slideId;
@@ -563,9 +562,7 @@
     const button = shadowRoot.getElementById("btn-live-preview");
     button.setAttribute("aria-expanded", String(open));
     if (!open && restoreFocus && panel.contains(shadowRoot.activeElement)) button.focus();
-    if (!open && panel.querySelector(".recording-entry-popup")) closeRecordingEntryPopup(false);
     panel.hidden = !open;
-    previewDeleteEntry = null;
     if (open) {
       applyLivePreviewSize(panel, livePreviewSize || defaultLivePreviewSize);
       void refreshLivePreview();
@@ -598,125 +595,6 @@
   function navigateLivePreview(index) {
     livePreviewIndex = index;
     livePreviewSlide = null;
-    previewDeleteEntry = null;
-    renderLivePreviewEditors();
-    void refreshLivePreview();
-  }
-
-  function previewEntries() {
-    const slide = livePreviewSlide;
-    const kind = livePreviewEditor;
-    const key = slide && kind ? `${slide.id}:${kind}` : "";
-    const entries = kind === "notes" ? slide?.quickNotes : slide?.bookmarks;
-    return { key, entries, draft: previewDrafts.get(key) };
-  }
-
-  function pinPreviewSlide() {
-    if (livePreviewIndex !== null || !livePreviewSlide) return;
-    livePreviewIndex = livePreviewSlide.index;
-    void refreshLivePreview();
-  }
-
-  function renderLivePreviewEditors() {
-    const panel = shadowRoot?.getElementById("jotdown-live-preview");
-    if (!panel) return;
-    for (const button of panel.querySelectorAll("[data-preview-editor]")) {
-      button.disabled = !livePreviewSlide;
-      button.setAttribute("aria-pressed", String(button.dataset.previewEditor === livePreviewEditor));
-    }
-
-    const editor = shadowRoot.getElementById("jotdown-preview-editor");
-    editor.hidden = !livePreviewEditor;
-    if (editor.hidden) return;
-    const { key, entries, draft } = previewEntries();
-    const isNote = livePreviewEditor === "notes";
-    const form = editor.querySelector("form");
-    const textarea = form.querySelector("textarea");
-    form.hidden = isNote;
-    const text = draft?.text || "";
-    const busy = Boolean(entryWriteRequest);
-    if (textarea.value !== text) textarea.value = text;
-    textarea.readOnly = busy;
-    textarea.disabled = !entries;
-    form.querySelector("[type=submit]").disabled = !entries || busy;
-    form.querySelector("[data-preview-cancel]").disabled = !entries || busy;
-
-    const list = editor.querySelector(".live-preview-entries");
-    const listKey = JSON.stringify([key, entries]);
-    if (list.dataset.entries !== listKey) {
-      list.dataset.entries = listKey;
-      list.replaceChildren(...(entries || []).map((entry) => {
-        const row = document.createElement("li");
-        row.innerHTML = '<p></p><div class="live-preview-actions"><button type="button">Edit</button><button type="button">Delete</button></div>';
-        row.querySelector("p").textContent = entry.text || (isNote ? "Note" : "Bookmark");
-        const [edit, remove] = row.querySelectorAll("button");
-        edit.onclick = () => {
-          if (entryWriteRequest) return;
-          previewDeleteEntry = null;
-          if (isNote) {
-            renderLivePreviewEditors();
-            openRecordingEntryPopup("note", edit, livePreviewSlide, entry);
-            return;
-          }
-          previewDrafts.set(key, { id: entry.id, text: entry.text });
-          renderLivePreviewEditors();
-          textarea.focus();
-        };
-        remove.onclick = () => {
-          if (entryWriteRequest) return;
-          pinPreviewSlide();
-          previewDeleteEntry = { key, id: entry.id, trigger: remove };
-          renderLivePreviewEditors();
-          editor.querySelector("[data-preview-keep]").focus();
-        };
-        return row;
-      }));
-    }
-    for (const button of list.querySelectorAll("button")) button.disabled = busy;
-    const confirm = editor.querySelector(".live-preview-delete");
-    confirm.hidden = previewDeleteEntry?.key !== key || !entries?.some((entry) => entry.id === previewDeleteEntry.id);
-    if (!confirm.hidden) {
-      confirm.querySelector("p").textContent = `Delete this ${isNote ? "note" : "bookmark"}?`;
-      confirm.querySelector("[data-preview-confirm]").disabled = busy;
-      confirm.querySelector("[data-preview-keep]").disabled = busy;
-    }
-  }
-
-  async function commitPreviewEntry(remove = false) {
-    const { key, entries, draft } = previewEntries();
-    const slide = livePreviewSlide;
-    const isNote = livePreviewEditor === "notes";
-    const label = isNote ? "Note" : "Bookmark";
-    const deleting = previewDeleteEntry;
-    const text = draft?.text || "";
-    if (!entries || entryWriteRequest || (remove && deleting?.key !== key) || (isNote && !remove)) return;
-
-    const create = !remove && !draft?.id;
-    const id = remove ? deleting.id : draft?.id || draft?.newId || `b-${crypto.randomUUID()}`;
-    if (create) previewDrafts.set(key, { text, newId: id });
-    const moment = {
-      lectureId: activeLectureId,
-      slideId: slide.id,
-      time: slide.id === activeSlideId ? formatTime(seconds) : slide.time,
-    };
-    const payload = isNote
-      ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...moment, noteId: id, remove: true }
-      : remove
-        ? { action: "DELETE_CAPTURE_BOOKMARK", ...moment, bookmarkId: id }
-        : { action: "CAPTURE_BOOKMARK", ...moment, bookmarkId: id, createIfMissing: create, note: text };
-
-    entryWriteRequest = sendBgMessage(payload);
-    renderLivePreviewEditors();
-    const result = await entryWriteRequest;
-    entryWriteRequest = null;
-    if (result?.status === (remove ? "deleted" : "saved")) {
-      if (!remove || draft?.id === id) previewDrafts.delete(key);
-      if (previewDeleteEntry === deleting) previewDeleteEntry = null;
-      showToast(`${label} ${remove ? "deleted" : "saved"}`);
-    } else {
-      showToast(`Could not ${remove ? "delete" : "save"} ${label.toLowerCase()}`);
-    }
-    renderLivePreviewEditors();
     void refreshLivePreview();
   }
 
@@ -728,19 +606,16 @@
       action: "GET_CAPTURE_PREVIEW",
       lectureId: activeLectureId,
       index: livePreviewIndex,
-      includeBookmarks: livePreviewEditor === "bookmarks",
     });
     if (!panel.isConnected || panel.hidden || request !== livePreviewRequest) return;
 
     const notes = panel.querySelector(".live-preview-notes p");
     if (result?.status !== "ok") {
       if (!livePreviewSlide) notes.textContent = "Live preview is temporarily unavailable.";
-      renderLivePreviewEditors();
       return;
     }
     const slide = result?.slide;
     const slideChanged = livePreviewSlide?.id !== slide?.id;
-    if (slideChanged) previewDeleteEntry = null;
     livePreviewSlide = slide && { ...slide, index: result.index };
     const title = panel.querySelector(".live-preview-slide");
     const image = panel.querySelector("img");
@@ -748,8 +623,9 @@
     if (title.textContent !== nextTitle) title.textContent = nextTitle;
     if (slideChanged) panel.querySelector(".live-preview-body").scrollTop = 0;
     shadowRoot.getElementById("jotdown-preview-previous").disabled = result.index <= 0;
-    shadowRoot.getElementById("jotdown-preview-next").disabled = result.index >= result.total - 1;
-    shadowRoot.getElementById("jotdown-preview-latest").disabled = !slide || livePreviewIndex === null;
+    const atLatestSlide = result.index >= result.total - 1;
+    shadowRoot.getElementById("jotdown-preview-next").disabled = atLatestSlide;
+    shadowRoot.getElementById("jotdown-preview-latest").disabled = !slide || atLatestSlide;
     if (slide?.imageDataUrl) {
       if (image.getAttribute("src") !== slide.imageDataUrl) image.src = slide.imageDataUrl;
       image.hidden = false;
@@ -766,7 +642,6 @@
     }
     const nextNotes = text || (slide ? "No notes for this slide yet." : "No slide captured yet.");
     if (notes.textContent !== nextNotes) notes.textContent = nextNotes;
-    renderLivePreviewEditors();
   }
 
   function renderPill() {
@@ -777,10 +652,7 @@
     if (!isCapturing) {
       livePreviewIndex = null;
       livePreviewSlide = null;
-      livePreviewEditor = null;
-      previewDeleteEntry = null;
-      recordingEntryTrigger = null;
-      previewDrafts.clear();
+      recordingEntryPopup = null;
       slot.innerHTML = "";
       return;
     }
@@ -834,37 +706,74 @@
 
         <div class="btn-group" role="group" aria-label="Recording controls">
           ${recordingAction("btn-live-preview", "Live Preview", "preview", 'aria-expanded="false" aria-controls="jotdown-live-preview"')}
-          ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause")}
           ${recordingAction("btn-quick-note", "Notes", "notes", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${!activeSlideId ? "disabled" : ""}`)}
           ${recordingAction("btn-bookmark", "Bookmark", "bookmark", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${isPaused || slideCount === 0 ? "disabled" : ""}`)}
-          ${recordingAction("btn-stop", "Stop & Review", "stop")}
+          ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause")}
+          ${recordingAction("btn-stop", "Save & Review", "stop")}
         </div>
 
-        <form id="jotdown-recording-entry-popup" class="recording-entry-popup" role="dialog" aria-labelledby="jotdown-recording-entry-title" aria-describedby="jotdown-recording-entry-meta" hidden>
-          <h2 id="jotdown-recording-entry-title"></h2>
+        <div id="jotdown-recording-entry-popup" class="recording-entry-popup" role="dialog" aria-labelledby="jotdown-recording-entry-title" hidden>
+          <header class="recording-entry-header">
+            <h2 id="jotdown-recording-entry-title"></h2>
+            <button type="button" data-entry-view aria-controls="jotdown-entry-list" aria-expanded="false">View Saved (0)</button>
+          </header>
+          <button type="button" data-entry-new hidden></button>
           <p id="jotdown-recording-entry-meta" class="recording-entry-meta"></p>
-          <textarea rows="3"></textarea>
-          <p class="recording-entry-error" role="alert" hidden></p>
-          <div class="modal-actions">
-            <button type="button" class="modal-btn-cancel">Cancel</button>
-            <button type="submit" class="recording-entry-save"></button>
+          <form data-entry-page="editor">
+            <textarea rows="3"></textarea>
+            <p class="recording-entry-error" role="alert" hidden></p>
+            <div class="modal-actions">
+              <button type="button" class="modal-btn-cancel">Cancel</button>
+              <button type="submit" class="recording-entry-save"></button>
+            </div>
+          </form>
+          <div id="jotdown-entry-list" data-entry-page="list" hidden>
+            <p class="recording-entry-empty"></p>
+            <ul class="recording-entry-list"></ul>
           </div>
-        </form>
+          <section data-entry-page="details" hidden>
+            <p class="recording-entry-text"></p>
+            <div class="modal-actions">
+              <button type="button" class="modal-btn-cancel" data-entry-edit>Edit</button>
+              <button type="button" class="modal-btn-cancel" data-entry-delete>Delete</button>
+            </div>
+          </section>
+          <dialog class="recording-entry-delete" aria-labelledby="jotdown-entry-delete-title">
+            <form>
+              <h3 id="jotdown-entry-delete-title"></h3>
+              <p class="recording-entry-error" role="alert" hidden></p>
+              <div class="modal-actions">
+                <button type="button" class="modal-btn-cancel" autofocus>Cancel</button>
+                <button type="submit" class="recording-entry-save">Delete</button>
+              </div>
+            </form>
+          </dialog>
+        </div>
       </div>
 
       <section id="jotdown-live-preview" class="live-preview" aria-labelledby="jotdown-preview-title" hidden>
         <header class="live-preview-header">
           <h2 id="jotdown-preview-title">Live Preview</h2>
-          <button type="button" id="jotdown-preview-latest" class="live-preview-latest" disabled>Latest Slide</button>
+          <button type="button" id="jotdown-preview-close" class="live-preview-close" aria-label="Close Live Preview">
+            ${meetPromptIcon('<path d="m6 6 12 12M6 18 18 6"/>', 14)}
+          </button>
         </header>
         <nav class="live-preview-nav" aria-label="Slide navigation">
           <button type="button" id="jotdown-preview-previous" disabled>
             ${meetPromptIcon('<path d="m15 6-6 6 6 6"/>', 12)} Previous
           </button>
           <h3 class="live-preview-slide" aria-live="polite">No slides yet</h3>
-          <button type="button" id="jotdown-preview-next" disabled>
-            Next ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
-          </button>
+          <div class="live-preview-nav-end">
+            <button type="button" id="jotdown-preview-next" disabled>
+              Next ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
+            </button>
+            <span class="toolbar-action">
+              <button type="button" id="jotdown-preview-latest" class="live-preview-latest" aria-label="Jump to Latest Slide" disabled>
+                ${meetPromptIcon('<path d="m7 6 9 6-9 6zM19 5v14"/>', 14)}
+              </button>
+              <span class="toolbar-tooltip" aria-hidden="true">Jump to Latest Slide</span>
+            </span>
+          </div>
         </nav>
         <div class="live-preview-content">
           <div class="live-preview-body">
@@ -873,33 +782,6 @@
               <h3>Lecture notes</h3>
               <p>Loading preview…</p>
             </div>
-          </div>
-          <div class="live-preview-editors">
-            <div class="live-preview-cards">
-              <button type="button" data-preview-editor="notes" aria-pressed="false" aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-preview-editor jotdown-recording-entry-popup" disabled>
-                My Notes
-              </button>
-              <button type="button" data-preview-editor="bookmarks" aria-pressed="false" aria-controls="jotdown-preview-editor" disabled>
-                Bookmarks
-              </button>
-            </div>
-            <section id="jotdown-preview-editor" hidden>
-              <form class="live-preview-editor">
-                <textarea rows="2" aria-label="Bookmark note" placeholder="What makes this moment important?" disabled></textarea>
-                <div class="live-preview-actions">
-                  <button type="button" data-preview-cancel>Cancel</button>
-                  <button type="submit">Save</button>
-                </div>
-              </form>
-              <div class="live-preview-delete" role="group" aria-label="Confirm deletion" hidden>
-                <p></p>
-                <div class="live-preview-actions">
-                  <button type="button" data-preview-keep aria-label="Cancel deletion">Cancel</button>
-                  <button type="button" data-preview-confirm aria-label="Confirm deletion">Delete</button>
-                </div>
-              </div>
-              <ul class="live-preview-entries"></ul>
-            </section>
           </div>
         </div>
         <span class="live-preview-resize" data-resize="left" aria-hidden="true"></span>
@@ -936,52 +818,10 @@
       if (livePreviewSlide) navigateLivePreview(livePreviewSlide.index + 1);
     };
     shadowRoot.getElementById("jotdown-preview-latest").onclick = () => navigateLivePreview(null);
+    shadowRoot.getElementById("jotdown-preview-close").onclick = () => setLivePreviewOpen(false);
 
     const previewPanel = shadowRoot.getElementById("jotdown-live-preview");
     setupLivePreviewResize(previewPanel);
-    for (const button of previewPanel.querySelectorAll("[data-preview-editor]")) {
-      button.onclick = () => {
-        livePreviewEditor = button.dataset.previewEditor;
-        previewDeleteEntry = null;
-        renderLivePreviewEditors();
-        if (livePreviewEditor === "notes") {
-          openRecordingEntryPopup("note", button, livePreviewSlide);
-        } else {
-          if (previewPanel.querySelector(".recording-entry-popup")) closeRecordingEntryPopup(false);
-          void refreshLivePreview();
-        }
-      };
-    }
-
-    const editor = shadowRoot.getElementById("jotdown-preview-editor");
-    const textarea = editor.querySelector("textarea");
-    textarea.onfocus = pinPreviewSlide;
-    textarea.onkeydown = (event) => {
-      if (event.key !== "Escape") event.stopPropagation();
-    };
-    textarea.oninput = () => {
-      const { key, draft } = previewEntries();
-      if (!key || entryWriteRequest) return;
-      previewDrafts.set(key, { ...draft, text: textarea.value });
-      renderLivePreviewEditors();
-    };
-    editor.querySelector("form").onsubmit = (event) => {
-      event.preventDefault();
-      void commitPreviewEntry();
-    };
-    editor.querySelector("[data-preview-cancel]").onclick = () => {
-      previewDrafts.delete(previewEntries().key);
-      renderLivePreviewEditors();
-      textarea.focus();
-    };
-    editor.querySelector("[data-preview-keep]").onclick = () => {
-      const trigger = previewDeleteEntry?.trigger;
-      previewDeleteEntry = null;
-      renderLivePreviewEditors();
-      if (trigger?.isConnected) trigger.focus();
-    };
-    editor.querySelector("[data-preview-confirm]").onclick = () => void commitPreviewEntry(true);
-
     const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
     if (pauseBtn) {
       pauseBtn.onclick = (e) => {
@@ -1013,99 +853,234 @@
     }
   }
 
-  function openRecordingEntryPopup(kind, trigger, slide, entry) {
+  function openRecordingEntryPopup(kind, trigger) {
     const isNote = kind === "note";
-    const slideId = slide?.id || activeSlideId;
-    if (!isCapturing || entryWriteRequest || (isNote ? !slideId : isPaused || !slideCount)) return;
+    if (!isCapturing || entryWriteRequest || (isNote ? !activeSlideId : isPaused || !slideCount)) return;
+    if (recordingEntryPopup?.trigger === trigger) return;
+    closeRecordingEntryPopup(false);
+
     const popup = shadowRoot.getElementById("jotdown-recording-entry-popup");
-    const textarea = popup.querySelector("textarea");
-    if (!popup.hidden) {
-      if (recordingEntryTrigger === trigger) {
-        textarea.focus();
-        return;
-      }
-      closeRecordingEntryPopup(false);
+    const title = popup.querySelector("h2");
+    const meta = popup.querySelector(".recording-entry-meta");
+    const viewButton = popup.querySelector("[data-entry-view]");
+    const newButton = popup.querySelector("[data-entry-new]");
+    const editor = popup.querySelector('[data-entry-page="editor"]');
+    const textarea = editor.querySelector("textarea");
+    const [cancel, submit] = editor.querySelectorAll("button");
+    const editorError = editor.querySelector("[role=alert]");
+    const list = popup.querySelector(".recording-entry-list");
+    const empty = popup.querySelector(".recording-entry-empty");
+    const details = popup.querySelector(".recording-entry-text");
+    const editButton = popup.querySelector("[data-entry-edit]");
+    const deleteButton = popup.querySelector("[data-entry-delete]");
+    const deleteDialog = popup.querySelector("dialog");
+    const deleteForm = deleteDialog.querySelector("form");
+    const [keep, remove] = deleteForm.querySelectorAll("button");
+    const deleteError = deleteForm.querySelector("[role=alert]");
+    const label = isNote ? "Note" : "Bookmark";
+    const heading = isNote ? "Quick Note" : "Bookmark moment";
+    const lectureId = activeLectureId;
+    let entries = null;
+    let loadFailed = false;
+    let selected = null;
+    let page;
+    let request = 0;
+    const session = { trigger, refresh: refreshEntries };
+    recordingEntryPopup = session;
+
+    function sameEntry(a, b) {
+      return a.id === b.id && a.slideId === b.slideId;
     }
 
-    const moment = {
-      lectureId: activeLectureId,
-      slideId,
-      slideNumber: slide?.number || slideCount,
-      time: entry?.time ?? (slide && slide.id !== activeSlideId ? slide.time : formatTime(seconds)),
+    function showPage(next, nextTitle, moment) {
+      page = next;
+      title.textContent = nextTitle;
+      for (const section of popup.querySelectorAll("[data-entry-page]")) {
+        section.hidden = section.dataset.entryPage !== next;
+      }
+      meta.hidden = !moment;
+      meta.textContent = moment ? `Slide ${moment.slideNumber} \u00b7 ${moment.time}` : "";
+      if (moment) popup.setAttribute("aria-describedby", meta.id);
+      else popup.removeAttribute("aria-describedby");
+      viewButton.setAttribute("aria-expanded", String(next === "list"));
+      newButton.hidden = next === "editor";
+      popup.scrollTop = 0;
+    }
+
+    function renderList() {
+      viewButton.textContent = `View Saved (${entries?.length ?? 0})`;
+      if (page !== "list") return;
+      empty.textContent = entries?.length ? "" : loadFailed
+        ? `Could not load saved ${kind}s.`
+        : entries ? `No saved ${kind}s yet.` : "Loading saved entries\u2026";
+      const listKey = JSON.stringify(entries);
+      if (list.dataset.entries === listKey) return;
+      list.dataset.entries = listKey;
+      list.replaceChildren(...(entries || []).map((entry) => {
+        const row = document.createElement("li");
+        const button = document.createElement("button");
+        const time = document.createElement("time");
+        const snippet = document.createElement("span");
+        button.type = "button";
+        time.textContent = entry.time;
+        snippet.textContent = entry.text.trim().replace(/\s+/g, " ") || label;
+        button.append(time, snippet);
+        button.onclick = () => showDetails(entry);
+        row.append(button);
+        return row;
+      }));
+    }
+
+    async function refreshEntries() {
+      const latest = ++request;
+      const result = await sendBgMessage({ action: "GET_CAPTURE_SAVED_ENTRIES", lectureId, kind });
+      if (recordingEntryPopup !== session || latest !== request) return;
+      loadFailed = result?.status !== "ok";
+      if (!loadFailed) entries = result.entries;
+      renderList();
+      if (page === "details" && !loadFailed) {
+        const updated = entries.find((entry) => sameEntry(entry, selected));
+        if (updated) {
+          selected = updated;
+          details.textContent = updated.text || "No note added.";
+        } else if (!deleteDialog.open) {
+          showList();
+        }
+      }
+    }
+
+    function showList() {
+      selected = null;
+      showPage("list", `Saved ${label}s`);
+      renderList();
+      newButton.focus();
+    }
+
+    function showDetails(entry) {
+      selected = entry;
+      showPage("details", `Saved ${label}`, entry);
+      details.textContent = entry.text || "No note added.";
+      editButton.focus();
+    }
+
+    function showEditor(entry) {
+      const moment = {
+        lectureId,
+        slideId: entry?.slideId || activeSlideId,
+        slideNumber: entry?.slideNumber || slideCount,
+        time: entry?.time ?? formatTime(seconds),
+      };
+      const id = entry?.id || `${isNote ? "n" : "b"}-${crypto.randomUUID()}`;
+      showPage("editor", entry ? `Edit ${label}` : heading, moment);
+      editorError.hidden = true;
+      textarea.value = entry?.text || "";
+      submit.disabled = isNote && !textarea.value.trim();
+      cancel.onclick = () => entry ? showDetails(selected || entry) : closeRecordingEntryPopup();
+      textarea.focus();
+
+      editor.onsubmit = async (event) => {
+        event.preventDefault();
+        if (submit.disabled || entryWriteRequest) return;
+        const text = isNote ? textarea.value : textarea.value.trim();
+        popup.setAttribute("aria-busy", "true");
+        cancel.disabled = submit.disabled = viewButton.disabled = textarea.readOnly = true;
+        editorError.hidden = true;
+        entryWriteRequest = sendBgMessage(isNote
+          ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...moment, noteId: id, text, create: !entry }
+          : { action: "CAPTURE_BOOKMARK", ...moment, bookmarkId: id, note: text, createIfMissing: !entry }
+        );
+        const result = await entryWriteRequest;
+        entryWriteRequest = null;
+        if (recordingEntryPopup !== session) return;
+        popup.removeAttribute("aria-busy");
+        cancel.disabled = submit.disabled = viewButton.disabled = textarea.readOnly = false;
+        if (result?.status === "saved") {
+          showToast(`${label} saved`);
+          if (entry) {
+            showDetails({ ...entry, text });
+            void refreshEntries();
+          } else {
+            closeRecordingEntryPopup();
+          }
+        } else {
+          editorError.textContent = `Could not save the ${kind}. Try again.`;
+          editorError.hidden = false;
+          textarea.focus();
+        }
+      };
+    }
+
+    viewButton.onclick = () => {
+      if (page !== "list") showList();
+      void refreshEntries();
     };
-    const noteId = isNote ? entry?.id || `n-${crypto.randomUUID()}` : null;
-    const label = isNote ? "Note" : "Bookmark";
-    const preview = trigger.closest(".live-preview");
-    const pill = shadowRoot.getElementById("jotdown-pill");
-    (preview || pill).append(popup);
-    popup.classList.toggle("preview-note-popup", Boolean(preview));
-    popup.style.removeProperty("max-height");
-
-    const cancel = popup.querySelector('[type="button"]');
-    const submit = popup.querySelector('[type="submit"]');
-    const error = popup.querySelector(".recording-entry-error");
-    popup.querySelector("h2").textContent = isNote ? (entry ? "Edit Note" : "Quick Note") : "Bookmark moment";
-    popup.querySelector(".recording-entry-meta").textContent = `Slide ${moment.slideNumber} · ${moment.time}`;
-    textarea.setAttribute("aria-label", isNote ? "Quick note" : "Bookmark note");
-    textarea.placeholder = isNote ? "Write something important before you forget…" : "What makes this moment important?";
-    textarea.value = entry?.text || "";
-    submit.textContent = `Save ${label}`;
-    submit.disabled = isNote && !textarea.value.trim();
-    error.hidden = true;
-    popup.hidden = false;
-    recordingEntryTrigger = trigger;
-    if (trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "true");
-    if (preview) pinPreviewSlide();
-    else positionToolbarOverlays(pill);
-    textarea.focus();
-
-    cancel.onclick = () => closeRecordingEntryPopup();
+    newButton.onclick = () => showEditor();
+    editButton.onclick = () => showEditor(selected);
+    deleteButton.onclick = () => {
+      const entry = selected;
+      const target = { lectureId, slideId: entry.slideId };
+      const payload = isNote
+        ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...target, noteId: entry.id, remove: true }
+        : { action: "DELETE_CAPTURE_BOOKMARK", ...target, bookmarkId: entry.id };
+      deleteDialog.querySelector("h3").textContent = `Delete this ${kind}?`;
+      deleteError.hidden = true;
+      deleteForm.onsubmit = async (event) => {
+        event.preventDefault();
+        if (entryWriteRequest) return;
+        keep.disabled = remove.disabled = true;
+        entryWriteRequest = sendBgMessage(payload);
+        const result = await entryWriteRequest;
+        entryWriteRequest = null;
+        keep.disabled = remove.disabled = false;
+        if (recordingEntryPopup !== session) return;
+        if (result?.status === "deleted") {
+          deleteDialog.close();
+          entries = entries?.filter((item) => !sameEntry(item, entry)) ?? null;
+          showList();
+          showToast(`${label} deleted`);
+          void refreshEntries();
+        } else {
+          deleteError.textContent = `Could not delete the ${kind}. Try again.`;
+          deleteError.hidden = false;
+          keep.focus();
+        }
+      };
+      deleteDialog.showModal();
+    };
+    keep.onclick = () => deleteDialog.close();
+    deleteDialog.oncancel = (event) => {
+      if (entryWriteRequest) event.preventDefault();
+    };
     textarea.oninput = () => { submit.disabled = isNote && !textarea.value.trim(); };
     popup.onkeydown = (event) => {
       event.stopPropagation();
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !deleteDialog.open) {
         event.preventDefault();
         closeRecordingEntryPopup();
       }
     };
-    popup.onsubmit = async (event) => {
-      event.preventDefault();
-      if (submit.disabled || entryWriteRequest) return;
-      popup.setAttribute("aria-busy", "true");
-      cancel.disabled = submit.disabled = textarea.readOnly = true;
-      error.hidden = true;
-      entryWriteRequest = sendBgMessage(isNote
-        ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...moment, noteId, text: textarea.value, create: !entry }
-        : { action: "CAPTURE_BOOKMARK", ...moment, note: textarea.value.trim() }
-      );
-      renderLivePreviewEditors();
-      const result = await entryWriteRequest;
-      entryWriteRequest = null;
-      if (!popup.isConnected) return;
-      popup.removeAttribute("aria-busy");
-      cancel.disabled = submit.disabled = textarea.readOnly = false;
-      renderLivePreviewEditors();
-      if (result?.status === "saved") {
-        closeRecordingEntryPopup();
-        showToast(`${label} saved`);
-        void refreshLivePreview();
-      } else {
-        error.textContent = `Could not save the ${kind}. Try again.`;
-        error.hidden = false;
-        textarea.focus();
-      }
-    };
+
+    textarea.setAttribute("aria-label", isNote ? "Quick note" : "Bookmark note");
+    textarea.placeholder = isNote ? "Write something important before you forget\u2026" : "What makes this moment important?";
+    submit.textContent = `Save ${label}`;
+    newButton.textContent = `New ${label}`;
+    popup.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    positionToolbarOverlays(shadowRoot.getElementById("jotdown-pill"));
+    showEditor();
+    renderList();
+    void refreshEntries();
   }
 
   function closeRecordingEntryPopup(restoreFocus = true) {
     const popup = shadowRoot?.getElementById("jotdown-recording-entry-popup");
     if (!popup || popup.hidden) return false;
-    if (popup.hasAttribute("aria-busy")) return true;
+    if (entryWriteRequest) return true;
+    popup.querySelector("dialog").close();
     popup.hidden = true;
-    popup.reset();
-    const trigger = recordingEntryTrigger;
-    recordingEntryTrigger = null;
-    if (trigger?.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
+    const trigger = recordingEntryPopup?.trigger;
+    recordingEntryPopup = null;
+    trigger?.setAttribute("aria-expanded", "false");
     if (restoreFocus && trigger?.isConnected) trigger.focus();
     return true;
   }
@@ -1129,7 +1104,7 @@
     if (isCapturing || isStartingCapture) return { status: "busy" };
     isStartingCapture = true;
     try {
-      const captureSubject = (typeof subject === "string" ? subject.trim() : "") || "Computer science";
+      const captureSubject = typeof subject === "string" ? subject.trim() : "";
       const hasExtension = typeof chrome !== "undefined" && chrome.runtime?.sendMessage;
       const roomCode = isMeetRoomUrl() ? getMeetRoomCode() : "";
       const result = await sendBgMessage({
@@ -1190,8 +1165,29 @@
     callEndCheckTimers = [];
   }
 
+  function warnBeforeLeavingCapture(event) {
+    if (!isCapturing || isFinishingCapture) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function flushCaptureCaptions() {
+    if (!isCapturing) return;
+    try {
+      captionScraper.scanMeetCaptions();
+    } catch {}
+    captionScraper.flushAllPendingCaptions();
+  }
+
+  function onCaptureVisibilityChange() {
+    if (document.hidden) flushCaptureCaptions();
+  }
+
   function detachMeetLeaveListener() {
     clearCallEndCheckTimers();
+    window.removeEventListener("beforeunload", warnBeforeLeavingCapture);
+    window.removeEventListener("pagehide", flushCaptureCaptions);
+    document.removeEventListener("visibilitychange", onCaptureVisibilityChange);
     if (callEndWatchTimer !== null) {
       window.clearInterval(callEndWatchTimer);
       callEndWatchTimer = null;
@@ -1233,7 +1229,7 @@
       for (const delay of isFinalHostChoice ? [350, 900] : [550, 1200, 2200]) {
         const tid = window.setTimeout(() => {
           if (!isCapturing || isFinishingCapture) return;
-          if (isFinalHostChoice || !isInActiveMeetCall() || isMeetCallEndedScreen() || (capturedMeetRoomCode && getMeetRoomCode() !== capturedMeetRoomCode)) {
+          if (!checkIfCallEnded() && !isInActiveMeetCall()) {
             void finishCaptureAndOpenDashboard();
           }
         }, delay);
@@ -1241,8 +1237,23 @@
       }
     };
 
+    window.addEventListener("beforeunload", warnBeforeLeavingCapture);
+    window.addEventListener("pagehide", flushCaptureCaptions);
+    document.addEventListener("visibilitychange", onCaptureVisibilityChange);
     document.addEventListener("click", meetLeaveClickHandler, true);
     callEndWatchTimer = window.setInterval(checkIfCallEnded, 1000);
+  }
+
+  async function saveCaptureAndOpenReview(lectureId, duration) {
+    const saved = await sendBgMessage({ action: "STOP_CAPTURE_SESSION", lectureId, duration });
+    if (saved?.status === "inactive") return;
+    if (saved?.status !== "stopped" || !saved.lectureId) {
+      showToast("Could not save the lecture.");
+      return;
+    }
+    if (saved.reviewOpened === false) {
+      showToast("Lecture saved. Open the dashboard to review it.");
+    }
   }
 
   async function finishCaptureAndOpenDashboard() {
@@ -1259,9 +1270,7 @@
           await commitSlide(finalFrame.getDataUrl(), finalFrame.luma).catch(() => {});
         }
       }
-      try {
-        captionScraper.scanMeetCaptions();
-      } catch {}
+      flushCaptureCaptions();
 
       // Flush final slide's local audio clip into IndexedDB before stopping the session
       await localAudio.stopLocalTabAudioCapture();
@@ -1285,16 +1294,7 @@
       renderPill();
 
       if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-        await sendBgMessage({
-          action: "STOP_CAPTURE_SESSION",
-          lectureId: finalLectureId,
-          duration: finalDuration,
-        });
-        await sendBgMessage({
-          action: "OPEN_DASHBOARD",
-          afterCapture: true,
-          lectureId: finalLectureId,
-        });
+        await saveCaptureAndOpenReview(finalLectureId, finalDuration);
       } else {
         localStorage.removeItem("jotdown-extension-state");
         window.open("/index.html?captured=1", "_blank");
@@ -1323,14 +1323,12 @@
 
     slot.innerHTML = `
       <div id="confirm-backdrop" class="modal-backdrop">
-        <div class="confirm-modal">
-          <h3 class="modal-title">Stop capture?</h3>
-          <p class="modal-body">
-            No more captions or slides will be captured. What you've captured stays on this device for review.
-          </p>
+        <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="jotdown-exit-title" aria-describedby="jotdown-exit-description">
+          <h3 class="modal-title" id="jotdown-exit-title">Leave this lecture?</h3>
+          <p class="modal-body" id="jotdown-exit-description">Leaving will end capture. Your saved lecture will remain available for review.</p>
           <div class="modal-actions">
-            <button id="modal-btn-keep" class="modal-btn-cancel">Keep capturing</button>
-            <button id="modal-btn-confirm" class="modal-btn-stop">Stop & review</button>
+            <button id="modal-btn-keep" class="modal-btn-cancel">Keep Capturing</button>
+            <button id="modal-btn-confirm" class="modal-btn-stop">Leave &amp; Save</button>
           </div>
         </div>
       </div>
@@ -1453,19 +1451,7 @@
                 const elapsed = result.startTime
                   ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
                   : 0;
-                sendBgMessage({
-                  action: "STOP_CAPTURE_SESSION",
-                  lectureId: result.activeLectureId,
-                  duration: formatTime(elapsed),
-                })
-                  .then(() =>
-                    sendBgMessage({
-                      action: "OPEN_DASHBOARD",
-                      afterCapture: true,
-                      lectureId: result.activeLectureId,
-                    })
-                  )
-                  .catch(() => {});
+                void saveCaptureAndOpenReview(result.activeLectureId, formatTime(elapsed));
                 return;
               }
               isCapturing = true;
@@ -1514,6 +1500,7 @@
           if (changes.wordCount) wordCount = changes.wordCount.newValue || 0;
           renderPill();
         }
+        if (changes.lastEntrySyncAt) void recordingEntryPopup?.refresh();
         if (isCapturing && (changes.lastSyncAt || changes.slideCount || changes.wordCount)) {
           void refreshLivePreview();
         }

@@ -308,7 +308,7 @@ function BookmarkNoteEditor({
   return (
     <Modal width="360px" labelledBy="bookmark-note-editor-title" onClose={saving ? undefined : onClose}>
       <form
-        className="bookmark-note-editor"
+        className="dialog-content"
         onSubmit={async (event) => {
           event.preventDefault();
           if (saving) return;
@@ -326,8 +326,9 @@ function BookmarkNoteEditor({
           setSaving(false);
         }}
       >
-        <h2 id="bookmark-note-editor-title">Edit bookmark note</h2>
+        <h2 id="bookmark-note-editor-title" className="dialog-title">Edit bookmark note</h2>
         <textarea
+          className="dialog-field"
           aria-label="Bookmark note"
           placeholder="What makes this moment important?"
           rows={3}
@@ -337,7 +338,7 @@ function BookmarkNoteEditor({
           autoFocus
         />
         {error && <p className="bookmark-note-error" role="alert">{error}</p>}
-        <div>
+        <div className="modal-actions">
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button type="submit" disabled={saving}>Save Note</Button>
         </div>

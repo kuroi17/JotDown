@@ -2175,7 +2175,7 @@ select {
   right: 0;
 }
 .folder-editor {
-  padding: 27px;
+  padding: 20px;
 }
 .folder-editor-head {
   display: flex;
@@ -2191,20 +2191,21 @@ select {
 .folder-editor-head h2,
 .move-lecture-modal h2 {
   margin: 4px 0 6px;
-  font-size: 21px;
-  letter-spacing: -0.45px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
 }
 .folder-editor-head p,
 .move-lecture-modal > p {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.55;
+  color: var(--dialog-muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .folder-editor-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 27px;
-  margin-top: 24px;
+  gap: 20px;
+  margin-top: 16px;
 }
 .folder-form {
   display: grid;
@@ -2336,15 +2337,15 @@ select {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 23px;
-  padding-top: 17px;
-  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dialog-border);
 }
 .folder-editor-actions > span {
   flex: 1;
 }
 .move-lecture-modal {
-  padding: 28px;
+  padding: 20px;
 }
 .move-lecture-modal > label {
   display: grid;
@@ -2356,9 +2357,6 @@ select {
 }
 .move-lecture-modal select {
   width: 100%;
-}
-.move-lecture-modal .modal-actions {
-  margin-top: 22px;
 }
 .move-empty-note {
   display: flex;
@@ -2775,36 +2773,8 @@ select {
   align-items: center;
   gap: 5px;
 }
-.bookmark-note-editor {
-  display: grid;
-  gap: 12px;
-  padding: 20px;
-}
-.bookmark-note-editor h2 {
-  padding-right: 32px;
-  font-size: 16px;
-  font-weight: 700;
-}
-.bookmark-note-editor textarea {
-  width: 100%;
-  padding: 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--lavender);
-  font: inherit;
-  font-size: 13px;
-  resize: vertical;
-}
-.bookmark-note-editor textarea:focus-visible {
-  outline: 2px solid var(--violet);
-  outline-offset: 2px;
-}
-.bookmark-note-editor > div {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
 .bookmark-note-error {
+  margin-top: 8px;
   color: #9a294a;
   font-size: 12px;
 }
@@ -3957,26 +3927,103 @@ select {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(13, 14, 44, 0.57);
-  backdrop-filter: blur(7px);
+  background: #23143b55;
+  backdrop-filter: blur(2px);
   display: grid;
   place-items: center;
   padding: 20px;
 }
-.modal-card {
-  width: 100%;
-  background: white;
-  border-radius: 18px;
-  box-shadow: 0 25px 80px rgba(8, 8, 35, 0.3);
-  position: relative;
+:is(.modal-card, .shared-space-dialog, .appearance-drawer) {
+  --dialog-ink: #2c1b60;
+  --dialog-muted: #544571;
+  --dialog-border: #e8ddf8;
+  --dialog-violet: #742bd5;
+  --dialog-violet-hover: #5918bb;
+}
+:is(.modal-card, .shared-space-dialog) {
+  color: var(--dialog-ink);
+  background: #fff;
+  border: 1px solid var(--dialog-border);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px #29145533;
   max-height: calc(100vh - 30px);
   overflow: auto;
+}
+.modal-card {
+  width: 100%;
+  position: relative;
+}
+.shared-space-dialog::backdrop { background: #23143b55; }
+.dialog-content { padding: 20px; }
+.dialog-content > .jot-mascot { --jot-size: 96px; }
+.dialog-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.dialog-content > .dialog-title { padding-inline-end: 34px; }
+.dialog-description {
+  margin-top: 6px;
+  color: var(--dialog-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.dialog-field {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--dialog-border);
+  border-radius: 8px;
+  background: #fdfbff;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+textarea.dialog-field { resize: vertical; }
+.dialog-field:focus-visible {
+  outline: 2px solid #7448c3;
+  outline-offset: 2px;
+}
+:is(.modal-card, .shared-space-dialog) .btn {
+  min-height: 34px;
+  padding-inline: 11px;
+  border-radius: 8px;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+:is(.modal-card, .shared-space-dialog) .btn:hover:not(:disabled) { transform: none; }
+:is(.modal-card, .shared-space-dialog, .appearance-actions) .btn-primary {
+  background: var(--dialog-violet);
+  color: #fff;
+}
+:is(.modal-card, .shared-space-dialog, .appearance-actions) .btn-primary:hover:not(:disabled) {
+  background: var(--dialog-violet-hover);
+}
+:is(.modal-card, .shared-space-dialog) .btn-secondary {
+  background: #fff;
+  border-color: var(--dialog-border);
+  color: var(--dialog-ink);
+}
+:is(.modal-card, .shared-space-dialog) .btn-secondary:hover:not(:disabled) {
+  background: #f4edff;
+  border-color: #d9c8f1;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.modal-card, .shared-space-dialog) .btn { transition: none; }
 }
 .modal-close {
   position: absolute;
   right: 14px;
   top: 14px;
   z-index: 2;
+}
+.modal-close:hover,
+.appearance-drawer-head > .icon-btn:hover {
+  background: #f1edfe;
 }
 .extension-popup {
   padding: 22px;
@@ -4187,8 +4234,8 @@ select {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 7px;
-  margin-top: 21px;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .capture-overlay {

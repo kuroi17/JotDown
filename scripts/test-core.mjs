@@ -364,7 +364,7 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
       contentSrc.includes("maskMeetCaptions(document)") &&
       contentSrc.includes("ensureMeetCaptionsEnabled()") &&
       contentSrc.includes("restoreCaptionVisibility()") &&
-      contentSrc.includes("persistMeetPromptSubject") &&
+      contentSrc.includes("Enter lecture title…") &&
       !contentSrc.includes("prompt-btn-dashboard") &&
       !contentSrc.includes("jotdown-caption-hint") &&
       contentSrc.includes("startLocalTabAudioCapture"),

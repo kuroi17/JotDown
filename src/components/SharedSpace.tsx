@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Lecture, LibraryFolder } from "../data";
+import { Button } from "./DashboardPrimitives";
 import {
   estimateLectureShareSize,
   formatBytes,
@@ -1181,15 +1182,15 @@ export default function SharedSpace({
         ref={dialog}
         onClose={() => setDetail(null)}
         aria-labelledby="shared-dialog-title"
-        className={panel + " fixed inset-0 m-auto w-[min(92vw,34rem)] backdrop:bg-black/40"}
+        className={panel + " shared-space-dialog fixed inset-0 m-auto w-[min(92vw,34rem)]"}
       >
         {detail === "pair" ? (
           <div className="space-y-5">
             <div className="text-center">
-              <h2 id="shared-dialog-title" className="text-xl font-bold">
+              <h2 id="shared-dialog-title" className="dialog-title">
                 Pair a classmate&apos;s device
               </h2>
-              <p className={muted + " mt-1"}>
+              <p className="dialog-description">
                 Share your code below, or enter your classmate&apos;s code to connect directly.
               </p>
             </div>
@@ -1235,56 +1236,58 @@ export default function SharedSpace({
                     value={joinCodeInput}
                     onChange={(e) => setJoinCodeInput(e.target.value)}
                   />
-                  <button type="submit" disabled={joinBusy || !joinCodeInput.trim()} className={primary}>
+                  <Button type="submit" disabled={joinBusy || !joinCodeInput.trim()}>
                     {joinBusy ? "Connecting…" : "Connect"}
-                  </button>
+                  </Button>
                 </div>
               </label>
               {joinFeedback && <p className="text-xs font-medium text-red-600">{joinFeedback}</p>}
             </form>
 
             <div className="flex justify-end pt-2">
-              <button
+              <Button
                 type="button"
-                className={secondary}
+                variant="secondary"
                 onClick={() => dialog.current?.close()}
               >
                 Done
-              </button>
+              </Button>
             </div>
           </div>
         ) : detail === "send-preview" ? (
           <>
-            <h2 id="shared-dialog-title" className="mb-3 text-xl font-bold">
+            <h2 id="shared-dialog-title" className="dialog-title">
               {selectedSendSummary?.title}
             </h2>
-            <p className={muted}>{selectedSendSummary?.excerpt}</p>
-            <button
+            <p className="dialog-description">{selectedSendSummary?.excerpt}</p>
+            <Button
               autoFocus
               type="button"
-              className={secondary + " mt-5"}
+              variant="secondary"
+              className="mt-3.5"
               onClick={() => dialog.current?.close()}
             >
               Close
-            </button>
+            </Button>
           </>
         ) : (
           <>
-            <h2 id="shared-dialog-title" className="mb-3 text-xl font-bold">
+            <h2 id="shared-dialog-title" className="dialog-title">
               {receivedTransfer?.lecture.title || "Lecture Preview"}
             </h2>
-            <p className={muted}>
+            <p className="dialog-description">
               {receivedTransfer?.lecture.slides[0]?.transcript?.[0]?.text ||
                 "Saved locally in My Library."}
             </p>
-            <button
+            <Button
               autoFocus
               type="button"
-              className={secondary + " mt-5"}
+              variant="secondary"
+              className="mt-3.5"
               onClick={() => dialog.current?.close()}
             >
               Close
-            </button>
+            </Button>
           </>
         )}
       </dialog>

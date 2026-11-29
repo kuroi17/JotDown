@@ -137,9 +137,9 @@ async function openOrFocusDashboard(afterCapture = false, lectureId = null) {
       await chrome.windows.update(existing.windowId, { focused: true });
     }
     if (afterCapture) {
-      chrome.tabs
+      await chrome.tabs
         .sendMessage(existing.id, { action: "OPEN_CAPTURED_LECTURE", lectureId })
-        .catch(() => {});
+        .catch(() => chrome.tabs.update(existing.id, { url: targetUrl }));
     }
     return;
   }

@@ -54,10 +54,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "UPDATE_ACTIVE_CAPTURE_SUBJECT" && sender.url === chrome.runtime.getURL("popup.html")) {
     const { lectureId } = message;
-    const subject = typeof message.subject === "string" ? message.subject.trim() : "";
+    const subject = typeof message.subject === "string" ? message.subject.trim() : null;
     enqueueDbWrite(async () => {
       const state = await chrome.storage.local.get(["isCapturing", "activeLectureId", "subject"]);
-      if (!subject || !lectureId || !state.isCapturing || lectureId !== state.activeLectureId) return { status: "ignored" };
+      if (subject === null || !lectureId || !state.isCapturing || lectureId !== state.activeLectureId) return { status: "ignored" };
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture) return { status: "not-found" };
 
@@ -122,7 +122,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "START_CAPTURE_SESSION") {
     const tabId = sender.tab?.id ?? null;
-    const subject = (message.subject || "Computer science").trim() || "Computer science";
+    const subject = typeof message.subject === "string" ? message.subject.trim() : "";
     const lectureId = `lecture-live-${Date.now()}`;
     const today = new Date().toISOString().slice(0, 10);
     const title = cleanLectureTitle(message.tabTitle || sender.tab?.title, subject);
@@ -224,9 +224,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === "GET_CAPTURE_PREVIEW") {
+  if (message.action === "GET_CAPTURE_PREVIEW" || message.action === "GET_CAPTURE_SAVED_ENTRIES") {
     const tabId = sender.tab?.id;
-    const { lectureId, index, includeBookmarks } = message;
+    const { lectureId, index, kind } = message;
     (async () => {
       const state = await chrome.storage.local.get(["isCapturing", "activeLectureId", "capturingTabId"]);
       if (tabId == null || !state.isCapturing || tabId !== state.capturingTabId || lectureId !== state.activeLectureId) {
@@ -235,14 +235,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       const lecture = await JotDownDB.getLecture(lectureId);
       const slides = lecture?.slides || [];
+      if (message.action === "GET_CAPTURE_SAVED_ENTRIES") {
+        const slideNumbers = new Map(slides.map((slide) => [slide.id, slide.number]));
+        const entries = kind === "bookmark"
+          ? (await JotDownDB.getLectureBookmarks(lectureId)).map((bookmark) => ({
+              id: bookmark.id,
+              slideId: bookmark.slideId,
+              slideNumber: slideNumbers.get(bookmark.slideId),
+              time: bookmark.timestamp,
+              text: bookmark.note || "",
+            }))
+          : slides.flatMap((slide) => getSlideQuickNotes(slide).map((note) => ({
+              ...note,
+              slideId: slide.id,
+              slideNumber: slide.number,
+            })));
+        entries.sort((a, b) => parseTimeToSec(b.time) - parseTimeToSec(a.time));
+        return { status: "ok", entries };
+      }
       const total = slides.length;
       const selected = Number.isInteger(index) ? Math.min(Math.max(index, 0), total - 1) : total - 1;
       const slide = slides[selected];
-      const bookmarks = slide && includeBookmarks
-        ? (await JotDownDB.getSlideBookmarks(lectureId, slide.id))
-            .sort((a, b) => parseTimeToSec(b.timestamp) - parseTimeToSec(a.timestamp))
-            .map(({ id, note }) => ({ id, text: note || "" }))
-        : undefined;
       return {
         status: "ok",
         total,
@@ -254,8 +267,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           imageDataUrl: slide.imageDataUrl,
           captions: (slide.transcript || []).map((segment) => segment.correctedText || segment.text).filter(Boolean).join("\n\n"),
           polished: slide.polished !== slide.originalPolished ? slide.polished : "",
-          quickNotes: getSlideQuickNotes(slide),
-          bookmarks,
         },
       };
     })()
@@ -274,6 +285,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     enqueueDbWrite(async () => {
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture) return { status: "not-found" };
+      const { activeLectureId } = await chrome.storage.local.get("activeLectureId");
+      const isActiveLecture = activeLectureId === lectureId;
 
       // If an early caption created a placeholder Slide 1 without an image, OR if a second 00:00 snapshot
       // races right after initial Slide 1 (before any captions arrived), update Slide 1 in place.
@@ -293,14 +306,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (title) firstSlide.title = title;
         await JotDownDB.putLecture(lecture);
         await chrome.storage.local.set({
-          slideCount: lecture.slides.length,
-          activeSlideId: firstSlide.id,
+          ...(isActiveLecture ? { slideCount: lecture.slides.length, activeSlideId: firstSlide.id } : {}),
           lastSyncAt: Date.now(),
         });
         JotDownDB.broadcastSync("slide-captured");
-        chrome.runtime
-          .sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId: firstSlide.id })
-          .catch(() => {});
+        if (isActiveLecture) {
+          chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId: firstSlide.id }).catch(() => {});
+        }
         return { status: "saved", slideId: firstSlide.id, slideNumber: 1 };
       }
 
@@ -325,16 +337,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       lecture.slides.push(newSlide);
       lecture.slideCount = lecture.slides.length;
-      if (time) lecture.duration = time;
+      if (time && parseTimeToSec(time) >= parseTimeToSec(lecture.duration)) lecture.duration = time;
 
       await JotDownDB.putLecture(lecture);
       await chrome.storage.local.set({
-        slideCount: lecture.slideCount,
-        activeSlideId: slideId,
+        ...(isActiveLecture ? { slideCount: lecture.slideCount, activeSlideId: slideId } : {}),
         lastSyncAt: Date.now(),
       });
       JotDownDB.broadcastSync("slide-captured");
-      chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId }).catch(() => {});
+      if (isActiveLecture) chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId }).catch(() => {});
       return { status: "saved", slideId, slideNumber };
     })
       .then((res) => sendResponse(res))
@@ -525,9 +536,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const wordCount = countLectureWords(lecture);
 
       await JotDownDB.putLecture(lecture);
+      const { activeLectureId } = await chrome.storage.local.get("activeLectureId");
       await chrome.storage.local.set({
-        wordCount,
-        slideCount: lecture.slideCount,
+        ...(activeLectureId === lectureId ? { wordCount, slideCount: lecture.slideCount } : {}),
         lastSyncAt: Date.now(),
       });
       JotDownDB.broadcastSync("caption-captured");
@@ -588,7 +599,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       delete slide.quickNote;
 
       await JotDownDB.putLecture(lecture);
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("slide-quick-notes-updated");
       return { status: remove ? "deleted" : "saved" };
     })
@@ -602,7 +614,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     enqueueDbWrite(async () => {
       if (!lectureId || !slideId || !bookmarkId ||
           !await JotDownDB.deleteSlideBookmark(lectureId, slideId, bookmarkId)) return { status: "not-found" };
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("bookmark-deleted");
       return { status: "deleted" };
     })
@@ -647,7 +660,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       const saved = await JotDownDB.saveBookmarkNote(bookmark, !bookmarkId || createIfMissing === true);
       if (!saved) return { status: "not-found" };
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("bookmark-captured");
       return { status: "saved", bookmarkId: saved.id, bookmark: saved };
     })
@@ -658,40 +672,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "STOP_CAPTURE_SESSION") {
     const { lectureId, duration } = message;
-    enqueueDbWrite(async () => {
-      await stopOffscreenDocument();
-      const stored = await chrome.storage.local.get(["activeLectureId", "capturingTabId"]);
-      if (stored.capturingTabId) {
-        toggleMeetBackgroundKeepAlive(stored.capturingTabId, false);
-      if (typeof stored.capturingTabId === "number" && chrome.action?.setBadgeText) {
-        chrome.action.setBadgeText({ tabId: stored.capturingTabId, text: "" }).catch(() => {});
-        chrome.action.setTitle({ tabId: stored.capturingTabId, title: "JotDown Lecture Capture" }).catch(() => {});
-      }
-      }
-      const finalId = lectureId || stored.activeLectureId || null;
-
-      if (finalId) {
-        const lecture = await JotDownDB.getLecture(finalId);
-        if (lecture) {
-          if (duration) lecture.duration = duration;
-          lecture.slideCount = lecture.slides.length;
-          await JotDownDB.putLecture(lecture);
-        }
-      }
-
-      await chrome.storage.local.set({
-        isCapturing: false,
-        isPaused: false,
-        capturingTabId: null,
-        capturedMeetRoomCode: "",
-        activeLectureId: null,
-        activeSlideId: null,
-        lastCompletedLectureId: finalId,
-      });
-      JotDownDB.broadcastSync("session-stopped");
-      return { status: "stopped", lectureId: finalId };
-    })
-      .then((res) => sendResponse(res))
+    if (!Number.isInteger(sender.tab?.id) || !lectureId) {
+      sendResponse({ status: "inactive" });
+      return false;
+    }
+    finalizeCapture({ tabId: sender.tab.id, lectureId, duration })
+      .then(sendResponse)
       .catch((err) => sendResponse({ status: "error", error: String(err) }));
     return true;
   }
@@ -702,76 +688,58 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-// Auto-stop & open Review Dashboard if the capturing Meet tab navigates away from the meeting room (e.g. meet.google.com/home)
+async function finalizeCapture({ tabId, lectureId, duration, nextRoom, openReview = true }) {
+  const result = await enqueueDbWrite(async () => {
+    const state = await chrome.storage.local.get([
+      "isCapturing", "capturingTabId", "activeLectureId", "capturedMeetRoomCode", "startTime",
+    ]);
+    // Recheck inside the write queue so only one exit can finalize the active lecture.
+    if (!state.isCapturing || state.capturingTabId !== tabId ||
+        (lectureId && state.activeLectureId !== lectureId)) return { status: "inactive" };
+    if (nextRoom !== undefined && (!state.capturedMeetRoomCode || nextRoom === state.capturedMeetRoomCode)) {
+      return { status: "inactive" };
+    }
+
+    await stopOffscreenDocument().catch((error) => console.warn("Could not stop JotDown tab audio:", error));
+    toggleMeetBackgroundKeepAlive(tabId, false);
+    if (chrome.action?.setBadgeText) {
+      chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+      chrome.action.setTitle({ tabId, title: "JotDown Lecture Capture" }).catch(() => {});
+    }
+    const finalId = state.activeLectureId;
+    const lecture = finalId ? await JotDownDB.getLecture(finalId) : null;
+    if (lecture) {
+      const elapsed = duration || (state.startTime ? formatDurationFromStart(state.startTime) : lecture.duration);
+      if (parseTimeToSec(elapsed) >= parseTimeToSec(lecture.duration)) lecture.duration = elapsed;
+      lecture.slideCount = lecture.slides.length;
+      await JotDownDB.putLecture(lecture);
+    }
+
+    await chrome.storage.local.set({
+      isCapturing: false,
+      isPaused: false,
+      capturingTabId: null,
+      capturedMeetRoomCode: "",
+      activeLectureId: null,
+      activeSlideId: null,
+      audioFallbackActive: false,
+      ...(lecture ? { lastCompletedLectureId: finalId } : {}),
+    });
+    JotDownDB.broadcastSync("session-stopped");
+    return { status: "stopped", lectureId: lecture ? finalId : null };
+  });
+  if (!openReview || !result.lectureId) return result;
+  const reviewOpened = await openOrFocusDashboard(true, result.lectureId).then(() => true, () => false);
+  return { ...result, reviewOpened };
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (!changeInfo.url) return;
-  chrome.storage.local.get(
-    ["isCapturing", "capturingTabId", "capturedMeetRoomCode", "activeLectureId", "startTime"],
-    (result) => {
-      if (!result.isCapturing || result.capturingTabId !== tabId || !result.capturedMeetRoomCode) return;
-      const nextRoom = extractMeetRoomCodeFromUrl(changeInfo.url);
-      if (nextRoom === result.capturedMeetRoomCode) return;
-
-      enqueueDbWrite(async () => {
-        const fresh = await chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId", "startTime"]);
-        if (!fresh.isCapturing || fresh.capturingTabId !== tabId) return;
-        const finalId = fresh.activeLectureId || result.activeLectureId || null;
-        await stopOffscreenDocument().catch(() => {});
-        toggleMeetBackgroundKeepAlive(tabId, false);
-        if (chrome.action?.setBadgeText) {
-          chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
-          chrome.action.setTitle({ tabId, title: "JotDown Lecture Capture" }).catch(() => {});
-        }
-        if (finalId) {
-          const lecture = await JotDownDB.getLecture(finalId);
-          if (lecture) {
-            lecture.duration = formatDurationFromStart(fresh.startTime || result.startTime);
-            lecture.slideCount = lecture.slides.length;
-            await JotDownDB.putLecture(lecture);
-          }
-        }
-        await chrome.storage.local.set({
-          isCapturing: false,
-          isPaused: false,
-          capturingTabId: null,
-          capturedMeetRoomCode: "",
-          activeLectureId: null,
-          activeSlideId: null,
-          lastCompletedLectureId: finalId,
-        });
-        JotDownDB.broadcastSync("meet-left-redirect");
-        await openOrFocusDashboard(true, finalId).catch(() => {});
-      });
-    },
-  );
+  finalizeCapture({ tabId, nextRoom: extractMeetRoomCodeFromUrl(changeInfo.url) })
+    .catch((error) => console.warn("Could not finalize JotDown capture after navigation:", error));
 });
 
-// Auto-cleanup capture session if the user closes the capturing tab directly
 chrome.tabs.onRemoved.addListener((closedTabId) => {
-  chrome.storage.local.get(["isCapturing", "capturingTabId", "activeLectureId", "startTime"], (result) => {
-    if (result.isCapturing && result.capturingTabId === closedTabId) {
-      enqueueDbWrite(async () => {
-        const finalId = result.activeLectureId || null;
-        await stopOffscreenDocument().catch(() => {});
-        if (finalId) {
-          const lecture = await JotDownDB.getLecture(finalId);
-          if (lecture) {
-            lecture.duration = formatDurationFromStart(result.startTime);
-            lecture.slideCount = lecture.slides.length;
-            await JotDownDB.putLecture(lecture);
-          }
-        }
-        await chrome.storage.local.set({
-          isCapturing: false,
-          isPaused: false,
-          capturingTabId: null,
-          capturedMeetRoomCode: "",
-          activeLectureId: null,
-          activeSlideId: null,
-          lastCompletedLectureId: finalId,
-        });
-        JotDownDB.broadcastSync("tab-closed-cleanup");
-      });
-    }
-  });
+  finalizeCapture({ tabId: closedTabId, openReview: false })
+    .catch((error) => console.warn("Could not finalize JotDown capture after tab closure:", error));
 });
