@@ -74,12 +74,10 @@ button:focus-visible, input:focus-visible {
 }
 .privacy-cards h3,
 .permission-notice > strong,
-.subject-pill,
 .tab-details strong,
 .capture-subject-name { font-size: var(--popup-subheading-size); }
 .popup-intro > p,
 .privacy-cards p,
-.onboarding-note,
 .permission-confirmation,
 .permission-notice,
 .capture-banner p,
@@ -137,15 +135,6 @@ button:focus-visible, input:focus-visible {
 .privacy-icon svg { inline-size: 56%; block-size: 56%; }
 .privacy-cards h3 { margin-bottom: 2px; font-weight: 740; line-height: 1.2; }
 .privacy-cards p { color: #292c44; line-height: 1.33; }
-.onboarding-note {
-  max-width: 296px;
-  margin: var(--popup-gap) auto var(--popup-gap);
-  color: #555561;
-  font-size: 13px;
-  line-height: 1.35;
-  text-align: center;
-}
-
 .popup-primary, .popup-secondary, .dashboard-link {
   display: flex;
   min-width: 0;
@@ -175,11 +164,12 @@ button:focus-visible, input:focus-visible {
 .subject-pill {
   display: inline-block;
   max-width: 100%;
-  margin-top: 5px;
-  padding: 3px 16px;
+  margin-top: 4px;
+  padding: 3px 14px;
   border-radius: 99px;
   background: var(--popup-pill-surface);
   color: var(--popup-accent);
+  font-size: var(--popup-subheading-size);
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: top;
@@ -217,6 +207,7 @@ button:focus-visible, input:focus-visible {
   color: var(--popup-accent);
 }
 .setup-actions { display: grid; gap: 10px; grid-template-columns: 1fr 1.3fr; }
+.onboarding-actions { grid-template-columns: 1fr 1fr; margin-top: var(--popup-gap); }
 .permission-actions { grid-template-columns: 1fr 1.76fr; margin-top: calc(var(--permission-gap) + 5px); }
 .popup-text-button {
   display: inline-flex;
@@ -315,10 +306,10 @@ input.capture-subject-name {
 input.capture-subject-name:read-write {
   caret-color: var(--popup-accent);
 }
+span.capture-subject-name,
+input.capture-subject-name::placeholder { font-weight: 400; }
 .edit-subject { flex: none; color: var(--popup-accent); margin: 0 -3px -3px 0; }
 .edit-subject:hover { background: transparent; }
-.popup-onboarding > .popup-primary { margin-top: 12px; }
-.popup-onboarding > .dashboard-link { margin-top: 8px; }
 
 .dashboard-link {
   width: 100%;

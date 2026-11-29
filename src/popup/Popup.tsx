@@ -3,11 +3,10 @@ import { Check, ChevronRight, Copy, Database, ExternalLink, FileText, MessageSqu
 import JotMascot, { type JotMood } from "../components/JotMascot";
 import meetIcon from "./google-meet.png";
 
-const DEFAULT_SUBJECT = "Computer science";
+const SUBJECT_PLACEHOLDER = "Enter lecture title…";
 const MEET_REQUIRED = "Open an active Google Meet tab to start capture.";
 const CAPTURE_START_ERROR = "Could not start capture. Refresh the Meet tab and try again.";
-const NOTICE = "I’m capturing captions, shared slides, and tab audio with JotDown for personal study. Audio is transcribed on this device.";
-const PREVIEW_STORAGE = "jotdown-extension-state";
+const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study. The capture stays on my device.";
 
 type CaptureState = {
   isCapturing?: boolean;
@@ -47,6 +46,7 @@ export default function Popup() {
   const [onboardingComplete, setOnboardingComplete] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
+  const [setupSubject, setSetupSubject] = useState("");
   const [subjectDraft, setSubjectDraft] = useState<string | null>(null);
   const editSubjectButton = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
@@ -57,12 +57,7 @@ export default function Popup() {
 
   useEffect(() => {
     if (!extension) {
-      try {
-        const preview = JSON.parse(localStorage.getItem(PREVIEW_STORAGE) ?? "{}");
-        setState({ subject: preview?.subject });
-      } catch {
-        setState({});
-      }
+      setState({});
       setTab({ url: "https://meet.google.com" });
       return;
     }
@@ -137,7 +132,9 @@ export default function Popup() {
     && (!roomCode || new URL(recordingUrl).pathname.split("/")[1]?.toLowerCase() === roomCode)
     ? recordingUrl
     : roomCode ? `https://meet.google.com/${roomCode}` : "meet.google.com";
-  const subject = state?.subject || DEFAULT_SUBJECT;
+  const subject = isActive ? state?.subject || "" : setupSubject;
+  const subjectLabel = subject || (isActive ? "Untitled lecture" : SUBJECT_PLACEHOLDER);
+  const SubjectDisplay = subject || isActive ? "strong" : "span";
   const showingOnboarding = !isActive && !onboardingComplete;
   const showingPermission = permissionOpen && !isActive;
   const savedLecture = Boolean(tab && !isMeet && !isActive && state?.lastCompletedLectureId);
@@ -187,35 +184,26 @@ export default function Popup() {
       .catch(() => setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect."));
   }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, state?.whisperMode]);
 
-  async function saveSubject(subject: string) {
+  async function saveActiveSubject(subject: string) {
     setError("");
     try {
-      if (isActive) {
-        const result = await chrome.runtime.sendMessage({
-          action: "UPDATE_ACTIVE_CAPTURE_SUBJECT",
-          lectureId: state?.activeLectureId,
-          subject,
-        });
-        if (result?.status !== "saved") throw new Error("Subject update failed");
-      } else if (extension) {
-        await chrome.storage.local.set({ subject });
-      } else {
-        localStorage.setItem(PREVIEW_STORAGE, JSON.stringify({ ...state, subject }));
-      }
+      const result = await chrome.runtime.sendMessage({
+        action: "UPDATE_ACTIVE_CAPTURE_SUBJECT",
+        lectureId: state?.activeLectureId,
+        subject,
+      });
+      if (result?.status !== "saved") throw new Error("Subject update failed");
     } catch {
       setError("Could not save your changes. Try again.");
     }
   }
 
-  function commitSubject(): string {
-    if (subjectDraft === null) return subject;
-    const cleaned = subjectDraft.trim() || DEFAULT_SUBJECT;
+  function commitSubject() {
+    if (subjectDraft === null) return;
+    const cleaned = subjectDraft.trim();
     setSubjectDraft(null);
-    if (cleaned !== subject) {
-      if (!isActive) setState((previous) => ({ ...previous, subject: cleaned }));
-      void saveSubject(cleaned);
-    }
-    return cleaned;
+    if (!isActive) setSetupSubject(cleaned);
+    else if (cleaned && cleaned !== subject) void saveActiveSubject(cleaned);
   }
 
   function resetPermission(open: boolean) {
@@ -255,12 +243,11 @@ export default function Popup() {
     }
     setError("");
     setBusy(true);
-    const activeSubject = commitSubject().trim() || DEFAULT_SUBJECT;
     try {
       const response = await chrome.runtime.sendMessage({
         action: "START_CAPTURE_FROM_POPUP",
         tabId: tab.id,
-        subject: activeSubject,
+        subject: setupSubject.trim(),
         permissionConfirmed: true,
       });
       if (response?.status === "started" || response?.status === "busy") {
@@ -317,22 +304,17 @@ export default function Popup() {
   if (busy) mood = "processing";
   if (error) mood = "error";
 
-  const dashboardLink = (
-    <button type="button" className="dashboard-link" onClick={openDashboard}>
-      Open Lecture Dashboard <ExternalLink size={17} aria-hidden="true" />
-    </button>
-  );
-
   const subjectField = (
     <div className="capture-subject" onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) commitSubject();
     }}>
       <div>
         <label htmlFor={subjectDraft !== null ? "popup-subject" : undefined}>Subject</label>
-        {subjectDraft === null ? <strong className="capture-subject-name" title={subject}>{subject}</strong> : (
+        {subjectDraft === null ? <SubjectDisplay className="capture-subject-name" title={subjectLabel}>{subjectLabel}</SubjectDisplay> : (
           <input
             id="popup-subject"
             className="capture-subject-name"
+            placeholder={SUBJECT_PLACEHOLDER}
             autoFocus
             value={subjectDraft}
             onChange={(event) => setSubjectDraft(event.target.value)}
@@ -414,36 +396,38 @@ export default function Popup() {
               <span className="privacy-icon"><MessageSquareText size={24} aria-hidden="true" /></span>
               <div>
                 <h3>Captured</h3>
-                <p>JotDown enables Meet captions, hides them during capture, and saves their text and shared slides. Captions become visible again when you stop.</p>
+                <p>JotDown takes care of your lecture notes and slides.</p>
               </div>
             </section>
             <section>
               <span className="privacy-icon"><VideoOff size={24} aria-hidden="true" /></span>
               <div>
-                <h3>Not captured</h3>
+                <h3>Not Captured</h3>
                 <p>No microphone or camera recordings.</p>
               </div>
             </section>
             <section>
               <span className="privacy-icon"><Database size={24} aria-hidden="true" /></span>
               <div>
-                <h3>Processed locally</h3>
-                <p>Allow Chrome to share the Meet tab audio. On-device Whisper compares the speech with Meet captions and preserves the original text.</p>
+                <h3>Processed Locally</h3>
+                <p>Your lecture audio is processed privately on your device.</p>
               </div>
             </section>
           </div>
           {error && <p className="popup-error" role="alert">{error}</p>}
-          <button type="button" className="popup-primary" disabled={!state || busy} onClick={() => setOnboardingComplete(true)}>
-            Start Recording <ChevronRight size={20} aria-hidden="true" />
-          </button>
-          {dashboardLink}
+          <div className="setup-actions onboarding-actions">
+            <button type="button" className="dashboard-link" onClick={openDashboard}>Dashboard</button>
+            <button type="button" className="popup-primary" disabled={!state || busy} onClick={() => setOnboardingComplete(true)}>
+              Continue
+            </button>
+          </div>
         </section>
       ) : showingPermission ? (
         <section className="popup-permission" aria-labelledby="permission-title">
           <div className="popup-intro">
             <h2 id="permission-title">Confirm capture permission</h2>
             <p>Review this one-session permission for</p>
-            <strong className="subject-pill" title={subject}>{subject}</strong>
+            <strong className="subject-pill" title={setupSubject || undefined}>{setupSubject || "this lecture"}</strong>
           </div>
           <label className="permission-confirmation">
             <input type="checkbox" checked={consentChecked} disabled={busy} onChange={(event) => setConsentChecked(event.target.checked)} />

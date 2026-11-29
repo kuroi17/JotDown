@@ -122,7 +122,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "START_CAPTURE_SESSION") {
     const tabId = sender.tab?.id ?? null;
-    const subject = (message.subject || "Computer science").trim() || "Computer science";
+    const subject = typeof message.subject === "string" ? message.subject.trim() : "";
     const lectureId = `lecture-live-${Date.now()}`;
     const today = new Date().toISOString().slice(0, 10);
     const title = cleanLectureTitle(message.tabTitle || sender.tab?.title, subject);
@@ -224,9 +224,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === "GET_CAPTURE_PREVIEW") {
+  if (message.action === "GET_CAPTURE_PREVIEW" || message.action === "GET_CAPTURE_SAVED_ENTRIES") {
     const tabId = sender.tab?.id;
-    const { lectureId, index, includeBookmarks } = message;
+    const { lectureId, index, kind } = message;
     (async () => {
       const state = await chrome.storage.local.get(["isCapturing", "activeLectureId", "capturingTabId"]);
       if (tabId == null || !state.isCapturing || tabId !== state.capturingTabId || lectureId !== state.activeLectureId) {
@@ -235,14 +235,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       const lecture = await JotDownDB.getLecture(lectureId);
       const slides = lecture?.slides || [];
+      if (message.action === "GET_CAPTURE_SAVED_ENTRIES") {
+        const slideNumbers = new Map(slides.map((slide) => [slide.id, slide.number]));
+        const entries = kind === "bookmark"
+          ? (await JotDownDB.getLectureBookmarks(lectureId)).map((bookmark) => ({
+              id: bookmark.id,
+              slideId: bookmark.slideId,
+              slideNumber: slideNumbers.get(bookmark.slideId),
+              time: bookmark.timestamp,
+              text: bookmark.note || "",
+            }))
+          : slides.flatMap((slide) => getSlideQuickNotes(slide).map((note) => ({
+              ...note,
+              slideId: slide.id,
+              slideNumber: slide.number,
+            })));
+        entries.sort((a, b) => parseTimeToSec(b.time) - parseTimeToSec(a.time));
+        return { status: "ok", entries };
+      }
       const total = slides.length;
       const selected = Number.isInteger(index) ? Math.min(Math.max(index, 0), total - 1) : total - 1;
       const slide = slides[selected];
-      const bookmarks = slide && includeBookmarks
-        ? (await JotDownDB.getSlideBookmarks(lectureId, slide.id))
-            .sort((a, b) => parseTimeToSec(b.timestamp) - parseTimeToSec(a.timestamp))
-            .map(({ id, note }) => ({ id, text: note || "" }))
-        : undefined;
       return {
         status: "ok",
         total,
@@ -254,8 +267,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           imageDataUrl: slide.imageDataUrl,
           captions: (slide.transcript || []).map((segment) => segment.correctedText || segment.text).filter(Boolean).join("\n\n"),
           polished: slide.polished !== slide.originalPolished ? slide.polished : "",
-          quickNotes: getSlideQuickNotes(slide),
-          bookmarks,
         },
       };
     })()
@@ -588,7 +599,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       delete slide.quickNote;
 
       await JotDownDB.putLecture(lecture);
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("slide-quick-notes-updated");
       return { status: remove ? "deleted" : "saved" };
     })
@@ -602,7 +614,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     enqueueDbWrite(async () => {
       if (!lectureId || !slideId || !bookmarkId ||
           !await JotDownDB.deleteSlideBookmark(lectureId, slideId, bookmarkId)) return { status: "not-found" };
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("bookmark-deleted");
       return { status: "deleted" };
     })
@@ -647,7 +660,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       const saved = await JotDownDB.saveBookmarkNote(bookmark, !bookmarkId || createIfMissing === true);
       if (!saved) return { status: "not-found" };
-      await chrome.storage.local.set({ lastSyncAt: Date.now() });
+      const now = Date.now();
+      await chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now });
       JotDownDB.broadcastSync("bookmark-captured");
       return { status: "saved", bookmarkId: saved.id, bookmark: saved };
     })

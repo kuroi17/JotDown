@@ -10,7 +10,7 @@ const DEFAULT_STATE = {
   lastCompletedLectureId: null,
   slideCount: 0,
   wordCount: 0,
-  subject: "Computer science",
+  subject: "",
   whisperMode: "auto",
   audioFallbackActive: false,
 };

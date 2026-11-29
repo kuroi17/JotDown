@@ -446,7 +446,8 @@ function App() {
   const notifyBookmarksChanged = () => {
     broadcastSync("bookmarks");
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      void chrome.storage.local.set({ lastSyncAt: Date.now() }).catch(() => {});
+      const now = Date.now();
+      void chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now }).catch(() => {});
     }
   };
 

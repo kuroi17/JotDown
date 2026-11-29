@@ -305,22 +305,42 @@ async function getExtensionId(context) {
   return match[1];
 }
 
+const onboardingPrivacyCopy = [
+  "JotDown takes care of your lecture notes and slides.",
+  "No microphone or camera recordings.",
+  "Your lecture audio is processed privately on your device.",
+];
+
 async function startFromMeetPrompt(meetPage, subject) {
   const prompt = meetPage.locator("#jotdown-meet-prompt");
   await prompt.getByRole("button", { name: "Set Up Capture" }).click();
   await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
+  assert(await prompt.getByRole("button", { name: "Close popup" }).isVisible());
+  for (const text of onboardingPrivacyCopy) await prompt.getByText(text, { exact: true }).waitFor();
+  assert.equal(await prompt.getByText("Meet captions are hidden during capture.", { exact: true }).count(), 0);
   await prompt.getByRole("button", { name: "Continue" }).click();
 
   const start = prompt.getByRole("button", { name: "Start Capture" });
   await start.waitFor();
+  await prompt.getByText("Audio is processed privately on this device.", { exact: false }).waitFor();
   assert(await start.isDisabled(), "Meet capture should require instructor consent");
   const input = prompt.locator("#prompt-subject-input");
+  assert.equal(await input.inputValue(), "", "A new session should not reuse a stored subject");
+  assert.equal(await input.getAttribute("placeholder"), "Enter lecture title…");
+  assert.equal(await input.evaluate((element) => getComputedStyle(element, "::placeholder").fontWeight), "400");
   assert.equal(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
   await prompt.getByRole("button", { name: "Edit subject" }).click();
   assert.notEqual(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
   await input.fill(subject);
+  assert.equal(await input.evaluate((element) => getComputedStyle(element).fontWeight), "700");
   await input.press("Enter");
-  await prompt.getByRole("checkbox").check();
+  assert(await start.isDisabled(), "Entering a subject should not substitute for consent");
+  const consent = prompt.getByRole("checkbox");
+  await consent.check();
+  assert(await start.isEnabled(), "Subject is optional once the instructor has consented");
+  await consent.uncheck();
+  assert(await start.isDisabled());
+  await consent.check();
   await start.click();
 }
 
@@ -381,11 +401,60 @@ async function runSimulatedE2E() {
     // then complete Workflow 1 DIRECTLY inside the centered Meet modal (edit subject, check consent, click Start Capture)!
     const prepPage = await context.newPage();
     await prepPage.goto(`chrome-extension://${extId}/index.html`, { waitUntil: "domcontentloaded" });
-    await prepPage.evaluate(async (subject) => {
-      await chrome.storage.local.set({ subject, whisperMode: "off" });
-    }, SUBJECT_LABEL);
+    await prepPage.evaluate(async () => {
+      await chrome.storage.local.set({ subject: "hello", whisperMode: "off" });
+    });
     await prepPage.close();
+
+    for (const step of ["onboarding", "permission"]) {
+      const dismissPage = await context.newPage();
+      await dismissPage.goto(meetPage.url(), { waitUntil: "domcontentloaded" });
+      const prompt = dismissPage.locator("#jotdown-meet-prompt");
+      await prompt.getByRole("button", { name: "Set Up Capture" }).click();
+      if (step === "permission") await prompt.getByRole("button", { name: "Continue" }).click();
+      await prompt.getByRole("button", { name: "Close popup" }).click();
+      assert(await prompt.isHidden(), `Close should dismiss the Meet ${step} screen`);
+      assert.equal(await dismissPage.evaluate(() => window.__simState.ccEnabled), false);
+      await dismissPage.close();
+    }
+
+    const setupPopup = await context.newPage();
     await meetPage.bringToFront();
+    await setupPopup.goto(`chrome-extension://${extId}/popup.html`, { waitUntil: "domcontentloaded" });
+    await setupPopup.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
+    for (const text of onboardingPrivacyCopy) await setupPopup.getByText(text, { exact: true }).waitFor();
+    assert(await setupPopup.getByRole("button", { name: "Close popup" }).isVisible());
+    assert.equal(await setupPopup.getByText("Meet captions are hidden during capture.", { exact: true }).count(), 0);
+    const onboarding = setupPopup.getByRole("region", { name: "Your lecture, on your device." });
+    const dashboardBounds = await onboarding.getByRole("button", { name: "Dashboard", exact: true }).boundingBox();
+    const onboardingContinue = onboarding.getByRole("button", { name: "Continue", exact: true });
+    const continueBounds = await onboardingContinue.boundingBox();
+    assert(dashboardBounds && continueBounds && dashboardBounds.x + dashboardBounds.width < continueBounds.x);
+    assert(Math.abs(dashboardBounds.y - continueBounds.y) <= 1);
+    await onboardingContinue.click();
+    const captureSetup = setupPopup.getByRole("region", { name: "Lecture capture" });
+    const setupContinue = captureSetup.getByRole("button", { name: "Continue" });
+    const titlePlaceholder = captureSetup.getByText("Enter lecture title…", { exact: true });
+    assert.equal(await titlePlaceholder.evaluate((element) => getComputedStyle(element).fontWeight), "400");
+    await captureSetup.getByRole("button", { name: "Edit subject" }).click();
+    const popupSubject = captureSetup.getByPlaceholder("Enter lecture title…");
+    assert.equal(await popupSubject.inputValue(), "");
+    assert.equal(await popupSubject.evaluate((element) => getComputedStyle(element, "::placeholder").fontWeight), "400");
+    await popupSubject.fill("Explicit popup title");
+    assert.equal(await popupSubject.evaluate((element) => getComputedStyle(element).fontWeight), "700");
+    await setupContinue.click();
+    const popupStart = setupPopup.getByRole("button", { name: "Start Capture" });
+    const permission = setupPopup.getByRole("region", { name: "Confirm capture permission" });
+    await permission.locator(".subject-pill").filter({ hasText: /^Explicit popup title$/ }).waitFor();
+    assert.equal(await permission.getByRole("textbox").count(), 0);
+    await permission.getByText("“I’m capturing captions and shared slides with JotDown for personal study. The capture stays on my device.”", { exact: true }).waitFor();
+    assert(await popupStart.isDisabled());
+    await setupPopup.getByRole("checkbox").check();
+    assert(await popupStart.isEnabled());
+    await setupPopup.close();
+    await meetPage.bringToFront();
+    // Opening the extension popup dismisses the Meet prompt in that tab.
+    await meetPage.reload({ waitUntil: "domcontentloaded" });
 
     await startFromMeetPrompt(meetPage, SUBJECT_LABEL);
 
@@ -438,7 +507,10 @@ async function runSimulatedE2E() {
     const preview = meetPage.getByRole("region", { name: "Live Preview", includeHidden: true });
     const toolbarBounds = await toolbar.boundingBox();
     assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
-    assert.equal(await toolbar.locator(".btn-group button").count(), 5);
+    assert.deepEqual(
+      await toolbar.locator(".btn-group button").evaluateAll((buttons) => buttons.map((button) => button.id)),
+      ["btn-live-preview", "btn-quick-note", "btn-bookmark", "btn-pause-toggle", "btn-stop"],
+    );
     await previewButton.hover();
     assert(await toolbar.getByText("Live Preview", { exact: true }).isVisible(), "Preview tooltip should appear on hover");
     await previewButton.click();
@@ -470,52 +542,53 @@ async function runSimulatedE2E() {
     assert(await toolbar.getByRole("button", { name: "Bookmark" }).isDisabled());
     await toolbar.getByRole("button", { name: "Resume", exact: true }).click();
 
-    const notesCard = preview.getByRole("button", { name: "My Notes", exact: true });
-    const bookmarksCard = preview.getByRole("button", { name: "Bookmarks", exact: true });
-    const noteDialog = meetPage.getByRole("dialog", { name: /^(Quick Note|Edit Note)$/ });
-    const quickNotes = noteDialog.getByRole("textbox", { name: "Quick note" });
-    const noteMoment = noteDialog.locator(".recording-entry-meta");
-    const saveNote = noteDialog.getByRole("button", { name: "Save Note", exact: true });
-    const cancelNote = noteDialog.getByRole("button", { name: "Cancel", exact: true });
-    const saveQuickNote = async (text) => {
-      await quickNotes.fill(text);
-      await saveNote.click();
-      await noteDialog.waitFor({ state: "hidden" });
-      await meetPage.locator("#toast.show").getByText("Note saved", { exact: true }).waitFor();
-    };
-    const panelBookmark = preview.getByRole("textbox", { name: "Bookmark note" });
-    const editor = preview.locator("#jotdown-preview-editor");
-    const saveEntry = editor.getByRole("button", { name: "Save", exact: true });
-    const cancelEntry = editor.getByRole("button", { name: "Cancel", exact: true });
-    const entryRow = (text) => editor.getByRole("listitem").filter({ hasText: text });
-    const savePreviewText = async (field, text, kind) => {
-      await field.fill(text);
-      await saveEntry.click();
+    const toolbarNotes = toolbar.getByRole("button", { name: "Notes", exact: true });
+    const bookmarkButton = toolbar.getByRole("button", { name: "Bookmark", exact: true });
+    const entryPopup = toolbar.locator("#jotdown-recording-entry-popup");
+    const entryMeta = entryPopup.locator(".recording-entry-meta");
+    const quickNotes = entryPopup.getByRole("textbox", { name: "Quick note" });
+    const noteField = entryPopup.getByRole("textbox", { name: "Bookmark note" });
+    const cancelEntry = entryPopup.locator('[data-entry-page="editor"]').getByRole("button", { name: "Cancel" });
+    const viewSaved = (count) => entryPopup.getByRole("button", { name: `View Saved (${count})`, exact: true });
+    const savedList = entryPopup.locator(".recording-entry-list");
+    const savedDetails = entryPopup.locator(".recording-entry-text");
+    const savedEntry = (text) => savedList.getByRole("button").filter({ hasText: text });
+    const saveEntry = async (kind, text, editing = false) => {
+      await (kind === "Note" ? quickNotes : noteField).fill(text);
+      await entryPopup.getByRole("button", { name: `Save ${kind}`, exact: true }).click();
+      if (editing) await savedDetails.filter({ hasText: text }).waitFor();
+      else await entryPopup.waitFor({ state: "hidden" });
       await meetPage.locator("#toast.show").getByText(`${kind} saved`, { exact: true }).waitFor();
-      await entryRow(text).waitFor();
-      assert.equal(await field.inputValue(), "");
     };
-    const confirmEntryDeletion = async (text, kind) => {
-      const row = entryRow(text);
-      const confirmation = editor.getByRole("group", { name: "Confirm deletion" });
-      await row.getByRole("button", { name: "Delete" }).click();
-      await confirmation.getByText(`Delete this ${kind}?`, { exact: true }).waitFor();
-      await confirmation.getByRole("button", { name: "Cancel deletion" }).click();
-      assert(await row.isVisible());
-      await row.getByRole("button", { name: "Delete" }).click();
-      await confirmation.getByRole("button", { name: "Confirm deletion" }).click();
-      await row.waitFor({ state: "hidden" });
+    const confirmEntryDeletion = async (text, kind, count) => {
+      await savedEntry(text).click();
+      const deleteEntry = entryPopup.getByRole("button", { name: "Delete", exact: true });
+      const confirmation = meetPage.getByRole("dialog", { name: `Delete this ${kind}?` });
+      await deleteEntry.click();
+      const bounds = await confirmation.boundingBox();
+      const viewport = meetPage.viewportSize();
+      assert(bounds && Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2) <= 2);
+      assert(Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2) <= 2);
+      await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+      assert.equal(await savedDetails.textContent(), text);
+      await deleteEntry.click();
+      await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+      await viewSaved(count).waitFor();
+      assert(await savedList.isVisible());
+      assert(await savedEntry(text).isHidden());
     };
-    assert(await quickNotes.isHidden());
-    assert(await panelBookmark.isHidden());
+    assert(await entryPopup.isHidden());
+    for (const label of ["My Notes", "Bookmarks", "Add Note", "Add Bookmark"]) {
+      assert.equal(await preview.getByRole("button", { name: label, exact: true }).count(), 0);
+    }
     const previousSlide = preview.getByRole("button", { name: "Previous", exact: true });
     const nextSlide = preview.getByRole("button", { name: "Next", exact: true });
     const latestSlide = preview.getByRole("button", { name: "Latest Slide", exact: true });
     assert(await previousSlide.isDisabled());
     assert(await nextSlide.isDisabled());
-    await notesCard.focus();
+    await previewButton.focus();
     await meetPage.keyboard.press("Tab");
-    assert(await bookmarksCard.evaluate((element) =>
+    assert(await toolbarNotes.evaluate((element) =>
       element === element.getRootNode().activeElement &&
       element.matches(":focus-visible") &&
       getComputedStyle(element).outlineStyle !== "none" &&
@@ -538,142 +611,120 @@ async function runSimulatedE2E() {
     const afterEdgeResize = await preview.boundingBox();
     assert.equal(afterEdgeResize.width, panelBounds.width + 42);
     assert.equal(afterEdgeResize.height, panelBounds.height);
-
-    const firstQuickNote = "Review the definitions of the two test types.";
-    const secondQuickNote = "Compare normality assumptions with nonparametric tests.";
-    const additionalQuickNote = "Try a practice question before class.";
-    const initialQuickNote = "Review definitions.";
-    await notesCard.click();
-    await preview.getByRole("dialog", { name: "Quick Note" }).waitFor();
-    assert(await panelBookmark.isHidden());
-    assert.equal(await quickNotes.getAttribute("placeholder"), "Write something important before you forget…");
-    assert.equal(await editor.locator("select").count(), 0);
-    assert(await saveNote.isDisabled(), "A personal note should have text");
-    const firstNoteMoment = await noteMoment.textContent();
-    assert.match(firstNoteMoment, /^Slide 1 · \d{2}:\d{2}$/);
-    await quickNotes.fill(initialQuickNote);
-    assert.notEqual(await quickNotes.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
-    await quickNotes.evaluate((element) => element.setSelectionRange(7, 7));
     await dragResizeHandle("corner", -28, 38);
     const resizedPanel = await preview.boundingBox();
     assert.equal(resizedPanel.width, afterEdgeResize.width + 28);
     assert.equal(resizedPanel.height, afterEdgeResize.height + 38);
 
-    // Slide 2: Same-template transition ("Why use Parametric Test?")
+    const firstQuickNote = "Review the definitions of the two test types.";
+    const secondQuickNote = "Compare normality assumptions with nonparametric tests.";
+    const additionalQuickNote = "Try a practice question before class.";
+    const initialQuickNote = "Review definitions.";
+    const firstPanelBookmark = "Review the first slide before the quiz.";
+    const secondPanelBookmark = "Return to this definition during revision.";
+    await bookmarkButton.click();
+    assert.equal(await noteField.getAttribute("placeholder"), "What makes this moment important?");
+    await noteField.fill("Discard this bookmark draft");
+    await cancelEntry.click();
+    await bookmarkButton.click();
+    assert.equal(await noteField.inputValue(), "");
+    await saveEntry("Bookmark", firstPanelBookmark);
+    await bookmarkButton.click();
+    await viewSaved(1).click();
+    await savedEntry(firstPanelBookmark).waitFor();
+    assert(await noteField.isHidden());
+    await entryPopup.getByRole("button", { name: "New Bookmark", exact: true }).click();
+    assert(await savedList.isHidden());
+    await saveEntry("Bookmark", secondPanelBookmark);
+    await bookmarkButton.click();
+    await saveEntry("Bookmark", "Temporary bookmark");
+    await bookmarkButton.click();
+    await viewSaved(3).click();
+    await confirmEntryDeletion("Temporary bookmark", "bookmark", 2);
+    await entryPopup.getByRole("button", { name: "New Bookmark", exact: true }).click();
+    await cancelEntry.click();
+
+    await toolbarNotes.hover();
+    assert(await toolbar.getByText("Notes", { exact: true }).isVisible());
+    await toolbarNotes.click();
+    assert.equal(await quickNotes.getAttribute("placeholder"), "Write something important before you forget\u2026");
+    assert(await entryPopup.getByRole("button", { name: "Save Note", exact: true }).isDisabled());
+    const additionalNoteMoment = await entryMeta.textContent();
+    await saveEntry("Note", additionalQuickNote);
+    await toolbarNotes.click();
+    const firstNoteMoment = await entryMeta.textContent();
+    assert.match(firstNoteMoment, /^Slide 1 \u00b7 \d{2}:\d{2}$/);
+    await quickNotes.fill(initialQuickNote);
+    assert.notEqual(await quickNotes.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
+    await quickNotes.evaluate((element) => element.setSelectionRange(7, 7));
+
+    // Slide 2: Keep recording and leave the note on its original slide while typing.
     await meetPage.evaluate(() => window.__setSimSlide(1, false));
-    await meetPage.waitForTimeout(7000); // > DWELL_TIME_MS (2.2s) & > MIN_SLIDE_INTERVAL_MS (6s)
+    await meetPage.waitForTimeout(7000);
     await meetPage.evaluate(() => {
       window.__pushCaption(
         "Aaron Rovic De Castro",
         "Why use parametric test? Parametric tests require data to follow a normal distribution and apply to interval or ratio data.",
       );
     });
-    await meetPage.waitForTimeout(1400);
-
-    await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
+    await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
+    await preview.getByText("Parametric tests require data", { exact: false }).waitFor();
     assert.equal(await quickNotes.inputValue(), initialQuickNote);
-    assert.equal(await noteMoment.textContent(), firstNoteMoment, "The note should keep its slide and timestamp");
+    assert.equal(await entryMeta.textContent(), firstNoteMoment);
     assert(await quickNotes.evaluate((element) =>
       element.getRootNode().activeElement === element && element.selectionStart === 7
     ), "A newly captured slide should leave the note's focus and caret in place");
-    assert.equal(await editor.getByRole("listitem").count(), 0, "Typing and waiting should never save the note");
-    await saveQuickNote(initialQuickNote);
-    await entryRow(initialQuickNote).waitFor();
-    await entryRow(initialQuickNote).getByRole("button", { name: "Edit" }).click();
-    assert.equal(await quickNotes.inputValue(), initialQuickNote);
-    assert.equal(await noteMoment.textContent(), firstNoteMoment);
+    await viewSaved(1).waitFor();
+    await saveEntry("Note", initialQuickNote);
+
+    await toolbarNotes.click();
+    await viewSaved(2).click();
+    assert(await quickNotes.isHidden());
+    assert.equal(await savedList.evaluate((element) => getComputedStyle(element).overflowY), "auto");
+    assert.equal(await savedEntry(initialQuickNote).locator("span").evaluate((element) =>
+      getComputedStyle(element).textOverflow), "ellipsis");
+    assert.equal(await savedEntry(initialQuickNote).locator("time").textContent(), firstNoteMoment.split(" \u00b7 ")[1]);
+    assert.equal(await savedList.getByRole("button", { name: "Edit", exact: true }).count(), 0);
+    await savedEntry(initialQuickNote).click();
+    assert(await savedList.isHidden());
+    assert.equal(await savedDetails.textContent(), initialQuickNote);
+    await entryPopup.getByRole("button", { name: "Edit", exact: true }).click();
     await quickNotes.fill("Discard this note edit");
-    await cancelNote.click();
-    await noteDialog.waitFor({ state: "hidden" });
-    assert(await entryRow(initialQuickNote).isVisible());
-    await entryRow(initialQuickNote).getByRole("button", { name: "Edit" }).click();
-    await saveQuickNote(firstQuickNote);
-    await entryRow(firstQuickNote).waitFor();
-    await notesCard.click();
+    await cancelEntry.click();
+    assert.equal(await savedDetails.textContent(), initialQuickNote);
+    await entryPopup.getByRole("button", { name: "Edit", exact: true }).click();
+    await saveEntry("Note", firstQuickNote, true);
+    assert.equal(await entryMeta.textContent(), firstNoteMoment, "Editing should preserve the original slide and timestamp");
+    await entryPopup.getByRole("button", { name: "New Note", exact: true }).click();
     assert.equal(await quickNotes.inputValue(), "");
-    await saveQuickNote(additionalQuickNote);
-    await entryRow(additionalQuickNote).waitFor();
-    await notesCard.click();
-    await saveQuickNote("Temporary quick note");
-    await confirmEntryDeletion("Temporary quick note", "note");
-    console.log("      PASS: Static text and buttons hide the caret, while keyboard focus and note editing work with caret browsing enabled.");
-    await nextSlide.click();
-    await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
-    await preview.getByText("Parametric tests require data", { exact: false }).waitFor();
-    assert.equal(await preview.getByText("explain inferential statistics", { exact: false }).count(), 0);
+    await saveEntry("Note", "Temporary quick note");
+    await toolbarNotes.click();
+    await viewSaved(3).click();
+    await confirmEntryDeletion("Temporary quick note", "note", 2);
+    await entryPopup.getByRole("button", { name: "New Note", exact: true }).click();
+    await saveEntry("Note", secondQuickNote);
+
     await previousSlide.click();
     await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
     await preview.getByText("explain inferential statistics", { exact: false }).waitFor();
-    await entryRow(firstQuickNote).waitFor();
-    assert(await noteDialog.isHidden());
-    assert.equal(await editor.getByRole("listitem").count(), 2);
-    await bookmarksCard.click();
-    assert(await quickNotes.isHidden());
-    assert.equal(await panelBookmark.getAttribute("placeholder"), "What makes this moment important?");
-    const firstPanelBookmark = "Review the first slide before the quiz.";
-    const secondPanelBookmark = "Return to this definition during revision.";
-    await panelBookmark.fill("Discard this bookmark draft");
-    await cancelEntry.click();
-    assert.equal(await panelBookmark.inputValue(), "");
-    assert.equal(await editor.getByRole("listitem").count(), 0);
-    await savePreviewText(panelBookmark, firstPanelBookmark, "Bookmark");
-    await savePreviewText(panelBookmark, secondPanelBookmark, "Bookmark");
-    await savePreviewText(panelBookmark, "Temporary bookmark", "Bookmark");
-    await confirmEntryDeletion("Temporary bookmark", "bookmark");
-    assert.equal(await editor.getByRole("listitem").count(), 2);
-    assert.doesNotMatch(await editor.textContent(), /\b\d{2}:\d{2}\b|Saved/);
-    await notesCard.click();
-    assert(await panelBookmark.isHidden());
-    await quickNotes.press("Escape");
-    assert(await noteDialog.isHidden());
-    assert(await preview.isVisible());
-    await entryRow(firstQuickNote).waitFor();
-    await latestSlide.click();
+    assert(await preview.getByText(firstQuickNote, { exact: true }).isHidden());
+    await nextSlide.click();
     await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
-    await notesCard.click();
-    assert.match(await noteMoment.textContent(), /^Slide 2 · \d{2}:\d{2}$/);
-    await saveQuickNote(secondQuickNote);
     await latestSlide.click();
     await previewButton.click();
-    assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
     assert(await preview.isHidden());
     const timerWhenClosed = await toolbar.locator("#jotdown-timer").textContent();
     await toolbar.getByRole("button", { name: "Stop & Review", exact: true }).click();
     await meetPage.getByRole("button", { name: "Keep capturing" }).click();
 
-    const toolbarNotes = toolbar.getByRole("button", { name: "Notes", exact: true });
-    await toolbarNotes.hover();
-    assert(await toolbar.getByText("Notes", { exact: true }).isVisible());
-    await toolbarNotes.click();
-    await toolbar.getByRole("dialog", { name: "Quick Note" }).waitFor();
-    await quickNotes.fill("Discard this toolbar note");
-    await cancelNote.click();
-    assert(await noteDialog.isHidden());
-    await toolbarNotes.click();
-    assert.equal(await quickNotes.inputValue(), "");
-    const toolbarNoteMoment = await noteMoment.textContent();
-    assert.match(toolbarNoteMoment, /^Slide 2 · \d{2}:\d{2}$/);
-    const toolbarNote = "Check whether the samples are independent.";
-    await saveQuickNote(toolbarNote);
-
-    const bookmarkButton = toolbar.getByRole("button", { name: "Bookmark", exact: true });
-    const bookmarkPopup = meetPage.getByRole("dialog", { name: "Bookmark moment" });
-    const noteField = bookmarkPopup.getByPlaceholder("What makes this moment important?");
-    await bookmarkButton.click();
-    await noteField.fill("Discard this draft");
-    await bookmarkPopup.getByRole("button", { name: "Cancel" }).click();
-    await bookmarkPopup.waitFor({ state: "hidden" });
-
     const bookmarkNote = "Review the normality assumption.";
     await bookmarkButton.click();
-    assert.equal(await noteField.inputValue(), "");
     await noteField.fill(bookmarkNote);
-    const bookmarkMoment = bookmarkPopup.locator(".recording-entry-meta");
-    const pinnedMoment = await bookmarkMoment.textContent();
-    assert.match(pinnedMoment, /^Slide 2 · \d{2}:\d{2}$/);
-    const bookmarkTime = pinnedMoment.split(" · ")[1];
+    const pinnedMoment = await entryMeta.textContent();
+    assert.match(pinnedMoment, /^Slide 2 \u00b7 \d{2}:\d{2}$/);
+    const bookmarkTime = pinnedMoment.split(" \u00b7 ")[1];
 
-    // Slide 3: Same-template transition ("T-Test Overview")
+    // Slide 3: Keep the bookmark on Slide 2 when the presentation advances.
     await meetPage.evaluate(() => window.__setSimSlide(2, false));
     await meetPage.waitForTimeout(7000);
     await meetPage.evaluate(() => {
@@ -686,28 +737,23 @@ async function runSimulatedE2E() {
 
     assert.notEqual(await toolbar.locator("#jotdown-timer").textContent(), timerWhenClosed);
     assert.equal(await toolbar.locator("#jotdown-slides").textContent(), "3 Slides");
-    assert.equal(await bookmarkMoment.textContent(), pinnedMoment, "Draft should keep its original slide and timestamp");
-    await bookmarkPopup.getByRole("button", { name: "Save Bookmark" }).click();
-    await bookmarkPopup.waitFor({ state: "hidden" });
-    await meetPage.locator("#toast.show").getByText("Bookmark saved", { exact: true }).waitFor();
+    assert.equal(await entryMeta.textContent(), pinnedMoment);
+    await saveEntry("Bookmark", bookmarkNote);
     await bookmarkButton.click();
-    assert.match(await bookmarkMoment.textContent(), /^Slide 3 · \d{2}:\d{2}$/);
-    assert.equal(await noteField.inputValue(), "");
-    await bookmarkPopup.getByRole("button", { name: "Save Bookmark" }).click();
-    await bookmarkPopup.waitFor({ state: "hidden" });
+    assert.match(await entryMeta.textContent(), /^Slide 3 \u00b7 \d{2}:\d{2}$/);
+    await saveEntry("Bookmark", "");
 
     await previewButton.click();
     await preview.getByRole("heading", { name: "Slide 3 of 3" }).waitFor();
     await preview.getByText("A t-test is a statistical tool", { exact: false }).waitFor();
-    await previousSlide.click();
-    await preview.getByRole("heading", { name: "Slide 2 of 3" }).waitFor();
-    await entryRow(secondQuickNote).waitFor();
-    await entryRow(toolbarNote).waitFor();
-    await bookmarksCard.click();
-    await entryRow(bookmarkNote).getByRole("button", { name: "Edit" }).click();
-    assert.equal(await panelBookmark.inputValue(), bookmarkNote, "The panel should open the bookmark saved by the toolbar");
+    await bookmarkButton.click();
+    await viewSaved(4).click();
+    await savedEntry(bookmarkNote).click();
+    assert.equal(await entryMeta.textContent(), pinnedMoment);
+    await entryPopup.getByRole("button", { name: "Edit", exact: true }).click();
+    assert.equal(await noteField.inputValue(), bookmarkNote);
     const editedInPanel = "Review normality before choosing a parametric test.";
-    await savePreviewText(panelBookmark, editedInPanel, "Bookmark");
+    await saveEntry("Bookmark", editedInPanel, true);
 
     const bookmarksNav = dashPage.getByRole("navigation", { name: "Primary navigation" })
       .getByRole("button", { name: /^Bookmarks/ });
@@ -720,11 +766,10 @@ async function runSimulatedE2E() {
     await dashboardEditor.getByRole("textbox", { name: "Bookmark note" }).fill(editedInWorkspace);
     await dashboardEditor.getByRole("button", { name: "Save Note" }).click();
     await meetPage.bringToFront();
-    await entryRow(editedInWorkspace).waitFor({ timeout: 5000 });
-    await notesCard.click();
-    await cancelNote.click();
-    await latestSlide.click();
-    await preview.getByRole("heading", { name: "Slide 3 of 3" }).waitFor();
+    await savedDetails.filter({ hasText: editedInWorkspace }).waitFor({ timeout: 5000 });
+    await entryPopup.getByRole("button", { name: "Edit", exact: true }).press("Escape");
+    assert(await entryPopup.isHidden());
+    assert(await preview.isVisible());
 
     const [extensionWorker] = context.serviceWorkers();
     const nativePopupOpened = await extensionWorker.evaluate(async (meetUrl) => {
@@ -773,13 +818,19 @@ async function runSimulatedE2E() {
     const meetControls = await meetPage.locator("#leave-call-btn").boundingBox();
     assert(narrowPanel && narrowPanel.x >= 0 && narrowPanel.x + narrowPanel.width <= 390);
     assert(meetControls && narrowPanel.y + narrowPanel.height <= meetControls.y, "Keep Meet call controls clear on small screens");
-    await notesCard.click();
-    const narrowNotePopup = await noteDialog.boundingBox();
-    assert(narrowNotePopup && narrowNotePopup.x >= narrowPanel.x &&
-      narrowNotePopup.x + narrowNotePopup.width <= narrowPanel.x + narrowPanel.width);
-    assert(narrowNotePopup.y + narrowNotePopup.height <= meetControls.y);
-    await cancelNote.click();
+    await toolbarNotes.click();
+    const narrowNotePopup = await entryPopup.boundingBox();
+    assert(narrowNotePopup && narrowNotePopup.x >= 0 && narrowNotePopup.x + narrowNotePopup.width <= 390);
+    assert(narrowNotePopup.y >= 0 && narrowNotePopup.y + narrowNotePopup.height <= 520);
+    await cancelEntry.click();
+    const closePreview = preview.getByRole("button", { name: "Close Live Preview" });
+    await closePreview.click();
+    assert(await preview.isHidden());
+    assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
+    assert(await previewButton.evaluate((button) => button.getRootNode().activeElement === button));
     await meetPage.setViewportSize(desktopViewport);
+    await previewButton.click();
+    await preview.waitFor({ state: "visible" });
     await previewButton.press("Escape");
     assert(await preview.isHidden());
     console.log("      PASS: Live Preview navigation, explicit Save and Cancel, multiple entries, confirmed deletion, and popup handoff.");
@@ -871,9 +922,8 @@ async function runSimulatedE2E() {
     const firstSlideNotes = finalLecture.slides[0].quickNotes;
     assert.deepEqual(firstSlideNotes.map(({ text }) => text).sort(), [firstQuickNote, additionalQuickNote].sort());
     assert.equal(firstSlideNotes.find(({ text }) => text === firstQuickNote).time, firstNoteMoment.split(" · ")[1]);
-    assert.equal(firstSlideNotes.find(({ text }) => text === additionalQuickNote).time, finalLecture.slides[0].time);
-    assert.deepEqual(finalLecture.slides[1].quickNotes.map(({ text }) => text), [toolbarNote, secondQuickNote]);
-    assert.equal(finalLecture.slides[1].quickNotes[0].time, toolbarNoteMoment.split(" · ")[1]);
+    assert.equal(firstSlideNotes.find(({ text }) => text === additionalQuickNote).time, additionalNoteMoment.split(" · ")[1]);
+    assert.deepEqual(finalLecture.slides[1].quickNotes.map(({ text }) => text), [secondQuickNote]);
     const allSegs = finalLecture.slides.flatMap((s) => s.transcript || []);
     const speakers = [...new Set(allSegs.map((s) => s.speaker))];
     const languageMentions = allSegs.flatMap((s) => s.text.match(/English \(Australia\)/g) || []);
@@ -912,19 +962,19 @@ async function runSimulatedE2E() {
 
     await dashPage.locator(".slide-viewer .card-head h2").filter({ hasText: /^Slide 1$/ }).waitFor();
     await dashPage.getByRole("button", { name: "My Notes", exact: true }).click();
-    const reviewQuickNote = dashPage.getByRole("textbox", { name: "Quick note 2" });
+    const reviewQuickNote = dashPage.getByRole("textbox", { name: "Quick note 1" });
     assert.equal(await reviewQuickNote.inputValue(), firstQuickNote);
-    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 1" }).inputValue(), additionalQuickNote);
+    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 2" }).inputValue(), additionalQuickNote);
     const editedQuickNote = "Review definitions and try two practice questions.";
     await reviewQuickNote.fill(editedQuickNote);
     await reviewQuickNote.locator("..").getByRole("button", { name: "Save quick note" }).click();
     await dashPage.getByText("Quick note saved.", { exact: true }).waitFor();
-    const deleteReviewNote = dashPage.getByRole("textbox", { name: "Quick note 1" })
+    const deleteReviewNote = dashPage.getByRole("textbox", { name: "Quick note 2" })
       .locator("..").getByRole("button", { name: "Delete quick note" });
     const deleteNoteDialog = dashPage.getByRole("dialog").filter({ hasText: "Delete this quick note?" });
     await deleteReviewNote.click();
     await deleteNoteDialog.getByRole("button", { name: "Cancel" }).click();
-    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 1" }).inputValue(), additionalQuickNote);
+    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 2" }).inputValue(), additionalQuickNote);
     await deleteReviewNote.click();
     await deleteNoteDialog.getByRole("button", { name: "Delete", exact: true }).click();
     await dashPage.getByText("Quick note deleted.", { exact: true }).waitFor();
@@ -964,7 +1014,7 @@ async function runSimulatedE2E() {
     meetPage2.on("pageerror", (err) => consoleErrors.push(String(err)));
     await meetPage2.goto("https://meet.google.com/jot-test-sim2", { waitUntil: "domcontentloaded" });
     await meetPage2.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
-    await startFromMeetPrompt(meetPage2, "HCI Lecture 2");
+    await startFromMeetPrompt(meetPage2, "");
     await meetPage2.locator("#jotdown-pill").waitFor({ timeout: 8000 });
     await meetPage2.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
     await meetPage2.evaluate(() => {
@@ -990,7 +1040,7 @@ async function runSimulatedE2E() {
     await meetPage2.waitForTimeout(1200);
 
     const postLeaveState = await dashPage.evaluate(async () => {
-      const stored = await chrome.storage.local.get(["isCapturing", "lastCompletedLectureId"]);
+      const stored = await chrome.storage.local.get(["isCapturing", "lastCompletedLectureId", "subject"]);
       const db = await new Promise((res, rej) => {
         const req = indexedDB.open("jotdown-db", 2);
         req.onsuccess = () => res(req.result);
@@ -1004,6 +1054,7 @@ async function runSimulatedE2E() {
     });
 
     assert.equal(postLeaveState.stored.isCapturing, false, "JotDown should auto-stop when Meet Leave call is clicked!");
+    assert.equal(postLeaveState.stored.subject, "", "Leaving the subject blank should not save an assumed subject");
     assert(
       postLeaveState.stored.lastCompletedLectureId && postLeaveState.stored.lastCompletedLectureId !== lec1Id,
       "Second lecture should be recorded as lastCompletedLectureId after Meet Leave call!",
