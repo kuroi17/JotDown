@@ -1,34 +1,13 @@
-import { env, pipeline } from "@huggingface/transformers";
-import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import { getSlideAudio, saveSlideAudioBlob, type LocalAiModelId, type WhisperMode } from "../db/jotdownDb";
 import { cancelLocalPolish, polishSlideLocally } from "../ai/localPolisher";
-import { isWhisperHallucination } from "../ai/localWhisper";
+import { isWhisperHallucination, transcribeSamplesLocally } from "../ai/localWhisper";
 
-// Configure local ONNX Runtime binaries (Chrome MV3 CSP-safe)
-env.allowLocalModels = false;
-env.useBrowserCache = true;
-env.useWasmCache = false;
-if (env.backends?.onnx?.wasm) {
-  const ortBase = new URL("/ort/", location.origin).href;
-  env.backends.onnx.wasm.wasmPaths = {
-    mjs: `${ortBase}ort-wasm-simd-threaded.asyncify.mjs`,
-    wasm: new URL(ortWasmUrl, location.origin).href,
-  };
-  if (!crossOriginIsolated) {
-    env.backends.onnx.wasm.numThreads = 1;
-  }
-}
-
-const PRIMARY_MODEL = "onnx-community/whisper-base"; // Multilingual (English + Tagalog/Taglish)
-const FALLBACK_MODEL = "onnx-community/whisper-tiny";
 const SAMPLE_RATE = 16000;
 const MIN_RMS_THRESHOLD = 0.009;
 const MAX_SLIDE_AUDIO_SEC = 360; // Cap per-slide compressed recording at 6 mins (~1.1MB)
 
-let transcriberPromise: Promise<any> | null = null;
 let detectedDevice: "webgpu" | "wasm" | null = null;
-
-let playbackContext: AudioContext | null = null;
+let playbackAudioEl: HTMLAudioElement | null = null;
 let mediaStream: MediaStream | null = null;
 
 // Per-slide Opus MediaRecorder (lightweight ~24kbps for Post-Lecture Whisper Verification)
@@ -75,44 +54,6 @@ async function detectDevice(): Promise<"webgpu" | "wasm"> {
   } catch {}
   detectedDevice = "wasm";
   return "wasm";
-}
-
-async function getTranscriber() {
-  if (transcriberPromise) return transcriberPromise;
-  try {
-    if (navigator.storage?.persist) await navigator.storage.persist();
-  } catch {}
-  const device = await detectDevice();
-  console.log(`[JotDown Hybrid Whisper] Loading ${PRIMARY_MODEL} (${device.toUpperCase()})…`);
-
-  transcriberPromise = (async () => {
-    try {
-      return await pipeline("automatic-speech-recognition", PRIMARY_MODEL, {
-        device,
-        dtype: device === "webgpu" ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8",
-      });
-    } catch (err) {
-      console.warn("[JotDown Hybrid Whisper] Primary load failed, falling back to WASM:", err);
-      try {
-        return await pipeline("automatic-speech-recognition", PRIMARY_MODEL, {
-          device: "wasm",
-          dtype: "q8",
-        });
-      } catch {
-        return await pipeline("automatic-speech-recognition", FALLBACK_MODEL, {
-          device: "wasm",
-          dtype: "q8",
-        });
-      }
-    }
-  })();
-
-  try {
-    return await transcriberPromise;
-  } catch (err) {
-    transcriberPromise = null;
-    throw err;
-  }
 }
 
 function cleanWhisperText(raw: string): string {
@@ -203,16 +144,8 @@ async function drainSlideQueue() {
         const samples = await decodeBlobTo16kMono(job.blob);
         if (!samples || computeRms(samples) < MIN_RMS_THRESHOLD) continue;
 
-        const transcriber = await getTranscriber();
-        if (!sessionAttached || job.lectureId !== currentLectureId) break;
-
-        // Transcribe the complete slide audio once.
-        const result = await transcriber(samples, {
-          task: "transcribe",
-          chunk_length_s: 28,
-          stride_length_s: 5,
-          return_timestamps: false,
-        });
+        // Offload Whisper inference to dedicated Web Worker so offscreen playback/recording never stutters
+        const result = await transcribeSamplesLocally(samples);
 
         if (!sessionAttached || job.lectureId !== currentLectureId) break;
         const text = cleanWhisperText(result?.text || "");
@@ -365,12 +298,13 @@ async function primeAudioStream(streamId: string, whisperMode: WhisperMode = "au
       video: false,
     });
 
-    // CRITICAL: Play back the Meet tab audio at native 48kHz stereo so the student hears crisp,
-    // full-quality audio (never downsampled to Whisper's 16kHz mono rate!).
-    playbackContext = new AudioContext();
-    const playbackSource = playbackContext.createMediaStreamSource(mediaStream);
-    playbackSource.connect(playbackContext.destination);
-    playbackContext.resume().catch(() => {});
+    // Play back Meet tab audio via native <audio> element on Chromium's media audio thread
+    // so JS/ONNX workload never causes choppy or dropped speaker voices.
+    playbackAudioEl = document.createElement("audio");
+    playbackAudioEl.srcObject = mediaStream;
+    playbackAudioEl.autoplay = true;
+    playbackAudioEl.volume = 1;
+    playbackAudioEl.play().catch(() => {});
 
     mediaStream.getAudioTracks()[0]?.addEventListener("ended", () => {
       if (sessionAttached && currentLectureId) {
@@ -422,11 +356,13 @@ async function stopAudioCapture() {
   cancelLocalPolish();
   await stopSlideRecorder({ autoProcess: false });
 
-  if (playbackContext) {
+  if (playbackAudioEl) {
     try {
-      await playbackContext.close();
+      playbackAudioEl.pause();
+      playbackAudioEl.srcObject = null;
+      playbackAudioEl.remove();
     } catch {}
-    playbackContext = null;
+    playbackAudioEl = null;
   }
   if (mediaStream) {
     try {

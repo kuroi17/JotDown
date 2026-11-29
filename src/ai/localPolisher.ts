@@ -105,7 +105,7 @@ let reqCounter = 0;
 let preferWasmAfterGpuLoss = false;
 
 function isWebGpuCrash(message: string): boolean {
-  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory/i.test(message);
+  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory|destroy/i.test(message);
 }
 
 function resetWorker(): void {

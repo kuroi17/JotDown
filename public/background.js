@@ -265,7 +265,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           number: slide.number,
           time: slide.time,
           imageDataUrl: slide.imageDataUrl,
-          captions: (slide.transcript || []).map((segment) => segment.correctedText || segment.text).filter(Boolean).join("\n\n"),
+          captions: (slide.transcript || [])
+            .map((segment) => {
+              const text = segment.correctedText || segment.text;
+              if (!text) return "";
+              return segment.time ? `${segment.time} — ${text}` : text;
+            })
+            .filter(Boolean)
+            .join("\n\n"),
           polished: slide.polished !== slide.originalPolished ? slide.polished : "",
         },
       };

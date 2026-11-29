@@ -45,7 +45,7 @@ let forceWasm = false;
 let generatorPromise: Promise<any> | null = null;
 
 function isWebGpuRuntimeError(message: string): boolean {
-  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory/i.test(message);
+  return /webgpu|wgpu|mapasync|device was lost|gpubuffer|onrun|out of memory|destroy/i.test(message);
 }
 
 async function requestPersistentStorage(): Promise<void> {

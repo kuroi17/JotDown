@@ -103,25 +103,11 @@ async function decodeBlobsTo16kMono(chunks: Blob[], mimeType: string): Promise<F
   }
 }
 
-export async function transcribeSlideAudioLocally(
-  slideId: string,
-  slideNumber: number,
+export async function transcribeSamplesLocally(
+  samples: Float32Array,
+  slideNumber = 0,
   onProgress?: (p: WhisperProgress) => void,
 ): Promise<WhisperResult> {
-  const record = await getSlideAudio(slideId);
-  if (!record || !Array.isArray(record.chunks) || record.chunks.length === 0) {
-    throw new Error("No recorded audio clip found for this slide.");
-  }
-
-  onProgress?.({
-    stage: "loading",
-    device: "wasm",
-    modelName: "onnx-community/whisper-base",
-    progress: 4,
-    message: `Decoding Slide ${slideNumber} audio clip…`,
-  });
-
-  const samples = await decodeBlobsTo16kMono(record.chunks, record.mimeType);
   const w = getWhisperWorker();
   const requestId = `wh-${Date.now()}-${++reqSeq}`;
 
@@ -173,4 +159,26 @@ export async function transcribeSlideAudioLocally(
       [samples.buffer],
     );
   });
+}
+
+export async function transcribeSlideAudioLocally(
+  slideId: string,
+  slideNumber: number,
+  onProgress?: (p: WhisperProgress) => void,
+): Promise<WhisperResult> {
+  const record = await getSlideAudio(slideId);
+  if (!record || !Array.isArray(record.chunks) || record.chunks.length === 0) {
+    throw new Error("No recorded audio clip found for this slide.");
+  }
+
+  onProgress?.({
+    stage: "loading",
+    device: "wasm",
+    modelName: "onnx-community/whisper-base",
+    progress: 4,
+    message: `Decoding Slide ${slideNumber} audio clip…`,
+  });
+
+  const samples = await decodeBlobsTo16kMono(record.chunks, record.mimeType);
+  return transcribeSamplesLocally(samples, slideNumber, onProgress);
 }

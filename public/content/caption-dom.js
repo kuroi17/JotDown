@@ -504,6 +504,9 @@
     return text;
   }
 
+  const IGNORED_CAPTION_TEXT_RE =
+    /^(?:filipino(?:\s*\([^)]+\))?|tagalog|english(?:\s*\([^)]+\))?|jump to bottom|turn (?:on|off) captions|caption settings|arrow_downward)$/i;
+
   function extractCaptionEntries(container) {
     const entries = [];
     const turns = captionElements(container, MEET_CAPTION_TURNS).filter((turn) =>
@@ -514,7 +517,7 @@
     for (const block of blocks) {
       const bodies = outermostCaptionElements(captionElements(block, MEET_CAPTION_TEXT));
       const text = (bodies.length ? bodies : [block]).map(readCaptionText).join(" ").replace(/\s+/g, " ").trim();
-      if (!text) continue;
+      if (!text || IGNORED_CAPTION_TEXT_RE.test(text)) continue;
 
       const wrapper = turns.length ? block : block.parentElement || block;
       const img = captionElements(wrapper, "img")[0];

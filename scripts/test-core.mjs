@@ -236,8 +236,9 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     workerSrc.includes("high-capacity intelligent") &&
       workerSrc.includes("acronymExpansion") &&
       workerSrc.includes("isWebGpuRuntimeError") &&
+      workerSrc.includes("destroy") &&
       !workerSrc.includes("### <Short Topic Title>"),
-    "polishWorker missing invented acronym expansion guard, WebGPU recovery, or clean prompt without <Short Topic Title>",
+    "polishWorker missing invented acronym expansion guard, WebGPU destroy recovery, or clean prompt without <Short Topic Title>",
   );
   const polisherSrc = fs.readFileSync(
     path.join(ROOT, "src/ai/localPolisher.ts"),
@@ -245,8 +246,9 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   );
   assert(
     polisherSrc.includes("isWebGpuCrash") &&
+      polisherSrc.includes("destroy") &&
       polisherSrc.includes("preferWasmAfterGpuLoss"),
-    "localPolisher.ts must reset worker and fall back to wasm after WebGPU device loss",
+    "localPolisher.ts must reset worker and fall back to wasm after WebGPU device loss or destroy crash",
   );
   assert(
     bgSrc.includes("APPLY_SLIDE_WHISPER_TRANSCRIPT") &&
@@ -281,8 +283,10 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   assert(
     !offscreenSrc.includes('check.reason !== "captions-missing"') &&
       offscreenSrc.includes("OFFSCREEN_ENQUEUE_SAVED_SLIDE") &&
-      offscreenSrc.includes("isWhisperHallucination"),
-    "offscreen.ts must upgrade gibberish captions, process Workflow 1 saved slides sequentially, and block silence hallucinations",
+      offscreenSrc.includes("isWhisperHallucination") &&
+      offscreenSrc.includes("transcribeSamplesLocally") &&
+      offscreenSrc.includes('document.createElement("audio")'),
+    "offscreen.ts must process saved slides via Web Worker, use native <audio> playback, and block silence hallucinations",
   );
   assert(
     /function enqueueSlideAutoProcess[\s\S]*?activeWhisperMode === "off" \|\| activeWhisperMode === "post"/.test(
@@ -374,8 +378,10 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
     bgSrc.includes("MEET_CALL_STATUS") &&
       bgSrc.includes("extractMeetRoomCodeFromUrl") &&
       bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
+      bgSrc.includes('segment.time ? `${segment.time} — ${text}` : text') &&
+      contentSrc.includes("IGNORED_CAPTION_TEXT_RE") &&
       /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(bgSrc),
-    "background.js missing Meet badge, room-exit redirect, local slide audio save, or unconditional lecture.title subject rename",
+    "background.js / content.js missing Meet badge, room-exit redirect, Live Preview timestamps, language-picker filter, or subject rename",
   );
 });
 
