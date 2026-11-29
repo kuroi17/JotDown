@@ -177,9 +177,8 @@
 
     lastSlideCommitTime = Date.now();
 
-    // Finalize any spoken captions on the previous slide before advancing activeSlideId
+    // Finalize any pre-transition captions on the previous slide before advancing activeSlideId
     if (activeSlideId) {
-      captionScraper.scanMeetCaptions();
       captionScraper.flushAllPendingCaptions();
     }
 
@@ -199,6 +198,7 @@
     if (res && res.status === "saved") {
       slideCount = res.slideNumber;
       activeSlideId = res.slideId;
+      captionScraper.setSlideTransitionHold(false);
       captionScraper.advanceCaptionSlideBoundary(activeSlideId);
       localAudio.rotateLocalSlideAudio(activeSlideId);
       renderPill();
@@ -206,8 +206,11 @@
       // Dev-browser fallback
       slideCount++;
       activeSlideId = `dev-s${slideCount}`;
+      captionScraper.setSlideTransitionHold(false);
       captionScraper.advanceCaptionSlideBoundary(activeSlideId);
       renderPill();
+    } else {
+      captionScraper.setSlideTransitionHold(false);
     }
   }
 
@@ -245,6 +248,7 @@
           // Visually back to current slide -> discard transient candidate
           candidateLuma = null;
           candidateSince = 0;
+          captionScraper.setSlideTransitionHold(false);
           return;
         }
 
@@ -252,6 +256,7 @@
           // New transition or still animating/annotating -> reset dwell timer to latest frame
           candidateLuma = frame.luma;
           candidateSince = now;
+          captionScraper.setSlideTransitionHold(true);
           return;
         }
 

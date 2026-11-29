@@ -10,8 +10,8 @@
   const DIFF_CHANGED_RATIO = 0.045; // >4.5% of 64x36 blocks changed (catches same-template text slides, ignores tiny pointer/underline)
   const STABLE_MEAN_DELTA = 0.025; // <=2.5% self-diff for dwell stability
   const STABLE_CHANGED_RATIO = 0.02; // <=2% changed blocks for dwell stability
-  const DWELL_TIME_MS = 2200; // >=2.2s persistence before committing new slide (prevents transition/shimmer spam)
-  const MIN_SLIDE_INTERVAL_MS = 6000; // >=6s cooldown between automatic slides (prevents rapid micro-slides)
+  const DWELL_TIME_MS = 1200; // >=1.2s persistence before committing new slide (prevents transition/shimmer spam)
+  const MIN_SLIDE_INTERVAL_MS = 3500; // >=3.5s cooldown between automatic slides (prevents rapid micro-slides)
   const MAX_SNAPSHOT_WIDTH = 1280;
 
   const diffCanvas = document.createElement("canvas");

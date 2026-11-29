@@ -380,6 +380,7 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
       bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
       bgSrc.includes('segment.time ? `${segment.time} — ${text}` : text') &&
       contentSrc.includes("IGNORED_CAPTION_TEXT_RE") &&
+      contentSrc.includes("setSlideTransitionHold") &&
       /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(bgSrc),
     "background.js / content.js missing Meet badge, room-exit redirect, Live Preview timestamps, language-picker filter, or subject rename",
   );

@@ -42,6 +42,7 @@
     const pendingCaptionFlushes = new Map();
     let lastCommittedKey = "";
     let lastCaptionHotkeyAt = 0;
+    let pendingSlideHold = false;
 
     function clearCaptionRetryTimers() {
       for (const id of captionRetryTimers) {
@@ -366,7 +367,7 @@
     }
 
     function scanMeetCaptions() {
-      if (!deps.isCapturing() || deps.isPaused() || !deps.getActiveLectureId()) return;
+      if (!deps.isCapturing() || deps.isPaused() || !deps.getActiveLectureId() || pendingSlideHold) return;
       const containers = findCaptionContainers();
       if (containers.length === 0) return;
 
@@ -705,10 +706,23 @@
       restoreCaptionVisibility();
     }
 
+    function setSlideTransitionHold(hold) {
+      const next = Boolean(hold);
+      if (pendingSlideHold === next) return;
+      if (next) {
+        flushAllPendingCaptions();
+      }
+      pendingSlideHold = next;
+      if (!next) {
+        scanMeetCaptions();
+      }
+    }
+
     return {
       ensureMeetCaptionsEnabled,
       advanceCaptionSlideBoundary,
       flushAllPendingCaptions,
+      setSlideTransitionHold,
       scanMeetCaptions,
       startCaptionScraper,
       stopCaptionScraper,
