@@ -73,7 +73,7 @@ function App() {
     arrivedFromCapture && capturedLectureId ? capturedLectureId : null,
   );
   const [toast, setToast] = useState<Toast | null>(
-    arrivedFromCapture ? { message: "Lecture saved locally and ready to review." } : null,
+    arrivedFromCapture ? { message: "Lecture saved" } : null,
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sharedIncomingCount, setSharedIncomingCount] = useState(0);
@@ -203,7 +203,7 @@ function App() {
               setAutoFinishLectureId(targetId);
               setReviewOrigin("library");
               setPage("review");
-              setToast({ message: "Lecture saved locally and ready to review." });
+              setToast({ message: "Lecture saved" });
             }
           })
           .catch(() => {});

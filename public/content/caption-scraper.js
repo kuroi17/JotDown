@@ -22,7 +22,7 @@
     computeFrontTrim,
   } = window.__JOTDOWN_CAPTION_DOM__;
 
-  const CAPTION_DEBOUNCE_MS = 650;
+  const CAPTION_FLUSH_MS = 650;
   const CAPTION_MISSING_HINT_MS = 10000;
   const CAPTION_MUTATION_THROTTLE_MS = 200;
 
@@ -522,18 +522,17 @@
             record.text = nextSlice;
           }
 
-          // Schedule debounced flush (or flush immediately if text grew substantially)
+          // Keep the first flush deadline while captions continue updating.
           const existingPending = pendingCaptionFlushes.get(record.segmentId);
-          if (existingPending) window.clearTimeout(existingPending.timer);
-
           if (record.text.length - record.lastSentText.length >= 45) {
+            if (existingPending) window.clearTimeout(existingPending.timer);
             pendingCaptionFlushes.delete(record.segmentId);
             flushCaptionRecord(record);
-          } else {
+          } else if (!existingPending) {
             const timer = window.setTimeout(() => {
               pendingCaptionFlushes.delete(record.segmentId);
               flushCaptionRecord(record);
-            }, CAPTION_DEBOUNCE_MS);
+            }, CAPTION_FLUSH_MS);
             pendingCaptionFlushes.set(record.segmentId, { timer, record });
           }
         }

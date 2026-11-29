@@ -5,14 +5,14 @@
 //   Loads the REAL dist/ extension in Chromium, routes https://meet.google.com/jot-test-sim
 //   to a realistic Google Meet lecture simulator (live Canvas <video> 4-slide presentation +
 //   red pen annotation + real CC toggle button + multi-speaker captions with avatars & Taglish
-//   gibberish), starts confirmed capture and clicks through Stop & Review, and
+//   gibberish), starts confirmed capture and clicks through Save & Review, and
 //   verifies live Dashboard sync, auto-CC, slide accuracy, zero duplicates, and zero JS errors.
 //
 // Mode 2 (real Google Meet + real YouTube Taglish lecture tab):
 //   npm run test:live
 //   Optional flags:
 //     --url="https://www.youtube.com/watch?v=..."   (YouTube lecture to present with audio)
-//     --duration=90                                  (seconds to record before Stop & Review)
+//     --duration=90                                  (seconds to record before Save & Review)
 //     --subject="Data Analysis"                      (subject label in JotDown popup)
 //
 // Uses persistent Chromium profile (.e2e-profile/) so Google sign-in persists across runs.
@@ -310,6 +310,7 @@ const onboardingPrivacyCopy = [
   "No microphone or camera recordings.",
   "Your lecture audio is processed privately on your device.",
 ];
+const permissionNotice = "“I’m capturing captions and shared slides with JotDown for personal study.”";
 
 async function startFromMeetPrompt(meetPage, subject) {
   const prompt = meetPage.locator("#jotdown-meet-prompt");
@@ -318,26 +319,57 @@ async function startFromMeetPrompt(meetPage, subject) {
   assert(await prompt.getByRole("button", { name: "Close popup" }).isVisible());
   for (const text of onboardingPrivacyCopy) await prompt.getByText(text, { exact: true }).waitFor();
   assert.equal(await prompt.getByText("Meet captions are hidden during capture.", { exact: true }).count(), 0);
-  await prompt.getByRole("button", { name: "Continue" }).click();
+  await prompt.getByRole("button", { name: "Review Permission" }).click();
 
   const start = prompt.getByRole("button", { name: "Start Capture" });
   await start.waitFor();
-  await prompt.getByText("Audio is processed privately on this device.", { exact: false }).waitFor();
+  await prompt.getByText(permissionNotice, { exact: true }).waitFor();
   assert(await start.isDisabled(), "Meet capture should require instructor consent");
   const input = prompt.locator("#prompt-subject-input");
   assert.equal(await input.inputValue(), "", "A new session should not reuse a stored subject");
   assert.equal(await input.getAttribute("placeholder"), "Enter lecture title…");
   assert.equal(await input.evaluate((element) => getComputedStyle(element, "::placeholder").fontWeight), "400");
   assert.equal(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
-  await prompt.getByRole("button", { name: "Edit subject" }).click();
+  const remove = prompt.getByRole("button", { name: "Delete lecture title" });
+  const save = prompt.getByRole("button", { name: "Save", exact: true });
+  const cancel = prompt.getByRole("button", { name: "Cancel", exact: true });
+  const draftTitle = subject || "Temporary Meet title";
+  assert(await remove.isHidden());
+  await input.click();
+  assert(await input.isEditable());
+  assert.deepEqual(await prompt.locator(".meet-prompt-subject-actions").getByRole("button").allTextContents(), ["Cancel", "Save"]);
   assert.notEqual(await input.evaluate((element) => getComputedStyle(element).caretColor), "rgba(0, 0, 0, 0)");
-  await input.fill(subject);
+  await input.fill(draftTitle);
   assert.equal(await input.evaluate((element) => getComputedStyle(element).fontWeight), "700");
-  await input.press("Enter");
+  await save.click();
+  await remove.waitFor();
+  assert.equal(await prompt.locator(".meet-prompt-field").getByRole("button").count(), 1);
+  assert.equal(await input.inputValue(), draftTitle);
+  assert.equal(await input.getAttribute("readonly"), "");
   assert(await start.isDisabled(), "Entering a subject should not substitute for consent");
   const consent = prompt.getByRole("checkbox");
+  await input.click();
+  assert(await remove.isHidden());
+  await input.fill("Unsaved subject");
   await consent.check();
+  assert(await start.isDisabled(), "Leaving the subject input should not save the draft");
+  await cancel.click();
+  await remove.waitFor();
+  assert.equal(await input.inputValue(), draftTitle);
+  await remove.click();
+  assert.equal(await input.inputValue(), "");
+  assert(await remove.isHidden());
+  assert(await consent.isChecked(), "Clearing the Meet title should preserve consent");
   assert(await start.isEnabled(), "Subject is optional once the instructor has consented");
+  if (subject) {
+    await input.press("Enter");
+    await input.fill(subject);
+    await input.press("Enter");
+    await remove.waitFor();
+    assert.equal(await input.inputValue(), subject);
+    assert.equal(await input.getAttribute("readonly"), "");
+    assert(!(await input.evaluate((element) => element.matches(":focus-visible"))));
+  }
   await consent.uncheck();
   assert(await start.isDisabled());
   await consent.check();
@@ -411,7 +443,7 @@ async function runSimulatedE2E() {
       await dismissPage.goto(meetPage.url(), { waitUntil: "domcontentloaded" });
       const prompt = dismissPage.locator("#jotdown-meet-prompt");
       await prompt.getByRole("button", { name: "Set Up Capture" }).click();
-      if (step === "permission") await prompt.getByRole("button", { name: "Continue" }).click();
+      if (step === "permission") await prompt.getByRole("button", { name: "Review Permission" }).click();
       await prompt.getByRole("button", { name: "Close popup" }).click();
       assert(await prompt.isHidden(), `Close should dismiss the Meet ${step} screen`);
       assert.equal(await dismissPage.evaluate(() => window.__simState.ccEnabled), false);
@@ -433,24 +465,66 @@ async function runSimulatedE2E() {
     assert(Math.abs(dashboardBounds.y - continueBounds.y) <= 1);
     await onboardingContinue.click();
     const captureSetup = setupPopup.getByRole("region", { name: "Lecture capture" });
-    const setupContinue = captureSetup.getByRole("button", { name: "Continue" });
+    const readyBanner = captureSetup.getByRole("status").filter({ hasText: "Ready to capture" });
+    assert.equal(await readyBanner.textContent(), "Ready to capture");
+    const meetingAddress = captureSetup.locator(".tab-details p");
+    assert.equal(await meetingAddress.textContent(), meetPage.url());
+    assert.equal(await meetingAddress.getAttribute("title"), meetPage.url());
+    const reviewPermission = captureSetup.getByRole("button", { name: "Review Permission" });
+    const permission = setupPopup.getByRole("region", { name: "Confirm capture permission" });
+    const permissionHeading = permission.getByRole("heading", { name: "Confirm capture permission" });
+    const popupStart = permission.getByRole("button", { name: "Start Capture" });
+    await reviewPermission.click();
+    await permissionHeading.waitFor();
+    assert.equal(await permission.locator(".capture-subject").count(), 0);
+    assert(await popupStart.isDisabled());
+    await permission.getByRole("button", { name: "Back" }).click();
     const titlePlaceholder = captureSetup.getByText("Enter lecture title…", { exact: true });
     assert.equal(await titlePlaceholder.evaluate((element) => getComputedStyle(element).fontWeight), "400");
-    await captureSetup.getByRole("button", { name: "Edit subject" }).click();
+    const deletePopupSubject = captureSetup.getByRole("button", { name: "Delete lecture title" });
+    assert(await deletePopupSubject.isHidden());
+    await titlePlaceholder.click();
     const popupSubject = captureSetup.getByPlaceholder("Enter lecture title…");
+    assert.deepEqual(await captureSetup.locator(".capture-subject-actions").getByRole("button").allTextContents(), ["Cancel", "Save"]);
     assert.equal(await popupSubject.inputValue(), "");
     assert.equal(await popupSubject.evaluate((element) => getComputedStyle(element, "::placeholder").fontWeight), "400");
     await popupSubject.fill("Explicit popup title");
     assert.equal(await popupSubject.evaluate((element) => getComputedStyle(element).fontWeight), "700");
-    await setupContinue.click();
-    const popupStart = setupPopup.getByRole("button", { name: "Start Capture" });
-    const permission = setupPopup.getByRole("region", { name: "Confirm capture permission" });
-    await permission.locator(".subject-pill").filter({ hasText: /^Explicit popup title$/ }).waitFor();
+    assert(await titlePlaceholder.isHidden());
+    assert(await reviewPermission.isDisabled());
+    await captureSetup.getByRole("button", { name: "Save", exact: true }).click();
+    const savedTitle = captureSetup.locator("strong.capture-subject-name").filter({ hasText: /^Explicit popup title$/ });
+    await deletePopupSubject.waitFor();
+    assert.equal(await captureSetup.locator(".capture-subject-actions").getByRole("button").count(), 1);
+    await savedTitle.click();
+    await popupSubject.fill("Unsaved popup title");
+    await captureSetup.getByRole("button", { name: "Cancel", exact: true }).click();
+    await savedTitle.waitFor();
+    await deletePopupSubject.click();
+    await titlePlaceholder.waitFor();
+    assert(await deletePopupSubject.isHidden());
+    await captureSetup.getByRole("button", { name: /^Edit lecture title/ }).press("Enter");
+    await popupSubject.fill("Explicit popup title");
+    await popupSubject.press("Enter");
+    await savedTitle.waitFor();
+    assert(!(await captureSetup.getByRole("button", { name: /^Edit lecture title/ }).evaluate(async (element) => {
+      await new Promise(requestAnimationFrame);
+      return element.matches(":focus-visible");
+    })));
+    await reviewPermission.click();
+    await permissionHeading.waitFor();
+    assert.equal(await permission.getByText("Explicit popup title", { exact: true }).count(), 0);
+    assert.equal(await permission.getByText("Review this one-session permission for", { exact: true }).count(), 0);
     assert.equal(await permission.getByRole("textbox").count(), 0);
-    await permission.getByText("“I’m capturing captions and shared slides with JotDown for personal study. The capture stays on my device.”", { exact: true }).waitFor();
+    await permission.getByText(permissionNotice, { exact: true }).waitFor();
     assert(await popupStart.isDisabled());
-    await setupPopup.getByRole("checkbox").check();
+    const popupConsent = permission.getByRole("checkbox");
+    await popupConsent.check();
     assert(await popupStart.isEnabled());
+    await popupConsent.uncheck();
+    assert(await popupStart.isDisabled());
+    await permission.getByRole("button", { name: "Back" }).click();
+    await savedTitle.waitFor();
     await setupPopup.close();
     await meetPage.bringToFront();
     // Opening the extension popup dismisses the Meet prompt in that tab.
@@ -583,9 +657,12 @@ async function runSimulatedE2E() {
     }
     const previousSlide = preview.getByRole("button", { name: "Previous", exact: true });
     const nextSlide = preview.getByRole("button", { name: "Next", exact: true });
-    const latestSlide = preview.getByRole("button", { name: "Latest Slide", exact: true });
+    const slideNav = preview.getByRole("navigation", { name: "Slide navigation" });
+    const latestSlide = slideNav.getByRole("button", { name: "Jump to Latest Slide", exact: true });
     assert(await previousSlide.isDisabled());
     assert(await nextSlide.isDisabled());
+    assert(await latestSlide.isDisabled());
+    assert.equal(await latestSlide.locator("svg").count(), 1);
     await previewButton.focus();
     await meetPage.keyboard.press("Tab");
     assert(await toolbarNotes.evaluate((element) =>
@@ -710,12 +787,21 @@ async function runSimulatedE2E() {
     assert(await preview.getByText(firstQuickNote, { exact: true }).isHidden());
     await nextSlide.click();
     await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
+    assert(await latestSlide.isDisabled());
+    await previousSlide.click();
+    await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
+    await latestSlide.hover();
+    await slideNav.getByText("Jump to Latest Slide", { exact: true }).waitFor();
     await latestSlide.click();
+    await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
+    assert(await latestSlide.isDisabled());
     await previewButton.click();
     assert(await preview.isHidden());
     const timerWhenClosed = await toolbar.locator("#jotdown-timer").textContent();
-    await toolbar.getByRole("button", { name: "Stop & Review", exact: true }).click();
-    await meetPage.getByRole("button", { name: "Keep capturing" }).click();
+    const leaveConfirmation = meetPage.getByRole("dialog", { name: "Leave this lecture?", exact: true });
+    await toolbar.getByRole("button", { name: "Save & Review", exact: true }).click();
+    await leaveConfirmation.getByText("Leaving will end capture. Your saved lecture will remain available for review.", { exact: true }).waitFor();
+    await leaveConfirmation.getByRole("button", { name: "Keep Capturing", exact: true }).click();
 
     const bookmarkNote = "Review the normality assumption.";
     await bookmarkButton.click();
@@ -882,13 +968,19 @@ async function runSimulatedE2E() {
     assert(Number(await metrics.nth(1).textContent()) > 0, "Recording popup did not receive the live word count");
 
     const editedSubject = "Database Systems";
-    await activePopup.getByRole("button", { name: "Edit subject" }).click();
+    const editActiveSubject = activePopup.getByRole("button", { name: "Edit subject" });
+    await editActiveSubject.click();
     const subjectInput = activePopup.getByRole("textbox", { name: "Subject" });
+    await subjectInput.fill("");
+    await activePopup.getByRole("button", { name: "Save", exact: true }).click();
+    await activePopup.locator("span.capture-subject-name").filter({ hasText: "Enter lecture title…" }).waitFor();
+    await editActiveSubject.click();
     await subjectInput.fill(editedSubject);
     await subjectInput.press("Enter");
     await activePopup.locator("strong.capture-subject-name").filter({ hasText: editedSubject }).waitFor();
-    await activePopup.getByRole("button", { name: "Stop & Review Lecture" }).click();
-    await meetPage.getByRole("button", { name: "Stop & review", exact: true }).click();
+    await activePopup.getByRole("button", { name: "Save & Review", exact: true }).click();
+    await leaveConfirmation.getByRole("button", { name: "Leave & Save", exact: true }).click();
+    await dashPage.getByRole("status").getByText("Lecture saved", { exact: true }).waitFor({ timeout: 8000 });
     await activePopup.close();
     await meetPage.waitForTimeout(1500);
 

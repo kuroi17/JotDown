@@ -703,9 +703,8 @@
 
   function isMeetCallEndedScreen() {
     if (!isMeetPage()) return false;
-    if (isInActiveMeetCall()) return false;
     try {
-      const buttons = document.querySelectorAll('button, [role="button"], a[role="button"]');
+      const buttons = isInActiveMeetCall() ? [] : document.querySelectorAll('button, [role="button"], a[role="button"]');
       for (const btn of buttons) {
         if (btn.closest("#jotdown-overlay-root")) continue;
         if (!isElementVisiblyRendered(btn, document)) continue;
@@ -724,12 +723,12 @@
         if (h.closest("#jotdown-overlay-root")) continue;
         if (!isElementVisiblyRendered(h, document)) continue;
         if (h.getAttribute("data-call-ended") === "true") return true;
-        const t = (h.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        const t = (h.textContent || "").replace(/’/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
         if (
           t.includes("you left the meeting") ||
           t.includes("you've left the meeting") ||
           t.includes("you left the call") ||
-          t.includes("the meeting has ended") ||
+          t.includes("meeting has ended") ||
           t.includes("call ended") ||
           t.includes("returning to home screen") ||
           t.includes("removed from the meeting")

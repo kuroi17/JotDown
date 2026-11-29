@@ -245,7 +245,6 @@ export function ConfirmModal({
   title,
   description,
   confirmLabel = "Delete",
-  confirmTone = "danger",
   showJot = false,
   onConfirm,
   onClose,
@@ -253,38 +252,29 @@ export function ConfirmModal({
   title: string;
   description: ReactNode;
   confirmLabel?: string;
-  confirmTone?: "danger" | "primary";
   showJot?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
   return (
     <Modal onClose={onClose} width="400px">
-      <div className="p-6">
+      <div className="dialog-content">
         {showJot && <JotMascot mood="delete" />}
-        <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-        <div className="mt-2 text-xs text-slate-600 leading-relaxed">{description}</div>
-        <div className="mt-6 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-          >
+        <h3 className="dialog-title">{title}</h3>
+        <div className="dialog-description">{description}</div>
+        <div className="modal-actions">
+          <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={() => {
               onConfirm();
               onClose();
             }}
-            className={cx(
-              "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white transition-all cursor-pointer shadow-xs",
-              confirmTone === "danger" ? "bg-red-600 hover:bg-red-700" : "bg-slate-900 hover:bg-slate-800",
-            )}
           >
             {confirmLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </Modal>
@@ -313,32 +303,24 @@ export function RenameModal({
           }
           onClose();
         }}
-        className="p-6"
+        className="dialog-content"
       >
-        <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-        <p className="mt-1 text-xs text-slate-500">Enter a new name.</p>
+        <h3 className="dialog-title">{title}</h3>
+        <p className="dialog-description">Enter a new name.</p>
         <input
           type="text"
           value={val}
           onChange={(e) => setVal(e.target.value)}
-          className="mt-3.5 w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+          className="dialog-field"
           autoFocus
         />
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-          >
+        <div className="modal-actions">
+          <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!val.trim() || val.trim() === initialValue}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shadow-xs"
-          >
+          </Button>
+          <Button type="submit" disabled={!val.trim() || val.trim() === initialValue}>
             Save
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
@@ -681,33 +663,25 @@ export function LinkModal({
           if (url.trim()) onSave(url.trim());
           onClose();
         }}
-        className="p-5"
+        className="dialog-content"
       >
-        <h3 className="text-sm font-semibold text-slate-900">Insert Link</h3>
-        <p className="mt-1 text-xs text-slate-500">Paste or type destination address.</p>
+        <h3 className="dialog-title">Insert Link</h3>
+        <p className="dialog-description">Paste or type destination address.</p>
         <input
           type="url"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           placeholder="https://..."
-          className="mt-3.5 w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+          className="dialog-field"
           autoFocus
         />
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
+        <div className="modal-actions">
+          <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!url.trim()}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-xs"
-          >
+          </Button>
+          <Button type="submit" disabled={!url.trim()}>
             Add Link
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>

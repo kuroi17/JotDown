@@ -172,7 +172,8 @@
   }
 
   async function commitSlide(imageDataUrl, luma) {
-    if (!activeLectureId) return;
+    const lectureId = activeLectureId;
+    if (!lectureId) return;
 
     lastSlideCommitTime = Date.now();
 
@@ -189,11 +190,12 @@
 
     const res = await sendBgMessage({
       action: "CAPTURE_SLIDE",
-      lectureId: activeLectureId,
+      lectureId,
       imageDataUrl,
       time: formatTime(seconds),
     });
 
+    if (activeLectureId !== lectureId) return;
     if (res && res.status === "saved") {
       slideCount = res.slideNumber;
       activeSlideId = res.slideId;
@@ -621,8 +623,9 @@
     if (title.textContent !== nextTitle) title.textContent = nextTitle;
     if (slideChanged) panel.querySelector(".live-preview-body").scrollTop = 0;
     shadowRoot.getElementById("jotdown-preview-previous").disabled = result.index <= 0;
-    shadowRoot.getElementById("jotdown-preview-next").disabled = result.index >= result.total - 1;
-    shadowRoot.getElementById("jotdown-preview-latest").disabled = !slide || livePreviewIndex === null;
+    const atLatestSlide = result.index >= result.total - 1;
+    shadowRoot.getElementById("jotdown-preview-next").disabled = atLatestSlide;
+    shadowRoot.getElementById("jotdown-preview-latest").disabled = !slide || atLatestSlide;
     if (slide?.imageDataUrl) {
       if (image.getAttribute("src") !== slide.imageDataUrl) image.src = slide.imageDataUrl;
       image.hidden = false;
@@ -706,7 +709,7 @@
           ${recordingAction("btn-quick-note", "Notes", "notes", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${!activeSlideId ? "disabled" : ""}`)}
           ${recordingAction("btn-bookmark", "Bookmark", "bookmark", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${isPaused || slideCount === 0 ? "disabled" : ""}`)}
           ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause")}
-          ${recordingAction("btn-stop", "Stop & Review", "stop")}
+          ${recordingAction("btn-stop", "Save & Review", "stop")}
         </div>
 
         <div id="jotdown-recording-entry-popup" class="recording-entry-popup" role="dialog" aria-labelledby="jotdown-recording-entry-title" hidden>
@@ -751,7 +754,6 @@
       <section id="jotdown-live-preview" class="live-preview" aria-labelledby="jotdown-preview-title" hidden>
         <header class="live-preview-header">
           <h2 id="jotdown-preview-title">Live Preview</h2>
-          <button type="button" id="jotdown-preview-latest" class="live-preview-latest" disabled>Latest Slide</button>
           <button type="button" id="jotdown-preview-close" class="live-preview-close" aria-label="Close Live Preview">
             ${meetPromptIcon('<path d="m6 6 12 12M6 18 18 6"/>', 14)}
           </button>
@@ -761,9 +763,17 @@
             ${meetPromptIcon('<path d="m15 6-6 6 6 6"/>', 12)} Previous
           </button>
           <h3 class="live-preview-slide" aria-live="polite">No slides yet</h3>
-          <button type="button" id="jotdown-preview-next" disabled>
-            Next ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
-          </button>
+          <div class="live-preview-nav-end">
+            <button type="button" id="jotdown-preview-next" disabled>
+              Next ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
+            </button>
+            <span class="toolbar-action">
+              <button type="button" id="jotdown-preview-latest" class="live-preview-latest" aria-label="Jump to Latest Slide" disabled>
+                ${meetPromptIcon('<path d="m7 6 9 6-9 6zM19 5v14"/>', 14)}
+              </button>
+              <span class="toolbar-tooltip" aria-hidden="true">Jump to Latest Slide</span>
+            </span>
+          </div>
         </nav>
         <div class="live-preview-content">
           <div class="live-preview-body">
@@ -1155,8 +1165,29 @@
     callEndCheckTimers = [];
   }
 
+  function warnBeforeLeavingCapture(event) {
+    if (!isCapturing || isFinishingCapture) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function flushCaptureCaptions() {
+    if (!isCapturing) return;
+    try {
+      captionScraper.scanMeetCaptions();
+    } catch {}
+    captionScraper.flushAllPendingCaptions();
+  }
+
+  function onCaptureVisibilityChange() {
+    if (document.hidden) flushCaptureCaptions();
+  }
+
   function detachMeetLeaveListener() {
     clearCallEndCheckTimers();
+    window.removeEventListener("beforeunload", warnBeforeLeavingCapture);
+    window.removeEventListener("pagehide", flushCaptureCaptions);
+    document.removeEventListener("visibilitychange", onCaptureVisibilityChange);
     if (callEndWatchTimer !== null) {
       window.clearInterval(callEndWatchTimer);
       callEndWatchTimer = null;
@@ -1198,7 +1229,7 @@
       for (const delay of isFinalHostChoice ? [350, 900] : [550, 1200, 2200]) {
         const tid = window.setTimeout(() => {
           if (!isCapturing || isFinishingCapture) return;
-          if (isFinalHostChoice || !isInActiveMeetCall() || isMeetCallEndedScreen() || (capturedMeetRoomCode && getMeetRoomCode() !== capturedMeetRoomCode)) {
+          if (!checkIfCallEnded() && !isInActiveMeetCall()) {
             void finishCaptureAndOpenDashboard();
           }
         }, delay);
@@ -1206,8 +1237,23 @@
       }
     };
 
+    window.addEventListener("beforeunload", warnBeforeLeavingCapture);
+    window.addEventListener("pagehide", flushCaptureCaptions);
+    document.addEventListener("visibilitychange", onCaptureVisibilityChange);
     document.addEventListener("click", meetLeaveClickHandler, true);
     callEndWatchTimer = window.setInterval(checkIfCallEnded, 1000);
+  }
+
+  async function saveCaptureAndOpenReview(lectureId, duration) {
+    const saved = await sendBgMessage({ action: "STOP_CAPTURE_SESSION", lectureId, duration });
+    if (saved?.status === "inactive") return;
+    if (saved?.status !== "stopped" || !saved.lectureId) {
+      showToast("Could not save the lecture.");
+      return;
+    }
+    if (saved.reviewOpened === false) {
+      showToast("Lecture saved. Open the dashboard to review it.");
+    }
   }
 
   async function finishCaptureAndOpenDashboard() {
@@ -1224,9 +1270,7 @@
           await commitSlide(finalFrame.getDataUrl(), finalFrame.luma).catch(() => {});
         }
       }
-      try {
-        captionScraper.scanMeetCaptions();
-      } catch {}
+      flushCaptureCaptions();
 
       // Flush final slide's local audio clip into IndexedDB before stopping the session
       await localAudio.stopLocalTabAudioCapture();
@@ -1250,16 +1294,7 @@
       renderPill();
 
       if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-        await sendBgMessage({
-          action: "STOP_CAPTURE_SESSION",
-          lectureId: finalLectureId,
-          duration: finalDuration,
-        });
-        await sendBgMessage({
-          action: "OPEN_DASHBOARD",
-          afterCapture: true,
-          lectureId: finalLectureId,
-        });
+        await saveCaptureAndOpenReview(finalLectureId, finalDuration);
       } else {
         localStorage.removeItem("jotdown-extension-state");
         window.open("/index.html?captured=1", "_blank");
@@ -1288,14 +1323,12 @@
 
     slot.innerHTML = `
       <div id="confirm-backdrop" class="modal-backdrop">
-        <div class="confirm-modal">
-          <h3 class="modal-title">Stop capture?</h3>
-          <p class="modal-body">
-            No more captions or slides will be captured. What you've captured stays on this device for review.
-          </p>
+        <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="jotdown-exit-title" aria-describedby="jotdown-exit-description">
+          <h3 class="modal-title" id="jotdown-exit-title">Leave this lecture?</h3>
+          <p class="modal-body" id="jotdown-exit-description">Leaving will end capture. Your saved lecture will remain available for review.</p>
           <div class="modal-actions">
-            <button id="modal-btn-keep" class="modal-btn-cancel">Keep capturing</button>
-            <button id="modal-btn-confirm" class="modal-btn-stop">Stop & review</button>
+            <button id="modal-btn-keep" class="modal-btn-cancel">Keep Capturing</button>
+            <button id="modal-btn-confirm" class="modal-btn-stop">Leave &amp; Save</button>
           </div>
         </div>
       </div>
@@ -1418,19 +1451,7 @@
                 const elapsed = result.startTime
                   ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
                   : 0;
-                sendBgMessage({
-                  action: "STOP_CAPTURE_SESSION",
-                  lectureId: result.activeLectureId,
-                  duration: formatTime(elapsed),
-                })
-                  .then(() =>
-                    sendBgMessage({
-                      action: "OPEN_DASHBOARD",
-                      afterCapture: true,
-                      lectureId: result.activeLectureId,
-                    })
-                  )
-                  .catch(() => {});
+                void saveCaptureAndOpenReview(result.activeLectureId, formatTime(elapsed));
                 return;
               }
               isCapturing = true;

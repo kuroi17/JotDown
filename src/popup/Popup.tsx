@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, VideoOff, X } from "lucide-react";
+import { Check, Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, Trash2, VideoOff, X } from "lucide-react";
 import JotMascot, { type JotMood } from "../components/JotMascot";
 import meetIcon from "./google-meet.png";
 
 const SUBJECT_PLACEHOLDER = "Enter lecture title…";
 const MEET_REQUIRED = "Open an active Google Meet tab to start capture.";
 const CAPTURE_START_ERROR = "Could not start capture. Refresh the Meet tab and try again.";
-const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study. The capture stays on my device.";
+const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
 
 type CaptureState = {
   isCapturing?: boolean;
@@ -48,7 +48,8 @@ export default function Popup() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [setupSubject, setSetupSubject] = useState("");
   const [subjectDraft, setSubjectDraft] = useState<string | null>(null);
-  const editSubjectButton = useRef<HTMLButtonElement>(null);
+  const [subjectSaving, setSubjectSaving] = useState(false);
+  const subjectEditTrigger = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -133,8 +134,8 @@ export default function Popup() {
     ? recordingUrl
     : roomCode ? `https://meet.google.com/${roomCode}` : "meet.google.com";
   const subject = isActive ? state?.subject || "" : setupSubject;
-  const subjectLabel = subject || (isActive ? "Untitled lecture" : SUBJECT_PLACEHOLDER);
-  const SubjectDisplay = subject || isActive ? "strong" : "span";
+  const subjectLabel = subject || SUBJECT_PLACEHOLDER;
+  const SubjectDisplay = subject ? "strong" : "span";
   const showingOnboarding = !isActive && !onboardingComplete;
   const showingPermission = permissionOpen && !isActive;
   const savedLecture = Boolean(tab && !isMeet && !isActive && state?.lastCompletedLectureId);
@@ -184,30 +185,39 @@ export default function Popup() {
       .catch(() => setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect."));
   }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, state?.whisperMode]);
 
-  async function saveActiveSubject(subject: string) {
-    setError("");
-    try {
-      const result = await chrome.runtime.sendMessage({
-        action: "UPDATE_ACTIVE_CAPTURE_SUBJECT",
-        lectureId: state?.activeLectureId,
-        subject,
-      });
-      if (result?.status !== "saved") throw new Error("Subject update failed");
-    } catch {
-      setError("Could not save your changes. Try again.");
-    }
+  function closeSubjectEditor() {
+    setSubjectDraft(null);
+    window.requestAnimationFrame(() => subjectEditTrigger.current?.focus());
   }
 
-  function commitSubject() {
-    if (subjectDraft === null) return;
+  async function commitSubject() {
+    if (subjectDraft === null || subjectSaving) return;
     const cleaned = subjectDraft.trim();
+    if (!isActive) {
+      setSetupSubject(cleaned);
+    } else if (cleaned !== subject) {
+      setSubjectSaving(true);
+      setError("");
+      try {
+        const result = await chrome.runtime.sendMessage({
+          action: "UPDATE_ACTIVE_CAPTURE_SUBJECT",
+          lectureId: state?.activeLectureId,
+          subject: cleaned,
+        });
+        if (result?.status !== "saved") throw new Error("Subject update failed");
+      } catch {
+        setError("Could not save your changes. Try again.");
+        return;
+      } finally {
+        setSubjectSaving(false);
+      }
+    }
     setSubjectDraft(null);
-    if (!isActive) setSetupSubject(cleaned);
-    else if (cleaned && cleaned !== subject) void saveActiveSubject(cleaned);
   }
 
   function resetPermission(open: boolean) {
     window.clearTimeout(feedbackTimer.current);
+    setSubjectDraft(null);
     setCopied(false);
     setError("");
     setConsentChecked(false);
@@ -273,7 +283,7 @@ export default function Popup() {
       if (result?.status !== "shown") throw new Error("Stop confirmation unavailable");
       window.close();
     } catch {
-      setError("Could not open the stop confirmation. Use Stop & Review in Google Meet.");
+      setError("Could not open the save confirmation. Use Save & Review in Google Meet.");
     } finally {
       setBusy(false);
     }
@@ -304,33 +314,67 @@ export default function Popup() {
   if (busy) mood = "processing";
   if (error) mood = "error";
 
+  const subjectDisplay = (
+    <SubjectDisplay className="capture-subject-name" title={subjectLabel}>
+      {subjectLabel}
+    </SubjectDisplay>
+  );
   const subjectField = (
-    <div className="capture-subject" onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) commitSubject();
-    }}>
+    <div className="capture-subject">
       <div>
-        <label htmlFor={subjectDraft !== null ? "popup-subject" : undefined}>Subject</label>
-        {subjectDraft === null ? <SubjectDisplay className="capture-subject-name" title={subjectLabel}>{subjectLabel}</SubjectDisplay> : (
+        <label htmlFor={subjectDraft !== null || !isActive ? "popup-subject" : undefined}>Subject</label>
+        {subjectDraft !== null ? (
           <input
             id="popup-subject"
             className="capture-subject-name"
             placeholder={SUBJECT_PLACEHOLDER}
             autoFocus
+            readOnly={subjectSaving}
             value={subjectDraft}
             onChange={(event) => setSubjectDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
               event.preventDefault();
-              if (event.key === "Enter") commitSubject();
-              else setSubjectDraft(null);
-              editSubjectButton.current?.focus();
+              if (subjectSaving) return;
+              if (event.key === "Enter") void commitSubject();
+              else closeSubjectEditor();
             }}
           />
+        ) : isActive ? subjectDisplay : (
+          <button
+            id="popup-subject"
+            ref={subjectEditTrigger}
+            className="capture-subject-trigger"
+            type="button"
+            disabled={busy}
+            aria-label={`Edit lecture title. ${subjectLabel}`}
+            onClick={() => setSubjectDraft(subject)}
+          >
+            {subjectDisplay}
+          </button>
         )}
       </div>
-      <button type="button" ref={editSubjectButton} className="popup-text-button edit-subject" onClick={() => subjectDraft === null ? setSubjectDraft(subject) : commitSubject()} aria-label="Edit subject" aria-pressed={subjectDraft !== null}>
-        <Pencil size={15} aria-hidden="true" /> Edit
-      </button>
+      {(subjectDraft !== null || subject || isActive) && (
+        <div className="capture-subject-actions">
+          {subjectDraft !== null ? (
+            <>
+              <button type="button" className="popup-secondary" disabled={subjectSaving} onClick={closeSubjectEditor}>Cancel</button>
+              <button type="button" className="popup-primary" disabled={subjectSaving} onClick={commitSubject}>Save</button>
+            </>
+          ) : isActive ? (
+            <button type="button" ref={subjectEditTrigger} className="popup-text-button edit-subject" disabled={busy} onClick={() => setSubjectDraft(subject)} aria-label="Edit subject">
+              <Pencil size={15} aria-hidden="true" /> Edit
+            </button>
+          ) : (
+            <button type="button" className="popup-text-button" disabled={busy} aria-label="Delete lecture title" title="Delete lecture title" onClick={(event) => {
+              setSetupSubject("");
+              if (event.detail === 0) closeSubjectEditor();
+            }}>
+              <Trash2 size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -382,7 +426,7 @@ export default function Popup() {
               <ExternalLink size={17} aria-hidden="true" /> Dashboard
             </button>
             <button type="button" className="popup-primary" onClick={requestStopCapture} disabled={busy}>
-              <Square size={15} fill="currentColor" aria-hidden="true" /> Stop &amp; Review Lecture
+              <Square size={15} fill="currentColor" aria-hidden="true" /> Save &amp; Review
             </button>
           </div>
         </section>
@@ -424,11 +468,7 @@ export default function Popup() {
         </section>
       ) : showingPermission ? (
         <section className="popup-permission" aria-labelledby="permission-title">
-          <div className="popup-intro">
-            <h2 id="permission-title">Confirm capture permission</h2>
-            <p>Review this one-session permission for</p>
-            <strong className="subject-pill" title={setupSubject || undefined}>{setupSubject || "this lecture"}</strong>
-          </div>
+          <h2 className="popup-intro" id="permission-title">Confirm capture permission</h2>
           <label className="permission-confirmation">
             <input type="checkbox" checked={consentChecked} disabled={busy} onChange={(event) => setConsentChecked(event.target.checked)} />
             <span>The instructor has allowed capture for personal study.</span>
@@ -451,17 +491,17 @@ export default function Popup() {
         </section>
       ) : (
         <section className="popup-capture" aria-label="Lecture capture">
-          <div className="capture-banner" data-state={!isMeet && !savedLecture ? "waiting" : "ready"} role="status">
-            {(isMeet || savedLecture) && (
+          <div className="capture-banner" data-state={isMeet ? "ready" : savedLecture ? "saved" : "waiting"} role="status">
+            {savedLecture && (
               <span className="capture-ready-icon"><Check size={15} aria-hidden="true" /></span>
             )}
             <div>
               <h2>{savedLecture ? "Lecture saved" : isMeet ? "Ready to capture" : tab ? "Waiting for Google Meet" : "Checking active tab"}</h2>
-              <p>{savedLecture
-                  ? "Your last capture is ready in the dashboard."
-                  : isMeet
-                    ? "Auto-enabled captions with smart transcription."
+              {!isMeet && (
+                <p>{savedLecture
+                    ? "Your last capture is ready in the dashboard."
                     : tab ? MEET_REQUIRED : "Looking for an open Google Meet tab."}</p>
+              )}
             </div>
           </div>
 
@@ -484,8 +524,8 @@ export default function Popup() {
 
           <div className="setup-actions">
             <button type="button" className="popup-secondary" disabled={busy} onClick={backToOnboarding}>Back</button>
-            <button type="button" className="popup-primary" disabled={busy || !isMeet} onClick={() => { commitSubject(); resetPermission(true); }}>
-              Continue <ChevronRight size={20} aria-hidden="true" />
+            <button type="button" className="popup-primary" disabled={busy || !isMeet || subjectDraft !== null} onClick={() => resetPermission(true)}>
+              Review Permission
             </button>
           </div>
         </section>

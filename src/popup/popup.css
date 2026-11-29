@@ -161,26 +161,11 @@ button:focus-visible, input:focus-visible {
 .popup-secondary:disabled { color: #66697d; background: #f7f6fb; }
 .popup-primary svg, .dashboard-link svg { flex: none; }
 
-.subject-pill {
-  display: inline-block;
-  max-width: 100%;
-  margin-top: 4px;
-  padding: 3px 14px;
-  border-radius: 99px;
-  background: var(--popup-pill-surface);
-  color: var(--popup-accent);
-  font-size: var(--popup-subheading-size);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: top;
-  white-space: nowrap;
-}
+.popup-permission { display: grid; gap: var(--permission-gap); }
 .permission-confirmation {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-top: var(--permission-gap);
-  padding-inline: 7px;
   cursor: pointer;
 }
 .permission-confirmation input {
@@ -193,7 +178,6 @@ button:focus-visible, input:focus-visible {
 .permission-notice {
   display: grid;
   gap: 5px;
-  margin-top: var(--permission-gap);
   padding: 10px 14px 8px;
   border-radius: 14px;
   background: var(--popup-lavender);
@@ -208,7 +192,7 @@ button:focus-visible, input:focus-visible {
 }
 .setup-actions { display: grid; gap: 10px; grid-template-columns: 1fr 1.3fr; }
 .onboarding-actions { grid-template-columns: 1fr 1fr; margin-top: var(--popup-gap); }
-.permission-actions { grid-template-columns: 1fr 1.76fr; margin-top: calc(var(--permission-gap) + 5px); }
+.permission-actions { grid-template-columns: 1fr 1.76fr; }
 .popup-text-button {
   display: inline-flex;
   align-items: center;
@@ -235,6 +219,12 @@ button:focus-visible, input:focus-visible {
 }
 .capture-banner[data-state="waiting"] { background: var(--popup-lavender); }
 .capture-banner h2 { margin-bottom: 3px; font-size: 18px; letter-spacing: -0.025em; }
+.capture-banner[data-state="ready"] {
+  justify-content: center;
+  background: transparent;
+  text-align: center;
+}
+.capture-banner[data-state="ready"] h2 { margin-block: 0; }
 .capture-ready-icon {
   display: grid;
   flex: none;
@@ -276,6 +266,8 @@ button:focus-visible, input:focus-visible {
 .tab-details { min-height: 51px; padding: 5px 6px; gap: 12px; }
 .tab-details > :first-child { flex: none; }
 .tab-details > div { min-width: 0; }
+.popup-capture .tab-details { padding-inline-end: 0; }
+.popup-capture .tab-details > div { flex: 1; }
 .tab-details strong, .tab-details p {
   display: block;
   overflow: hidden;
@@ -285,8 +277,33 @@ button:focus-visible, input:focus-visible {
 .tab-details p, .capture-subject label { color: #5d627f; font-size: var(--popup-description-size); }
 .capture-subject { align-items: flex-end; }
 .tab-details + .capture-subject { border-top: 1px solid var(--popup-line); padding-top: 7px; }
-.capture-subject > div { min-width: 0; flex: 1; }
+.capture-subject > div:first-child { min-width: 0; flex: 1; }
+.capture-subject-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  color: var(--popup-accent);
+}
+.capture-subject-actions :is(.popup-primary, .popup-secondary) {
+  width: auto;
+  min-height: 29px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: var(--popup-description-size);
+}
 .capture-subject label { display: block; line-height: 1.25; }
+.popup-capture .capture-subject label { font-weight: 720; }
+.capture-subject-trigger {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: text;
+}
 .capture-subject-name {
   display: block;
   width: 100%;
@@ -307,8 +324,10 @@ input.capture-subject-name:read-write {
   caret-color: var(--popup-accent);
 }
 span.capture-subject-name,
-input.capture-subject-name::placeholder { font-weight: 400; }
-.edit-subject { flex: none; color: var(--popup-accent); margin: 0 -3px -3px 0; }
+input.capture-subject-name::placeholder {
+  color: #686c79;
+  font-weight: 400;
+}
 .edit-subject:hover { background: transparent; }
 
 .dashboard-link {
@@ -324,7 +343,9 @@ input.capture-subject-name::placeholder { font-weight: 400; }
   background: #fff0f1;
   color: #8c1d33;
 }
-.popup-capture .popup-error, .popup-recording .popup-error { margin-block: 0; }
+:is(.popup-capture, .popup-recording, .popup-permission) .popup-error { margin-block: 0; }
+.popup-capture .setup-actions { grid-template-columns: 1fr minmax(max-content, 1.3fr); }
+.popup-capture .setup-actions .popup-primary { padding-inline: 24px; }
 
 .popup[data-view="recording"] .popup-mascot {
   block-size: calc(var(--popup-mascot-height) - 36px);

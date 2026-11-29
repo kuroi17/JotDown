@@ -351,7 +351,6 @@ export function LibraryPage({
             showJot
             description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
             confirmLabel="Delete"
-            confirmTone="danger"
             onClose={() => setDeleteLectureTarget(null)}
             onConfirm={() => confirmDeleteLecture(deleteLectureTarget)}
           />
@@ -373,7 +372,6 @@ export function LibraryPage({
                 : `Delete empty folder “${deleteFolderTarget.name}”?`
             }
             confirmLabel="Delete"
-            confirmTone="danger"
             onClose={() => setDeleteFolderTarget(null)}
             onConfirm={() => confirmDeleteFolder(deleteFolderTarget)}
           />
@@ -560,7 +558,6 @@ export function LibraryPage({
           showJot
           description={`Are you sure you want to delete “${deleteLectureTarget.title}”? You can undo this action.`}
           confirmLabel="Delete"
-          confirmTone="danger"
           onClose={() => setDeleteLectureTarget(null)}
           onConfirm={() => confirmDeleteLecture(deleteLectureTarget)}
         />
@@ -582,7 +579,6 @@ export function LibraryPage({
               : `Delete empty folder “${deleteFolderTarget.name}”?`
           }
           confirmLabel="Delete"
-          confirmTone="danger"
           onClose={() => setDeleteFolderTarget(null)}
           onConfirm={() => confirmDeleteFolder(deleteFolderTarget)}
         />
