@@ -1114,7 +1114,7 @@
   align-items: center;
   gap: 13px;
   color: #858697;
-  font-size: 9px;
+  font-size: 15px;
 }
 .review-context-bar > button {
   height: 31px;
@@ -1126,7 +1126,7 @@
   border-radius: 8px;
   color: var(--navy);
   background: white;
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 700;
 }
 .review-context-bar > span {

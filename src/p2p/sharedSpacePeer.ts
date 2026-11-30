@@ -55,6 +55,8 @@ export type TransferProgress = {
 };
 
 type WireMessage =
+  | { type: "CLAIM_LECTURE"; code: string }
+  | { type: "CLAIM_REJECTED"; code: string }
   | {
       type: "HELLO";
       name: string;
@@ -281,6 +283,7 @@ export type SharedSpaceCallbacks = {
   onStatusChange: (status: "connecting" | "ready" | "error", detail?: string) => void;
   onCodeChange: (code: string) => void;
   onPeersChange: (peers: ConnectedPeer[]) => void;
+  onClaimRejected?: (code: string) => void;
   onIncomingRequest: (req: IncomingLectureRequest) => void;
   onRequestCanceled: (requestId: string) => void;
   onRequestNudged: (requestId: string, fromName: string) => void;
@@ -312,6 +315,7 @@ export class SharedSpacePeerManager {
   private localName: string;
   private localCode: string;
   private localCatalog: PeerLectureSummary[] = [];
+  private offer?: { code: string; expiresAt: number; send: (peer: ConnectedPeer) => void };
   private destroyed = false;
 
   constructor(
@@ -442,6 +446,24 @@ export class SharedSpacePeerManager {
 
   private handleWireMessage(fromPeerId: string, msg: WireMessage) {
     if (!msg || typeof msg !== "object" || !("type" in msg)) return;
+
+    if (msg.type === "CLAIM_LECTURE") {
+      const offer = this.offer;
+      const peer = this.peers.get(fromPeerId);
+      if (offer && peer && offer.expiresAt > Date.now() && offer.code === msg.code) {
+        this.offer = undefined;
+        offer.send(peer);
+      } else {
+        this.connections.get(fromPeerId)?.send({ type: "CLAIM_REJECTED", code: msg.code });
+      }
+      return;
+    }
+    if (msg.type === "CLAIM_REJECTED") {
+      if (typeof msg.code === "string" && msg.code.startsWith(peerIdToCode(fromPeerId) + "-")) {
+        this.callbacks.onClaimRejected?.(msg.code);
+      }
+      return;
+    }
 
     if (msg.type === "HELLO") {
       const existing = this.peers.get(fromPeerId);
@@ -576,6 +598,35 @@ export class SharedSpacePeerManager {
     this.localCatalog = catalog;
     for (const conn of this.connections.values()) {
       this.sendHello(conn);
+    }
+  }
+
+  public offerLecture(send: (peer: ConnectedPeer) => void) {
+    const bytes = crypto.getRandomValues(new Uint8Array(4));
+    const suffix = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const code = `${this.localCode}-${suffix}`;
+    const expiresAt = Date.now() + 300_000;
+    this.offer = { code, expiresAt, send };
+    return { code, expiresAt };
+  }
+
+  public cancelOffer() {
+    this.offer = undefined;
+  }
+
+  public async claimLecture(raw: string) {
+    const code = raw.trim().toUpperCase();
+    const match = /^(JOT-\d{4})-[0-9A-F]{8}$/.exec(code);
+    if (!match) return { ok: false, error: "Enter the full lecture code, e.g. JOT-4826-A17C90BE." };
+    const result = await this.connectToCode(match[1]);
+    if (!result.ok || !result.peerId) return result;
+    const conn = this.connections.get(result.peerId);
+    if (!conn?.open) return { ok: false, error: "Connection closed. Enter the code again." };
+    try {
+      conn.send({ type: "CLAIM_LECTURE", code } satisfies WireMessage);
+      return result;
+    } catch {
+      return { ok: false, error: "Could not request this lecture. Try again." };
     }
   }
 

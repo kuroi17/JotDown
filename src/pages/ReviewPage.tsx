@@ -1,3 +1,4 @@
+import ListenMode from "../components/ListenMode";
 import { useEffect, useRef, useState } from "react";
 import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "../ai/localPolisher";
 import {
@@ -595,9 +596,10 @@ export function ReviewPage({
             <div>
               <h2>{slide.title || `Slide ${slide.number}`}</h2>
             </div>
-            <Badge tone="neutral">
-              <Clock3 size={13} /> {slide.time}
-            </Badge>
+            <div className="listen-header-actions">
+              <ListenMode lecture={lecture} slideId={slide.id} />
+              <Badge tone="neutral"><Clock3 size={13} /> {slide.time}</Badge>
+            </div>
           </div>
           <SlideArtwork slide={slide} />
           <div className="slide-controls">
