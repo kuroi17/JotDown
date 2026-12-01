@@ -259,27 +259,53 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   const hallMatch = bgSrc.match(
     /const WHISPER_SILENCE_HALLUCINATION_RE[\s\S]*?function isWhisperHallucination\(raw\) \{[\s\S]*?\n\}/,
   );
-  assert(hallMatch, "Could not extract isWhisperHallucination from public/background.js");
+  assert(
+    hallMatch,
+    "Could not extract isWhisperHallucination from public/background.js",
+  );
   const isWhisperHallucination = new Function(
     hallMatch[0] + "; return isWhisperHallucination;",
   )();
-  for (const bad of ["you", "You.", "you you", "Thank you.", "Thanks for watching!", "[BLANK_AUDIO]", "uh", "you you you you"]) {
-    assert.equal(isWhisperHallucination(bad), true, `Expected "${bad}" to be rejected as Whisper silence hallucination`);
+  for (const bad of [
+    "you",
+    "You.",
+    "you you",
+    "Thank you.",
+    "Thanks for watching!",
+    "[BLANK_AUDIO]",
+    "uh",
+    "you you you you",
+  ]) {
+    assert.equal(
+      isWhisperHallucination(bad),
+      true,
+      `Expected "${bad}" to be rejected as Whisper silence hallucination`,
+    );
   }
   for (const good of [
     "Dito sa DOM tree makikita natin kung paano binabasa ng browser ang HTML.",
     "Explain inferential statistics and differentiate test types.",
   ]) {
-    assert.equal(isWhisperHallucination(good), false, `Expected real lecture sentence "${good}" to pass`);
+    assert.equal(
+      isWhisperHallucination(good),
+      false,
+      `Expected real lecture sentence "${good}" to pass`,
+    );
   }
 
-  const whisperWorkerSrc = fs.readFileSync(path.join(ROOT, "src/ai/whisperWorker.ts"), "utf8");
+  const whisperWorkerSrc = fs.readFileSync(
+    path.join(ROOT, "src/ai/whisperWorker.ts"),
+    "utf8",
+  );
   assert(
     whisperWorkerSrc.includes("computeRms(req.samples) < MIN_SPEECH_RMS") &&
       whisperWorkerSrc.includes("isSilenceHallucination"),
     "whisperWorker.ts must guard against silent audio RMS and silence hallucinations",
   );
-  const offscreenSrc = fs.readFileSync(path.join(ROOT, "src/offscreen/offscreen.ts"), "utf8");
+  const offscreenSrc = fs.readFileSync(
+    path.join(ROOT, "src/offscreen/offscreen.ts"),
+    "utf8",
+  );
   assert(
     !offscreenSrc.includes('check.reason !== "captions-missing"') &&
       offscreenSrc.includes("OFFSCREEN_ENQUEUE_SAVED_SLIDE") &&
@@ -301,16 +327,23 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     "src/pages/LibraryPage.tsx",
   ]);
   assert(
-    /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(appSrc) &&
+    /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(
+      appSrc,
+    ) &&
       appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
       appSrc.includes("saveWhisperComparison") &&
       appSrc.includes("Retry Local Transcription") &&
       !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
       appSrc.includes("document.title = safePdfTitle") &&
-      appSrc.includes("formatSlideHeading"),
+      appSrc.includes("formatSlideHeading") &&
+      appSrc.includes("★ Bookmarked") &&
+      appSrc.includes("getSlideQuickNotes"),
     "Lecture Review must compare audio with captions, offer a retry, apply Appearance to the raw transcript, and use unified lecture exports",
   );
-  const popupSrc = fs.readFileSync(path.join(ROOT, "src/popup/Popup.tsx"), "utf8");
+  const popupSrc = fs.readFileSync(
+    path.join(ROOT, "src/popup/Popup.tsx"),
+    "utf8",
+  );
   assert(
     popupSrc.includes("START_AUDIO_FALLBACK"),
     "Popup.tsx must auto-attach Whisper tab audio when opened during an active Workflow 1 recording",
@@ -321,15 +354,28 @@ test("Whisper comparison requires matching context and preserves original captio
   const from = bgSrc.indexOf("function captionTokens(");
   const to = bgSrc.indexOf("function toggleMeetBackgroundKeepAlive(", from);
   assert(from >= 0 && to > from);
-  const compare = new Function(bgSrc.slice(from, to) + "return compareMeetCaptions;")();
+  const compare = new Function(
+    bgSrc.slice(from, to) + "return compareMeetCaptions;",
+  )();
   const text = "We are going to estimatte the population mean.";
   const original = { id: "one", time: "00:03", speaker: "Instructor", text };
   const spoken = "We are going to estimate the population mean.";
-  assert.deepEqual(compare([original], spoken), [{ ...original, correctedText: spoken }]);
-  assert.deepEqual(compare([original], "We are going to explain the population mean."), [original]);
-  assert.deepEqual(compare([original], "Today they estimate the population mean."), [original]);
+  assert.deepEqual(compare([original], spoken), [
+    { ...original, correctedText: spoken },
+  ]);
+  assert.deepEqual(
+    compare([original], "We are going to explain the population mean."),
+    [original],
+  );
+  assert.deepEqual(
+    compare([original], "Today they estimate the population mean."),
+    [original],
+  );
   assert.deepEqual(compare([original], `${spoken} ${spoken}`), [original]);
-  assert.deepEqual(compare([original, { ...original, id: "two" }], spoken), [original, { ...original, id: "two" }]);
+  assert.deepEqual(compare([original, { ...original, id: "two" }], spoken), [
+    original,
+    { ...original, id: "two" },
+  ]);
   assert.equal(original.text, text);
 });
 
@@ -378,10 +424,13 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
     bgSrc.includes("MEET_CALL_STATUS") &&
       bgSrc.includes("extractMeetRoomCodeFromUrl") &&
       bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
-      bgSrc.includes('segment.time ? `${segment.time} — ${text}` : text') &&
+      bgSrc.includes('const header = [speaker, segment.time].filter(Boolean).join(" • ");') &&
       contentSrc.includes("IGNORED_CAPTION_TEXT_RE") &&
       contentSrc.includes("setSlideTransitionHold") &&
-      /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(bgSrc),
+      contentSrc.includes("CAPTION_SEGMENT_ROTATE_MS") &&
+      /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(
+        bgSrc,
+      ),
     "background.js / content.js missing Meet badge, room-exit redirect, Live Preview timestamps, language-picker filter, or subject rename",
   );
 });
@@ -399,9 +448,15 @@ test("Shared Space WebRTC P2P engine enforces privacy-first scope and real pairi
     peerSrc.includes("SharedSpacePeerManager") &&
       peerSrc.includes("LECTURE_CHUNK_START") &&
       peerSrc.includes("LECTURE_CHUNK_END") &&
-      peerSrc.includes('personal: scope === "full" ? slide.personal || "" : ""') &&
-      peerSrc.includes('quickNote: scope === "full" ? slide.quickNote : undefined') &&
-      peerSrc.includes('quickNotes: scope === "full" ? slide.quickNotes : undefined') &&
+      peerSrc.includes(
+        'personal: scope === "full" ? slide.personal || "" : ""',
+      ) &&
+      peerSrc.includes(
+        'quickNote: scope === "full" ? slide.quickNote : undefined',
+      ) &&
+      peerSrc.includes(
+        'quickNotes: scope === "full" ? slide.quickNotes : undefined',
+      ) &&
       peerSrc.includes("UNPOLISHED_PLACEHOLDER_HTML"),
     "sharedSpacePeer.ts must implement chunked WebRTC transfer and strip personal/polished notes in raw scope",
   );

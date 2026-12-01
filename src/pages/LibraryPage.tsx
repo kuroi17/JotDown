@@ -208,12 +208,12 @@ export function LibraryPage({
   };
 
   const exportLectureMarkdown = (lecture: Lecture) => {
-    downloadLectureMarkdown(lecture);
+    downloadLectureMarkdown(lecture, { mode: "both", bookmarks });
     toast({ message: "Lecture exported as Markdown (.md)." });
   };
 
   const exportLecturePdf = (lecture: Lecture) => {
-    printLecturePdf(lecture);
+    printLecturePdf(lecture, { mode: "both", bookmarks });
   };
 
   if (openFolderId) {

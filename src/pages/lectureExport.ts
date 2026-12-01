@@ -1,6 +1,13 @@
 import { formatDate } from "../components/DashboardPrimitives";
 import { getSpeakerColor, getSpeakerInitials } from "../components/Icons";
-import type { Lecture, Slide } from "../data";
+import { getSlideQuickNotes, type Bookmark, type Lecture, type Slide } from "../data";
+
+export type ExportMode = "both" | "raw" | "polished";
+
+export type LectureExportOptions = {
+  mode?: ExportMode;
+  bookmarks?: Bookmark[];
+};
 
 function formatSlideHeading(item: Slide): string {
   const title = (item.title || "").trim();
@@ -12,7 +19,10 @@ function formatSlideHeading(item: Slide): string {
 
 function cleanExportPolishedHtml(html: string): string {
   return (html || "")
-    .replace(/<(?:h[1-6]|p)[^>]*>\s*(?:&lt;|<)\s*(?:short\s+topic\s+title|topic\s+title)\s*(?:&gt;|>)\s*<\/(?:h[1-6]|p)>/gi, "")
+    .replace(
+      /<(?:h[1-6]|p)[^>]*>\s*(?:&lt;|<)\s*(?:short\s+topic\s+title|topic\s+title)\s*(?:&gt;|>)\s*<\/(?:h[1-6]|p)>/gi,
+      "",
+    )
     .trim();
 }
 
@@ -39,43 +49,87 @@ export function isPlaceholderPolished(html: string) {
   return /Click\s+Re-polish with Local AI\s+to organize into structured notes/i.test(plain);
 }
 
-export function downloadLectureMarkdown(lecture: Lecture) {
+function modeSuffix(mode: ExportMode): string {
+  if (mode === "raw") return " - Raw Transcript";
+  if (mode === "polished") return " - AI Polished";
+  return "";
+}
+
+function getSlideBookmarks(lectureId: string, slideId: string, bookmarks?: Bookmark[]): Bookmark[] {
+  if (!bookmarks || bookmarks.length === 0) return [];
+  return bookmarks.filter((b) => b.lectureId === lectureId && b.slideId === slideId);
+}
+
+export function downloadLectureMarkdown(lecture: Lecture, options: LectureExportOptions = {}) {
+  const mode: ExportMode = options.mode || "both";
+  const includePolished = mode === "both" || mode === "polished";
+  const includeRaw = mode === "both" || mode === "raw";
+
   const mdBody = lecture.slides
     .map((item) => {
+      const slideBookmarks = getSlideBookmarks(lecture.id, item.id, options.bookmarks);
+      const isBookmarked = slideBookmarks.length > 0;
       const heading = formatSlideHeading(item);
-      const sections = [`## ${heading} (${item.time})`];
+      const bookmarkBadge = isBookmarked ? " ★ Bookmarked" : "";
+      const sections = [`## ${heading}${bookmarkBadge} (${item.time})`];
+
       if (item.imageDataUrl) {
         sections.push(`![${heading}](${item.imageDataUrl})`);
       }
-      const cleanedPolished = cleanExportPolishedHtml(item.polished);
-      const hasPolished = !isPlaceholderPolished(cleanedPolished);
-      if (hasPolished) {
-        sections.push(`### Summary & Key Points\n\n${htmlToMarkdown(cleanedPolished)}`);
+
+      if (isBookmarked) {
+        const bmLines = slideBookmarks
+          .map((b) => `- ★ **Bookmarked (${b.timestamp})**${b.note ? `: ${b.note}` : ""}`)
+          .join("\n");
+        sections.push(bmLines);
       }
-      if (item.transcript && item.transcript.length > 0) {
+
+      const cleanedPolished = cleanExportPolishedHtml(item.polished);
+      const hasPolished = includePolished && !isPlaceholderPolished(cleanedPolished);
+      if (hasPolished) {
+        sections.push(`### AI Polished Summary & Key Points\n\n${htmlToMarkdown(cleanedPolished)}`);
+      }
+
+      const hasRaw = includeRaw && Boolean(item.transcript && item.transcript.length > 0);
+      if (hasRaw) {
         const rawLines = item.transcript
           .map((seg) => {
             const spk =
               seg.speaker && seg.speaker.trim() && seg.speaker !== "Speaker"
                 ? ` **${seg.speaker.trim()}**: `
                 : " ";
-            return `- (${seg.time})${spk}${seg.text}`;
+            return `- (${seg.time})${spk}${seg.correctedText || seg.text}`;
           })
           .join("\n");
         sections.push(`### Raw Transcript\n\n${rawLines}`);
       }
+
+      const quickNotes = getSlideQuickNotes(item);
       const personalText = item.personal ? htmlToMarkdown(item.personal) : "";
-      if (personalText) {
-        sections.push(`### My Notes\n\n${personalText}`);
+      if (personalText || quickNotes.length > 0) {
+        const noteParts: string[] = [];
+        if (personalText) noteParts.push(personalText);
+        if (quickNotes.length > 0) {
+          noteParts.push(quickNotes.map((q) => `- (${q.time}) ${q.text}`).join("\n"));
+        }
+        sections.push(`### My Notes\n\n${noteParts.join("\n\n")}`);
       }
-      if (!hasPolished && (!item.transcript || item.transcript.length === 0) && !personalText) {
+
+      if (!hasPolished && !hasRaw && !personalText && quickNotes.length === 0) {
         sections.push("_No notes or captions recorded for this slide._");
       }
       return sections.join("\n\n");
     })
     .join("\n\n---\n\n");
-  const content = `# ${lecture.title}\n${formatDate(lecture.date)}\n\n${mdBody}\n`;
-  const slug = lecture.title
+
+  const modeLabel =
+    mode === "raw"
+      ? "Raw Transcript"
+      : mode === "polished"
+        ? "AI Polished Notes"
+        : "AI Polished + Raw Transcript";
+  const content = `# ${lecture.title}\n${formatDate(lecture.date)} · ${modeLabel}\n\n${mdBody}\n`;
+  const slug = `${lecture.title}${modeSuffix(mode)}`
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
@@ -87,7 +141,11 @@ export function downloadLectureMarkdown(lecture: Lecture) {
   URL.revokeObjectURL(url);
 }
 
-export function printLecturePdf(lecture: Lecture) {
+export function printLecturePdf(lecture: Lecture, options: LectureExportOptions = {}) {
+  const mode: ExportMode = options.mode || "both";
+  const includePolished = mode === "both" || mode === "polished";
+  const includeRaw = mode === "both" || mode === "raw";
+
   const escapeHtml = (value: string) =>
     value
       .replace(/&/g, "&amp;")
@@ -97,57 +155,89 @@ export function printLecturePdf(lecture: Lecture) {
 
   const slidesHtml = lecture.slides
     .map((item) => {
+      const slideBookmarks = getSlideBookmarks(lecture.id, item.id, options.bookmarks);
+      const isBookmarked = slideBookmarks.length > 0;
       const heading = formatSlideHeading(item);
+      const bookmarkBadgeHtml = isBookmarked
+        ? `<span class="bookmark-pill">★ Bookmarked</span>`
+        : "";
+      const bookmarkNotesHtml = slideBookmarks.some((b) => b.note)
+        ? `<div class="bookmark-callout"><strong>★ Bookmarked Moments</strong><ul>${slideBookmarks
+            .map(
+              (b) =>
+                `<li><span class="raw-time">${escapeHtml(b.timestamp)}</span>${
+                  b.note ? ` — ${escapeHtml(b.note)}` : ""
+                }</li>`,
+            )
+            .join("")}</ul></div>`
+        : "";
+
       const shotHtml = item.imageDataUrl
         ? `<img class="slide-shot" src="${item.imageDataUrl}" alt="${escapeHtml(heading)}" />`
         : "";
       const cleanedPolished = cleanExportPolishedHtml(item.polished);
-      const hasPolished = !isPlaceholderPolished(cleanedPolished);
+      const hasPolished = includePolished && !isPlaceholderPolished(cleanedPolished);
       const polishedHtml = hasPolished
-        ? `<div class="notes"><h3>Summary & Key Points</h3>${cleanedPolished}</div>`
+        ? `<div class="notes"><h3>AI Polished Summary & Key Points</h3>${cleanedPolished}</div>`
         : "";
-      const transcriptHtml =
-        item.transcript && item.transcript.length > 0
-          ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
-              .map((seg, sIdx, arr) => {
-                const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
-                const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== seg.speaker;
-                const palette = getSpeakerColor(speaker);
-                const initials = getSpeakerInitials(speaker);
-                const avatarHtml = seg.avatarUrl
-                  ? `<img class="raw-speaker-avatar" src="${escapeHtml(seg.avatarUrl)}" alt="${escapeHtml(speaker)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex'" /><span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color};display:none">${initials}</span>`
-                  : `<span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color}">${initials}</span>`;
-                const whisperTag =
-                  seg.source === "whisper-verified" || seg.source === "whisper-fallback"
-                    ? `<span class="whisper-pill">✓ Whisper</span>`
-                    : "";
-                const headerHtml = isNewSpeaker
-                  ? `<div class="raw-speaker-header">${avatarHtml}<span class="speaker-pill">${escapeHtml(speaker)}</span>${whisperTag}</div>`
+      const hasRaw = includeRaw && Boolean(item.transcript && item.transcript.length > 0);
+      const transcriptHtml = hasRaw
+        ? `<div class="notes raw-block"><h3>Raw Transcript</h3>${item.transcript
+            .map((seg, sIdx, arr) => {
+              const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
+              const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== seg.speaker;
+              const palette = getSpeakerColor(speaker);
+              const initials = getSpeakerInitials(speaker);
+              const avatarHtml = seg.avatarUrl
+                ? `<img class="raw-speaker-avatar" src="${escapeHtml(seg.avatarUrl)}" alt="${escapeHtml(speaker)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex'" /><span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color};display:none">${initials}</span>`
+                : `<span class="raw-speaker-initials" style="background:${palette.bg};color:${palette.color}">${initials}</span>`;
+              const whisperTag =
+                seg.source === "whisper-verified" || seg.source === "whisper-fallback"
+                  ? `<span class="whisper-pill">✓ Whisper</span>`
                   : "";
-                return `
-                  <div class="raw-turn">
-                    ${headerHtml}
-                    <p class="raw-line"><span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.text)}</p>
-                  </div>
-                `;
-              })
-              .join("")}</div>`
-          : "";
-      const personalHtml = item.personal
-        ? `<div class="personal"><h3>My Notes</h3><div>${item.personal}</div></div>`
+              const headerHtml = isNewSpeaker
+                ? `<div class="raw-speaker-header">${avatarHtml}<span class="speaker-pill">${escapeHtml(speaker)}</span>${whisperTag}</div>`
+                : "";
+              return `
+                <div class="raw-turn">
+                  ${headerHtml}
+                  <p class="raw-line"><span class="raw-time">${escapeHtml(seg.time)}</span> — ${escapeHtml(seg.correctedText || seg.text)}</p>
+                </div>
+              `;
+            })
+            .join("")}</div>`
         : "";
+
+      const quickNotes = getSlideQuickNotes(item);
+      const quickNotesHtml =
+        quickNotes.length > 0
+          ? `<ul class="quick-notes-list">${quickNotes
+              .map(
+                (q) =>
+                  `<li><span class="raw-time">${escapeHtml(q.time)}</span> — ${escapeHtml(q.text)}</li>`,
+              )
+              .join("")}</ul>`
+          : "";
+      const personalHtml =
+        item.personal || quickNotes.length > 0
+          ? `<div class="personal"><h3>My Notes</h3>${item.personal ? `<div>${item.personal}</div>` : ""}${quickNotesHtml}</div>`
+          : "";
       const emptyHtml =
-        !hasPolished && (!item.transcript || item.transcript.length === 0) && !item.personal
+        !hasPolished && !hasRaw && !item.personal && quickNotes.length === 0
           ? `<p class="empty-note">No notes or captions recorded for this slide.</p>`
           : "";
 
       return `
-        <section class="slide">
+        <section class="slide${isBookmarked ? " slide-bookmarked" : ""}">
           <div class="slide-head">
-            <h2>${escapeHtml(heading)}</h2>
+            <div class="slide-head-left">
+              <h2>${escapeHtml(heading)}</h2>
+              ${bookmarkBadgeHtml}
+            </div>
             <span>${escapeHtml(item.time)}</span>
           </div>
           ${shotHtml}
+          ${bookmarkNotesHtml}
           ${polishedHtml}
           ${transcriptHtml}
           ${personalHtml}
@@ -157,11 +247,18 @@ export function printLecturePdf(lecture: Lecture) {
     })
     .join("");
 
+  const modeLabel =
+    mode === "raw"
+      ? "Raw Transcript"
+      : mode === "polished"
+        ? "AI Polished Notes"
+        : "AI Polished + Raw Transcript";
+
   const docHtml = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(lecture.title)}</title>
+  <title>${escapeHtml(`${lecture.title}${modeSuffix(mode)}`)}</title>
   <style>
     @page { margin: 16mm; }
     body {
@@ -190,6 +287,10 @@ export function printLecturePdf(lecture: Lecture) {
       padding-bottom: 16px;
       border-bottom: 1px solid #e2e8f0;
     }
+    .slide-bookmarked {
+      border-left: 3px solid #f59e0b;
+      padding-left: 12px;
+    }
     .slide-head {
       display: flex;
       justify-content: space-between;
@@ -197,6 +298,11 @@ export function printLecturePdf(lecture: Lecture) {
       margin-bottom: 8px;
       break-after: avoid;
       page-break-after: avoid;
+    }
+    .slide-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
     .slide-head, .slide-shot {
       break-inside: avoid;
@@ -206,9 +312,31 @@ export function printLecturePdf(lecture: Lecture) {
       font-size: 15px;
       margin: 0;
     }
-    .slide-head span {
+    .slide-head > span {
       font-size: 12px;
       color: #64748b;
+    }
+    .bookmark-pill {
+      display: inline-block;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #92400e;
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      border-radius: 9999px;
+      padding: 1px 8px;
+    }
+    .bookmark-callout {
+      margin: 6px 0 8px;
+      padding: 7px 10px;
+      background: #fffbeb;
+      border-left: 2px solid #f59e0b;
+      font-size: 12px;
+      color: #78350f;
+    }
+    .bookmark-callout ul {
+      margin: 4px 0 0;
+      padding-left: 16px;
     }
     .slide-shot {
       display: block;
@@ -224,7 +352,7 @@ export function printLecturePdf(lecture: Lecture) {
     .notes h3 { font-size: 13.5px; margin: 6px 0 4px; }
     .notes p, .notes ul { margin: 0 0 6px; }
     .notes ul { padding-left: 18px; }
-    .raw-turn { margin-bottom: 5px; }
+    .raw-turn { margin-bottom: 6px; }
     .raw-speaker-header {
       display: flex;
       align-items: center;
@@ -284,12 +412,14 @@ export function printLecturePdf(lecture: Lecture) {
       border-left: 2px solid #6247f5;
       font-size: 12.5px;
     }
+    .personal h3 { font-size: 13px; margin: 0 0 4px; }
+    .quick-notes-list { margin: 4px 0 0; padding-left: 16px; }
   </style>
 </head>
 <body>
   <header>
     <h1>${escapeHtml(lecture.title)}</h1>
-    <div class="date">${escapeHtml(formatDate(lecture.date))}</div>
+    <div class="date">${escapeHtml(formatDate(lecture.date))} · ${escapeHtml(modeLabel)}</div>
   </header>
   ${slidesHtml}
 </body>
@@ -323,7 +453,8 @@ export function printLecturePdf(lecture: Lecture) {
     Promise.race([waitImages, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]).then(
       () => {
         const previousTitle = document.title;
-        const safePdfTitle = (lecture.title || "JotDown Lecture").trim() || "JotDown Lecture";
+        const safePdfTitle =
+          `${(lecture.title || "JotDown Lecture").trim() || "JotDown Lecture"}${modeSuffix(mode)}`;
         let cleaned = false;
         const cleanupPrint = () => {
           if (cleaned) return;

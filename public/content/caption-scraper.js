@@ -25,8 +25,11 @@
   const CAPTION_FLUSH_MS = 650;
   const CAPTION_MISSING_HINT_MS = 10000;
   const CAPTION_MUTATION_THROTTLE_MS = 200;
+  const CAPTION_SEGMENT_ROTATE_MS = 60000;
 
-  window.__JOTDOWN_CREATE_CAPTION_SCRAPER__ = function createCaptionScraper(deps) {
+  window.__JOTDOWN_CREATE_CAPTION_SCRAPER__ = function createCaptionScraper(
+    deps,
+  ) {
     let captionObserver = null;
     let pipCaptionObserver = null;
     let pipEnterHandler = null;
@@ -63,11 +66,19 @@
       clearCaptionRetryTimers();
 
       function findMeetCaptionsToggle(doc) {
-        const exact = doc.querySelector('button[aria-label="Captions and translation"]');
-        if (exact && !exact.closest("#jotdown-overlay-root") && isElementVisiblyRendered(exact, doc)) {
+        const exact = doc.querySelector(
+          'button[aria-label="Captions and translation"]',
+        );
+        if (
+          exact &&
+          !exact.closest("#jotdown-overlay-root") &&
+          isElementVisiblyRendered(exact, doc)
+        ) {
           return exact;
         }
-        const buttons = Array.from(doc.querySelectorAll('button, [role="button"]'));
+        const buttons = Array.from(
+          doc.querySelectorAll('button, [role="button"]'),
+        );
         for (const btn of buttons) {
           if (btn.closest("#jotdown-overlay-root")) continue;
           if (!isElementVisiblyRendered(btn, doc)) continue;
@@ -81,7 +92,11 @@
           doc.querySelector('.gPfPb button[jsname="RrG0hf"]') ||
           doc.querySelector('button[jsname="RrG0hf"]') ||
           doc.querySelector('button[aria-label="Turn on captions"]');
-        if (exact && !exact.closest("#jotdown-overlay-root") && isElementVisiblyRendered(exact, doc)) {
+        if (
+          exact &&
+          !exact.closest("#jotdown-overlay-root") &&
+          isElementVisiblyRendered(exact, doc)
+        ) {
           const lbl = (exact.getAttribute("aria-label") || "").toLowerCase();
           if (!lbl.includes("turn off")) return exact;
         }
@@ -91,7 +106,9 @@
       function isCaptionConfirmedOn(docs) {
         for (const doc of docs) {
           // Live-verified 2026 Google Meet ON-state signal on the bottom toolbar button
-          const toggle = doc.querySelector('button[aria-label="Captions and translation"]');
+          const toggle = doc.querySelector(
+            'button[aria-label="Captions and translation"]',
+          );
           if (toggle && toggle.getAttribute("aria-pressed") === "true") {
             return true;
           }
@@ -106,7 +123,9 @@
         }
         if (isMeetCaptionsRegionVisible(docs)) return true;
         for (const doc of docs) {
-          const candidates = doc.querySelectorAll('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]');
+          const candidates = doc.querySelectorAll(
+            'button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]',
+          );
           for (const btn of candidates) {
             if (!isElementVisiblyRendered(btn, doc)) continue;
             if (isExplicitTurnOffCaptionsButton(btn, doc)) return true;
@@ -142,7 +161,7 @@
               which: 67,
               bubbles: true,
               cancelable: true,
-            })
+            }),
           );
           return true;
         } catch {
@@ -172,7 +191,9 @@
             const isSubBarTrigger =
               toggleBtn.getAttribute("aria-haspopup") === "dialog" ||
               toggleBtn.hasAttribute("aria-expanded") ||
-              (toggleBtn.getAttribute("aria-label") || "").toLowerCase().includes("captions and translation");
+              (toggleBtn.getAttribute("aria-label") || "")
+                .toLowerCase()
+                .includes("captions and translation");
 
             if (toggleBtn.getAttribute("aria-expanded") !== "true") {
               lastCaptionToggleAt = Date.now();
@@ -225,7 +246,9 @@
 
           if (!stillAllowed()) return true;
           if (turnOnBtn) {
-            const label = (turnOnBtn.getAttribute("aria-label") || "").toLowerCase();
+            const label = (
+              turnOnBtn.getAttribute("aria-label") || ""
+            ).toLowerCase();
             if (!label.includes("turn off")) {
               lastCaptionToggleAt = Date.now();
               turnOnBtn.click();
@@ -258,14 +281,17 @@
       const firedShortcut = tryHotkeyFallback();
 
       // Layer 2 (t = 280ms if shortcut was attempted, else immediate): Exact live-verified 2026 Meet UI click flow
-      const t1 = window.setTimeout(() => {
-        if (!stillAllowed()) return;
-        if (isCaptionConfirmedOn(getActiveDocuments())) {
-          clearCaptionRetryTimers();
-          return;
-        }
-        void runMeetUiClickFlow();
-      }, firedShortcut ? 280 : 0);
+      const t1 = window.setTimeout(
+        () => {
+          if (!stillAllowed()) return;
+          if (isCaptionConfirmedOn(getActiveDocuments())) {
+            clearCaptionRetryTimers();
+            return;
+          }
+          void runMeetUiClickFlow();
+        },
+        firedShortcut ? 280 : 0,
+      );
       captionRetryTimers.push(t1);
 
       // Layer 3 (t = 2800ms): Single safety verification retry in case Meet toolbar finished mounting late
@@ -327,14 +353,23 @@
     }
 
     function flushCaptionRecord(record) {
-      if (!record || !deps.getActiveLectureId() || !record.segmentId || !record.text) return;
+      if (
+        !record ||
+        !deps.getActiveLectureId() ||
+        !record.segmentId ||
+        !record.text
+      )
+        return;
       const cleanedText = collapseStutterLoops(record.text);
       if (!cleanedText || cleanedText === record.lastSentText) return;
 
       const prevWordsCount = record.lastSentText
         ? record.lastSentText.trim().split(/\s+/).filter(Boolean).length
         : 0;
-      const nextWordsCount = cleanedText.trim().split(/\s+/).filter(Boolean).length;
+      const nextWordsCount = cleanedText
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
       if (nextWordsCount > prevWordsCount) {
         deps.addSlideWords(nextWordsCount - prevWordsCount);
       }
@@ -367,7 +402,13 @@
     }
 
     function scanMeetCaptions() {
-      if (!deps.isCapturing() || deps.isPaused() || !deps.getActiveLectureId() || pendingSlideHold) return;
+      if (
+        !deps.isCapturing() ||
+        deps.isPaused() ||
+        !deps.getActiveLectureId() ||
+        pendingSlideHold
+      )
+        return;
       const containers = findCaptionContainers();
       if (containers.length === 0) return;
 
@@ -381,7 +422,9 @@
           let record = captionNodeState.get(node);
 
           if (!record) {
-            const initialSlice = collapseStutterLoops(cleanCaptionSlice(fullText));
+            const initialSlice = collapseStutterLoops(
+              cleanCaptionSlice(fullText),
+            );
             if (!initialSlice) continue;
             captionSeq++;
             record = {
@@ -395,6 +438,7 @@
               text: initialSlice,
               lastSentText: "",
               time: deps.getTimeStr(),
+              segmentStartedAt: Date.now(),
             };
             captionNodeState.set(node, record);
           } else if (record.slideId !== deps.getActiveSlideId()) {
@@ -409,8 +453,14 @@
               }
             }
 
-            const prevWords = (record.lastFullText || "").trim().split(/\s+/).filter(Boolean);
-            const nextWords = (fullText || "").trim().split(/\s+/).filter(Boolean);
+            const prevWords = (record.lastFullText || "")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean);
+            const nextWords = (fullText || "")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean);
             const frontTrim = computeFrontTrim(prevWords, nextWords);
 
             let startIdx = 0;
@@ -418,7 +468,11 @@
               const expectedIdx = Math.max(0, prevWords.length - frontTrim);
               startIdx = Math.min(nextWords.length, expectedIdx);
               // Fine-tune within a tight +-6 word window around expectedIdx (never jumps back into old slides)
-              for (let trim = 0; trim <= Math.min(2, prevWords.length - 1); trim++) {
+              for (
+                let trim = 0;
+                trim <= Math.min(2, prevWords.length - 1);
+                trim++
+              ) {
                 const pLen = prevWords.length - trim;
                 let matched = false;
                 for (const aLen of [3, 2]) {
@@ -428,7 +482,12 @@
                   for (let pos = hi; pos >= lo; pos--) {
                     let ok = true;
                     for (let i = 0; i < aLen; i++) {
-                      if (!wordsMatch(prevWords[pLen - aLen + i], nextWords[pos + i])) {
+                      if (
+                        !wordsMatch(
+                          prevWords[pLen - aLen + i],
+                          nextWords[pos + i],
+                        )
+                      ) {
                         ok = false;
                         break;
                       }
@@ -455,18 +514,28 @@
             record.text = "";
             record.lastSentText = "";
 
-            const deltaSlice = collapseStutterLoops(cleanCaptionSlice(nextWords.slice(startIdx).join(" ")));
+            const deltaSlice = collapseStutterLoops(
+              cleanCaptionSlice(nextWords.slice(startIdx).join(" ")),
+            );
             if (!deltaSlice) continue;
 
             captionSeq++;
             record.segmentId = `cap-${Date.now()}-${captionSeq}`;
             record.text = deltaSlice;
             record.time = deps.getTimeStr();
+            record.segmentStartedAt = Date.now();
           } else {
-            if (record.lastFullText === fullText && record.speaker === speaker) continue;
+            if (record.lastFullText === fullText && record.speaker === speaker)
+              continue;
 
-            const prevWords = (record.lastFullText || "").trim().split(/\s+/).filter(Boolean);
-            const nextWords = (fullText || "").trim().split(/\s+/).filter(Boolean);
+            const prevWords = (record.lastFullText || "")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean);
+            const nextWords = (fullText || "")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean);
             const frontTrim = computeFrontTrim(prevWords, nextWords);
 
             if (frontTrim === 0) {
@@ -481,7 +550,9 @@
               } else {
                 // Preserve the exact words of the current slide that just scrolled off the top
                 const scrolledOff = cleanCaptionSlice(
-                  prevWords.slice(record.slideStartWordIndex, frontTrim).join(" ")
+                  prevWords
+                    .slice(record.slideStartWordIndex, frontTrim)
+                    .join(" "),
                 );
                 if (scrolledOff) {
                   record.committedPrefix = record.committedPrefix
@@ -503,7 +574,7 @@
             record.avatarUrl = avatarUrl || record.avatarUrl || null;
 
             const visibleSlice = cleanCaptionSlice(
-              nextWords.slice(record.slideStartWordIndex).join(" ")
+              nextWords.slice(record.slideStartWordIndex).join(" "),
             );
             const combined = record.committedPrefix
               ? visibleSlice
@@ -519,8 +590,25 @@
               captionSeq++;
               record.segmentId = `cap-${Date.now()}-${captionSeq}`;
               record.time = deps.getTimeStr();
+              record.segmentStartedAt = Date.now();
             }
             record.text = nextSlice;
+
+            // Rotate long continuous speech into ~1-minute timestamped segments for readability
+            const segAgeMs = Date.now() - (record.segmentStartedAt || 0);
+            if (segAgeMs >= CAPTION_SEGMENT_ROTATE_MS && nextSlice.split(/\s+/).length >= 12) {
+              const stalePending = pendingCaptionFlushes.get(record.segmentId);
+              if (stalePending) window.clearTimeout(stalePending.timer);
+              pendingCaptionFlushes.delete(record.segmentId);
+              flushCaptionRecord(record);
+              record.slideStartWordIndex = nextWords.length;
+              record.committedPrefix = "";
+              record.segmentId = null;
+              record.text = "";
+              record.lastSentText = "";
+              record.segmentStartedAt = Date.now();
+              continue;
+            }
           }
 
           // Keep the first flush deadline while captions continue updating.
@@ -569,7 +657,7 @@
               pipCaptionObserver = null;
             }
           },
-          { once: true }
+          { once: true },
         );
         scanMeetCaptions();
       } catch {
@@ -615,13 +703,17 @@
           attachPipCaptionObserver(window.documentPictureInPicture.window);
         }
         pipEnterHandler = (event) => {
-          const pipWin = event?.window || window.documentPictureInPicture?.window;
+          const pipWin =
+            event?.window || window.documentPictureInPicture?.window;
           if (pipWin && deps.isCapturing()) {
             attachPipCaptionObserver(pipWin);
           }
         };
         try {
-          window.documentPictureInPicture.addEventListener("enter", pipEnterHandler);
+          window.documentPictureInPicture.addEventListener(
+            "enter",
+            pipEnterHandler,
+          );
         } catch {
           // Older browsers without enter event still covered by captionScanInterval
         }
@@ -634,9 +726,21 @@
       if (isMeetPage()) {
         captionHintTimeout = window.setTimeout(() => {
           const docs = getActiveDocuments();
-          const captionsOn = docs.some((doc) => doc.querySelector('button[aria-label="Captions and translation"][aria-pressed="true"]'));
-          if (deps.isCapturing() && !deps.isPaused() && !hasDetectedCaptions && !captionsOn && !isMeetCaptionsRegionVisible(docs)) {
-            deps.showToast("Meet captions did not start. Turn them on in Google Meet.");
+          const captionsOn = docs.some((doc) =>
+            doc.querySelector(
+              'button[aria-label="Captions and translation"][aria-pressed="true"]',
+            ),
+          );
+          if (
+            deps.isCapturing() &&
+            !deps.isPaused() &&
+            !hasDetectedCaptions &&
+            !captionsOn &&
+            !isMeetCaptionsRegionVisible(docs)
+          ) {
+            deps.showToast(
+              "Meet captions did not start. Turn them on in Google Meet.",
+            );
           }
         }, CAPTION_MISSING_HINT_MS);
       }
@@ -647,11 +751,25 @@
       for (const [region, properties] of captionStyles) {
         if (!region.isConnected) restoreCaptionRegion(region, properties);
       }
-      for (const region of doc.querySelectorAll(MEET_CAPTION_REGIONS + ", " + MEET_CAPTION_CONTAINERS)) {
-        if (!region.style || captionStyles.has(region) || region.closest(MEET_CAPTION_UI)) continue;
-        if (region.querySelector('button[jsname="RrG0hf"], button[aria-label="Turn on captions"]')) continue;
+      for (const region of doc.querySelectorAll(
+        MEET_CAPTION_REGIONS + ", " + MEET_CAPTION_CONTAINERS,
+      )) {
+        if (
+          !region.style ||
+          captionStyles.has(region) ||
+          region.closest(MEET_CAPTION_UI)
+        )
+          continue;
+        if (
+          region.querySelector(
+            'button[jsname="RrG0hf"], button[aria-label="Turn on captions"]',
+          )
+        )
+          continue;
         const properties = ["opacity", "pointer-events"].map((name) => [
-          name, region.style.getPropertyValue(name), region.style.getPropertyPriority(name),
+          name,
+          region.style.getPropertyValue(name),
+          region.style.getPropertyPriority(name),
         ]);
         captionStyles.set(region, properties);
         region.style.setProperty("opacity", "0", "important");
@@ -668,7 +786,8 @@
 
     function restoreCaptionVisibility(doc) {
       for (const [region, properties] of captionStyles) {
-        if (!doc || region.ownerDocument === doc) restoreCaptionRegion(region, properties);
+        if (!doc || region.ownerDocument === doc)
+          restoreCaptionRegion(region, properties);
       }
     }
 
@@ -689,7 +808,10 @@
       }
       if (pipEnterHandler && window.documentPictureInPicture) {
         try {
-          window.documentPictureInPicture.removeEventListener("enter", pipEnterHandler);
+          window.documentPictureInPicture.removeEventListener(
+            "enter",
+            pipEnterHandler,
+          );
         } catch {
           // ignore
         }

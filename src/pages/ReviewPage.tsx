@@ -47,6 +47,7 @@ import {
   downloadLectureMarkdown,
   isPlaceholderPolished,
   printLecturePdf,
+  type ExportMode,
 } from "./lectureExport";
 import { AppearanceDrawer, EditableNote, shortLectureTitle } from "./ReviewWidgets";
 
@@ -95,6 +96,7 @@ export function ReviewPage({
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceDraft, setAppearanceDraft] = useState(appearance);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportMode, setExportMode] = useState<ExportMode>("both");
   const [polishStatus, setPolishStatus] = useState<{ message: string; progress: number } | null>(
     null,
   );
@@ -219,15 +221,15 @@ export function ReviewPage({
     onSlideChange(lecture.slides[bounded].id);
   };
 
-  const handleExportMarkdown = () => {
+  const handleExportMarkdown = (mode: ExportMode = exportMode) => {
     setExportOpen(false);
-    downloadLectureMarkdown(lecture);
+    downloadLectureMarkdown(lecture, { mode, bookmarks });
     toast({ message: "Exported lecture notes as Markdown (.md)." });
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = (mode: ExportMode = exportMode) => {
     setExportOpen(false);
-    printLecturePdf(lecture);
+    printLecturePdf(lecture, { mode, bookmarks });
   };
 
   const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
@@ -575,12 +577,66 @@ export function ReviewPage({
               Export <ChevronDown size={14} />
             </Button>
             {exportOpen && (
-              <div className="export-dropdown" role="menu">
-                <button role="menuitem" onClick={handleExportPdf}>
+              <div className="export-dropdown" role="menu" style={{ minWidth: 230 }}>
+                <div
+                  style={{
+                    padding: "6px 8px 8px",
+                    borderBottom: "1px solid var(--line)",
+                    marginBottom: 4,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "var(--muted)",
+                      marginBottom: 6,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.04em",
+                    }}
+                  >
+                    Include (+ Notes &amp; Bookmarks)
+                  </div>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {(
+                      [
+                        ["both", "Both"],
+                        ["raw", "Raw"],
+                        ["polished", "AI Polished"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setExportMode(value)}
+                        style={{
+                          flex: 1,
+                          padding: "4px 6px",
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          borderRadius: 6,
+                          border:
+                            exportMode === value
+                              ? "1px solid var(--violet)"
+                              : "1px solid var(--line)",
+                          background:
+                            exportMode === value
+                              ? "color-mix(in srgb, var(--violet) 12%, white)"
+                              : "transparent",
+                          color: exportMode === value ? "var(--violet)" : "var(--navy)",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button role="menuitem" onClick={() => handleExportPdf(exportMode)}>
                   <FileDown size={15} />
                   <span>PDF (.pdf)</span>
                 </button>
-                <button role="menuitem" onClick={handleExportMarkdown}>
+                <button role="menuitem" onClick={() => handleExportMarkdown(exportMode)}>
                   <FileText size={15} />
                   <span>Markdown (.md)</span>
                 </button>
