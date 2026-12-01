@@ -4,7 +4,7 @@ import "./jot-mascot.css";
 
 export type { JotMood } from "./jot-motion";
 
-export default function JotMascot({ mood }: { mood: JotMood }) {
+export default function JotMascot({ mood, decorative = false }: { mood: JotMood; decorative?: boolean }) {
   const body = useRef<HTMLSpanElement>(null);
   const shadow = useRef<HTMLImageElement>(null);
   const eyes = useRef<HTMLImageElement>(null);
@@ -25,10 +25,10 @@ export default function JotMascot({ mood }: { mood: JotMood }) {
     });
     poke.current = animation.poke;
     return animation.dispose;
-  }, [mood]);
+  }, [mood, decorative]);
 
-  return (
-    <button type="button" className="jot-mascot" aria-label="Poke Jot" data-mood={mood} onClick={() => poke.current?.()}>
+  const artwork = (
+    <>
       <img className="jot-mascot-shadow" ref={shadow} src={`${asset}.shadow.webp`} alt="" draggable={false} />
       <span className="jot-mascot-body" ref={body}>
         {mood !== "listening" && <span className="jot-mascot-halo" ref={halo} />}
@@ -43,6 +43,16 @@ export default function JotMascot({ mood }: { mood: JotMood }) {
           </>
         )}
       </span>
+    </>
+  );
+
+  if (decorative) {
+    return <span className="jot-mascot" data-mood={mood} aria-hidden="true">{artwork}</span>;
+  }
+
+  return (
+    <button type="button" className="jot-mascot" aria-label="Poke Jot" data-mood={mood} onClick={() => poke.current?.()}>
+      {artwork}
     </button>
   );
 }

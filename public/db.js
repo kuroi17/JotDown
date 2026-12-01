@@ -79,6 +79,34 @@ const JotDownDB = (() => {
     await txDone(tx);
   }
 
+  function hasMatchingLectureTitle(store, title, lectureId) {
+    const normalizedTitle = title.trim().toLowerCase();
+    return new Promise((resolve, reject) => {
+      const request = store.openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve(false);
+          return;
+        }
+        const lecture = cursor.value;
+        if (lecture.id !== lectureId && !lecture.deleted && typeof lecture.title === "string" &&
+            lecture.title.trim().toLowerCase() === normalizedTitle) {
+          resolve(true);
+          return;
+        }
+        cursor.continue();
+      };
+    });
+  }
+
+  async function hasLectureTitle(title, lectureId) {
+    const db = await open();
+    const tx = db.transaction("lectures", "readonly");
+    return hasMatchingLectureTitle(tx.objectStore("lectures"), title, lectureId);
+  }
+
   async function getLectureBookmarks(lectureId) {
     const db = await open();
     const tx = db.transaction("bookmarks", "readonly");
@@ -149,6 +177,7 @@ const JotDownDB = (() => {
     open,
     getLecture,
     putLecture,
+    hasLectureTitle,
     getLectureBookmarks,
     saveBookmarkNote,
     deleteSlideBookmark,

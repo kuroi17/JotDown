@@ -119,6 +119,8 @@ export function animateJot(mood: JotMood, { body, shadow, eyes, halo, waves = []
   if (eyes && animation.lid) eyes.style.transformOrigin = `50% ${animation.lid * 100}%`;
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const shouldReduceMotion = () =>
+    reducedMotion.matches || document.documentElement.hasAttribute("data-jotdown-reduced-motion");
   const position = { ...REST };
   const velocity = { x: 0, y: 0, rotation: 0, ...(animation.kick ?? { sx: 0.7, sy: -0.9 }) };
   const blinkSpeed = mood === "error" ? 1.9 : 1;
@@ -127,6 +129,7 @@ export function animateJot(mood: JotMood, { body, shadow, eyes, halo, waves = []
   let lastTime = 0;
   let blinkAt = 1.5;
   let doubleBlink = false;
+  let visible = false;
 
   function eyeClosure(time: number) {
     const elapsed = (time - blinkAt) / blinkSpeed;
@@ -184,8 +187,9 @@ export function animateJot(mood: JotMood, { body, shadow, eyes, halo, waves = []
   function syncMotion() {
     cancelAnimationFrame(frameId);
     Object.assign(position, REST);
-    render(0, reducedMotion.matches);
-    if (!reducedMotion.matches) {
+    const still = !visible || shouldReduceMotion();
+    render(0, still);
+    if (!still) {
       startedAt = performance.now();
       lastTime = 0;
       blinkAt = 1.5;
@@ -194,17 +198,26 @@ export function animateJot(mood: JotMood, { body, shadow, eyes, halo, waves = []
   }
 
   function poke() {
-    if (reducedMotion.matches) return;
+    if (!visible || shouldReduceMotion()) return;
     velocity.sy -= 1.6;
     velocity.sx += 1.2;
     if (lastTime < blinkAt || lastTime >= blinkAt + 0.5) blinkAt = lastTime;
   }
 
+  const visibility = new IntersectionObserver(([entry]) => {
+    if (visible === entry.isIntersecting) return;
+    visible = entry.isIntersecting;
+    syncMotion();
+  });
+  visibility.observe(body.parentElement ?? body);
   syncMotion();
   reducedMotion.addEventListener("change", syncMotion);
+  window.addEventListener("jotdown-motion-preference-changed", syncMotion);
   function dispose() {
+    visibility.disconnect();
     cancelAnimationFrame(frameId);
     reducedMotion.removeEventListener("change", syncMotion);
+    window.removeEventListener("jotdown-motion-preference-changed", syncMotion);
   }
 
   return { poke, dispose };

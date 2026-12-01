@@ -1,5 +1,7 @@
 import ListenMode from "../components/ListenMode";
-import { useEffect, useRef, useState } from "react";
+import BackButton from "../components/BackButton";
+import AnnotationEditor from "../components/AnnotationEditor";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cancelLocalPolish, polishSlideLocally, type PolishProgress } from "../ai/localPolisher";
 import {
   cancelLocalWhisper,
@@ -11,7 +13,6 @@ import {
   appearanceStyle,
   Badge,
   Button,
-  ConfirmModal,
   cx,
   EmptyState,
   formatDate,
@@ -19,8 +20,8 @@ import {
   SlideArtwork,
   type Toast,
 } from "../components/DashboardPrimitives";
+import DeleteConfirmation, { ConfirmationDialog } from "../components/DeleteConfirmation";
 import {
-  ArrowLeft,
   Bell,
   Bookmark,
   BookmarkCheck,
@@ -41,7 +42,8 @@ import {
   Trash2,
   WandSparkles,
 } from "../components/Icons";
-import { getSlideQuickNotes, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
+import { isReviewBookmark, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
+import { findAnnotationTranscript, lectureAnnotations, type AnnotationKind, type SavedAnnotation } from "../lectureAnnotations";
 import { getLectureAudioSlideIds, type LocalAiModelId } from "../db/jotdownDb";
 import {
   downloadLectureMarkdown,
@@ -49,40 +51,52 @@ import {
   printLecturePdf,
   type ExportMode,
 } from "./lectureExport";
-import { AppearanceDrawer, EditableNote, shortLectureTitle } from "./ReviewWidgets";
+import { AppearanceDrawer, EditableNote } from "./ReviewWidgets";
+import { AnnotationPreviews, SavedLectureAnnotations, TranscriptAnnotationIndicators } from "./ReviewAnnotations";
+
+export type ReviewTarget =
+  | { tab: "raw"; transcriptId?: string; showOriginal?: boolean; annotationKey?: string }
+  | { tab: "polished" }
+  | { tab: "personal"; quickNoteId?: string };
 
 export function ReviewPage({
   lecture,
+  backDestination,
+  onBack,
   initialSlideId,
+  searchTarget,
   bookmarks,
   appearance,
-  locationLabel,
   liveStatus,
   aiModel,
   autoFinish,
   onAutoFinishConsumed,
-  onBack,
   onSlideChange,
   onUpdateSlide,
   onUpdateQuickNote,
   onBookmark,
+  onSaveBookmarkNote,
+  onRemoveBookmark,
   onApplyAppearance,
   toast,
 }: {
   lecture: Lecture;
-  initialSlideId: string;
+  backDestination: string;
+  onBack: () => void;
+  initialSlideId?: string;
+  searchTarget?: ReviewTarget;
   bookmarks: BookmarkType[];
   appearance: Appearance;
-  locationLabel: string;
   liveStatus: "active" | "paused" | null;
   aiModel: LocalAiModelId;
   autoFinish: boolean;
   onAutoFinishConsumed: () => void;
-  onBack: () => void;
-  onSlideChange: (id: string) => void;
+  onSlideChange: (id: string, target?: ReviewTarget) => void;
   onUpdateSlide: (slide: Slide) => void;
-  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<void>;
+  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<boolean>;
   onBookmark: (slide: Slide) => void;
+  onSaveBookmarkNote: (id: string, text: string) => Promise<boolean>;
+  onRemoveBookmark: (bookmark: BookmarkType) => void;
   onApplyAppearance: (appearance: Appearance) => void;
   toast: (toast: Toast) => void;
 }) {
@@ -91,10 +105,11 @@ export function ReviewPage({
     lecture.slides.findIndex((slide) => slide.id === initialSlideId),
   );
   const [index, setIndex] = useState(startIndex);
-  const [tab, setTab] = useState<"raw" | "polished" | "personal">("raw");
+  const [tab, setTab] = useState<ReviewTarget["tab"]>("raw");
   const [saved, setSaved] = useState(true);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceDraft, setAppearanceDraft] = useState(appearance);
+  const [discardAppearance, setDiscardAppearance] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportMode, setExportMode] = useState<ExportMode>("both");
   const [polishStatus, setPolishStatus] = useState<{ message: string; progress: number } | null>(
@@ -108,10 +123,60 @@ export function ReviewPage({
   const whisperAbortRef = useRef(false);
   const exportRef = useRef<HTMLDivElement>(null);
   const thumbStripRef = useRef<HTMLDivElement>(null);
-  const [clearPersonalConfirm, setClearPersonalConfirm] = useState(false);
-  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ slide: Slide; noteId: string } | null>(null);
+  const slideViewerRef = useRef<HTMLElement>(null);
+  const notesPanelRef = useRef<HTMLElement>(null);
+  const [personalNoteToDelete, setPersonalNoteToDelete] = useState<{ lectureId: string; slideId: string } | null>(null);
+  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ lectureId: string; slide: Slide; noteId: string } | null>(null);
+  const [editingAnnotation, setEditingAnnotation] = useState<{ lectureId: string; annotation: SavedAnnotation } | null>(null);
+  const [annotationDisclosure, setAnnotationDisclosure] = useState<{
+    target?: ReviewTarget;
+    group?: { lineId: string; kind: AnnotationKind };
+  }>();
   const slide = lecture.slides[index] || lecture.slides[0];
-  const quickNotes = slide ? getSlideQuickNotes(slide) : [];
+  const annotations = useMemo(() => lectureAnnotations(lecture, bookmarks), [lecture, bookmarks]);
+  const availableSlides = useMemo(() => new Set(lecture.slides.map(({ id }) => id)), [lecture.slides]);
+  const activeTarget = slide?.id === initialSlideId && searchTarget?.tab === tab ? searchTarget : undefined;
+  const rawTarget = activeTarget?.tab === "raw" ? activeTarget : undefined;
+  const requestedAnnotation = rawTarget?.annotationKey
+    ? annotations.find(({ key, slideId }) => key === rawTarget.annotationKey && slideId === slide?.id)
+    : undefined;
+  const annotationLine = slide && requestedAnnotation
+    ? findAnnotationTranscript(slide, requestedAnnotation.timestamp, requestedAnnotation.transcriptId)
+    : undefined;
+  const targetLineId = rawTarget?.transcriptId ?? annotationLine?.id;
+  const expandedGroup = annotationDisclosure?.target === rawTarget
+    ? annotationDisclosure?.group
+    : annotationLine && requestedAnnotation
+      ? { lineId: annotationLine.id, kind: requestedAnnotation.kind }
+      : undefined;
+  const annotationsByLine = new Map<string, SavedAnnotation[]>();
+  const annotationsWithoutCaptions: SavedAnnotation[] = [];
+  if (tab === "raw" && slide) {
+    for (const annotation of annotations) {
+      if (annotation.slideId !== slide.id) continue;
+      const line = findAnnotationTranscript(slide, annotation.timestamp, annotation.transcriptId);
+      if (!line) {
+        annotationsWithoutCaptions.push(annotation);
+      } else {
+        const linked = annotationsByLine.get(line.id) ?? [];
+        linked.push(annotation);
+        annotationsByLine.set(line.id, linked);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (searchTarget) setTab(searchTarget.tab);
+  }, [searchTarget]);
+
+  useEffect(() => {
+    if (!activeTarget) return;
+    const panel = notesPanelRef.current;
+    const destination = panel?.querySelector("[data-annotation-target]")
+      ?? panel?.querySelector("[data-search-match]")
+      ?? slideViewerRef.current;
+    destination?.scrollIntoView({ block: "nearest" });
+  }, [activeTarget, slide?.id, targetLineId]);
 
   useEffect(() => {
     let active = true;
@@ -170,7 +235,7 @@ export function ReviewPage({
   useEffect(() => {
     const onKeyNav = (e: KeyboardEvent) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      if (appearanceOpen || clearPersonalConfirm || quickNoteToDelete) return;
+      if (appearanceOpen || personalNoteToDelete || quickNoteToDelete || editingAnnotation) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -191,7 +256,7 @@ export function ReviewPage({
     };
     window.addEventListener("keydown", onKeyNav);
     return () => window.removeEventListener("keydown", onKeyNav);
-  }, [index, lecture.slides, onSlideChange, appearanceOpen, clearPersonalConfirm, quickNoteToDelete]);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, personalNoteToDelete, quickNoteToDelete, editingAnnotation]);
 
   useEffect(() => {
     if (!appearanceOpen) setAppearanceDraft(appearance);
@@ -224,7 +289,7 @@ export function ReviewPage({
   const handleExportMarkdown = (mode: ExportMode = exportMode) => {
     setExportOpen(false);
     downloadLectureMarkdown(lecture, { mode, bookmarks });
-    toast({ message: "Exported lecture notes as Markdown (.md)." });
+    toast({ tone: "success", message: "Exported lecture notes as Markdown (.md)." });
   };
 
   const handleExportPdf = (mode: ExportMode = exportMode) => {
@@ -233,9 +298,14 @@ export function ReviewPage({
   };
 
   const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
+  const closeAppearance = () => {
+    setAppearanceOpen(false);
+    setAppearanceDraft(appearance);
+    window.setTimeout(() => document.querySelector<HTMLButtonElement>(".appearance-trigger")?.focus(), 0);
+  };
   const noteStyle = appearanceStyle(liveAppearance);
   const bookmarked = Boolean(
-    slide && bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id),
+    slide && bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id && isReviewBookmark(item)),
   );
 
   const editHtml = (field: "polished" | "personal", value: string) => {
@@ -324,6 +394,7 @@ export function ReviewPage({
       setSaved(true);
       setPolishStatus(null);
       toast({
+        tone: "success",
         message: `Slide ${slide.number} polished locally (${result.modelId} · ${result.device.toUpperCase()}).`,
       });
     } catch (err) {
@@ -387,7 +458,7 @@ export function ReviewPage({
 
       setSaved(true);
       setPolishStatus(null);
-      toast({ message: `Polished ${completed} slides locally with ${aiModel}.` });
+      toast({ tone: "success", message: `Polished ${completed} slides locally with ${aiModel}.` });
     } catch (err) {
       setPolishStatus(null);
       const msg = err instanceof Error ? err.message : String(err);
@@ -517,38 +588,74 @@ export function ReviewPage({
     };
   }, [autoFinish, liveStatus, lecture.id, aiModel]);
 
+  const selectedQuickNote = activeTarget?.tab === "personal" && activeTarget.quickNoteId
+    ? annotations.find((entry) => entry.kind === "note" && entry.slideId === slide?.id && entry.noteId === activeTarget.quickNoteId)
+    : undefined;
+  const savedAnnotationsSection = (
+    <SavedLectureAnnotations
+      annotations={annotations}
+      availableSlides={availableSlides}
+      targetKey={selectedQuickNote?.key}
+      onGo={(annotation) => onSlideChange(annotation.slideId, { tab: "raw", annotationKey: annotation.key })}
+      onEdit={(annotation) => setEditingAnnotation({ lectureId: lecture.id, annotation })}
+      onDelete={(annotation) => {
+        if (annotation.kind === "bookmark") onRemoveBookmark(annotation.bookmark);
+        else setQuickNoteToDelete({ lectureId: lecture.id, slide: annotation.slide, noteId: annotation.noteId });
+      }}
+    />
+  );
+  const editing = editingAnnotation?.lectureId === lecture.id ? editingAnnotation.annotation : null;
+  const annotationDialogs = (
+    <>
+      {editing && (
+        <AnnotationEditor
+          key={editing.key}
+          kind={editing.kind}
+          text={editing.text}
+          onClose={() => setEditingAnnotation(null)}
+          onSave={(text) => editing.kind === "bookmark"
+            ? onSaveBookmarkNote(editing.bookmark.id, text)
+            : onUpdateQuickNote(editing.slide, editing.noteId, text)}
+        />
+      )}
+      {quickNoteToDelete && (
+        <DeleteConfirmation
+          title="Delete this quick note?"
+          description="This note will be removed from the slide."
+          onClose={() => setQuickNoteToDelete(null)}
+          onConfirm={async () => {
+            if (quickNoteToDelete.lectureId === lecture.id) {
+              await onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null);
+            }
+          }}
+        />
+      )}
+    </>
+  );
+  const surfaceClass = cx(
+    "note-surface",
+    liveAppearance.compact && "compact-notes",
+    !liveAppearance.examTips && "deemphasize-exam",
+  );
+
   if (!slide) {
     return (
       <div className="review-page">
-        <div className="review-context-bar">
-          <button onClick={onBack}>
-            <ArrowLeft size={15} /> Back
-          </button>
-          <span>
-            My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
-            <strong>{shortLectureTitle(lecture.title)}</strong>
-          </span>
-        </div>
+        <BackButton destination={backDestination} onBack={onBack} />
         <EmptyState
           icon={MonitorPlay}
           title="Capturing first slide…"
           text="JotDown is listening to your active lecture tab. Captured slides and live captions will appear here automatically."
         />
+        {annotations.length > 0 && savedAnnotationsSection}
+        {annotationDialogs}
       </div>
     );
   }
 
   return (
     <div className="review-page">
-      <div className="review-context-bar">
-        <button onClick={onBack}>
-          <ArrowLeft size={15} /> Back
-        </button>
-        <span>
-          My Library <ChevronRight size={12} /> {locationLabel} <ChevronRight size={12} />{" "}
-          <strong>{shortLectureTitle(lecture.title)}</strong>
-        </span>
-      </div>
+      <BackButton destination={backDestination} onBack={onBack} />
       <section className="page-heading lecture-heading">
         <div>
           <h1>{lecture.title}</h1>
@@ -647,7 +754,7 @@ export function ReviewPage({
       </section>
 
       <div className="review-grid">
-        <section className="card slide-viewer">
+        <section className="card slide-viewer" ref={slideViewerRef}>
           <div className="card-head">
             <div>
               <h2>{slide.title || `Slide ${slide.number}`}</h2>
@@ -697,7 +804,7 @@ export function ReviewPage({
           </div>
         </section>
 
-        <section className="card notes-panel">
+        <section className="card notes-panel" ref={notesPanelRef}>
           <div className="notes-head">
             <div>
               <h2>Lecture Notes</h2>
@@ -731,120 +838,158 @@ export function ReviewPage({
               <Edit3 size={15} /> My Notes
             </button>
           </div>
-          {tab === "personal" && quickNotes.length > 0 && (
-            <div className="review-quick-note">
-              <strong>My Quick Notes</strong>
-              {quickNotes.map((note, index) => (
-                <form key={`${slide.id}:${note.id}`} onSubmit={(event) => {
-                  event.preventDefault();
-                  const text = new FormData(event.currentTarget).get("note");
-                  if (typeof text === "string") void onUpdateQuickNote(slide, note.id, text);
+          {tab === "personal" && savedAnnotationsSection}
+          {tab === "personal" && (
+            <section className="review-personal-notes" aria-label="Personal Notes">
+              <h3>Personal Notes</h3>
+              <PersonalNotesToolbar />
+              <div
+                className={surfaceClass}
+                style={noteStyle}
+                data-search-match={(activeTarget?.tab === "personal" && !activeTarget.quickNoteId) || undefined}
+              >
+                <EditableNote
+                  syncKey={`${slide.id}:personal`}
+                  html={slide.personal}
+                  placeholder="Add your own explanation, mnemonic, or question…"
+                  ariaLabel="Editable personal notes"
+                  onChange={(value) => editHtml("personal", value)}
+                />
+              </div>
+              <div className="notes-actions">
+                <Button onClick={() => {
+                  setSaved(true);
+                  toast({ tone: "success", message: "Personal note saved locally." });
                 }}>
-                  <textarea key={note.text} name="note" rows={2} aria-label={`Quick note ${index + 1}`} defaultValue={note.text} />
-                  <div className="review-quick-note-actions">
-                    <Button variant="ghost" type="button" onClick={() => setQuickNoteToDelete({ slide, noteId: note.id })}>
-                      Delete quick note
-                    </Button>
-                    <Button variant="secondary" type="submit">Save quick note</Button>
-                  </div>
-                </form>
-              ))}
+                  Save note
+                </Button>
+                <Button
+                  variant="ghost"
+                  icon={Trash2}
+                  onClick={() => setPersonalNoteToDelete({ lectureId: lecture.id, slideId: slide.id })}
+                >
+                  Clear
+                </Button>
+              </div>
+            </section>
+          )}
+          {tab !== "personal" && (
+            <div
+              className={surfaceClass}
+              style={noteStyle}
+              data-search-match={activeTarget?.tab === "polished" || undefined}
+            >
+              {tab === "raw" ? (
+                <div className="transcript-list">
+                  {slide.transcript.length === 0 ? (
+                    <p className="placeholder-note">
+                      {liveStatus === "active"
+                        ? "Listening for live captions on this slide…"
+                        : "No raw captions were captured for this slide."}
+                    </p>
+                  ) : (
+                    slide.transcript.map((segment, sIdx, arr) => {
+                      const speakerName = (segment.speaker && segment.speaker.trim()) || "Speaker";
+                      const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== segment.speaker;
+                      const palette = getSpeakerColor(speakerName);
+                      const initials = getSpeakerInitials(speakerName);
+                      const transcriptMatch = targetLineId === segment.id;
+                      const linked = annotationsByLine.get(segment.id);
+                      const expanded = expandedGroup?.lineId === segment.id ? expandedGroup.kind : undefined;
+
+                      return (
+                        <article className="transcript-segment" key={segment.id} data-search-match={transcriptMatch ? true : undefined}>
+                          {isNewSpeaker && (
+                            <div className="transcript-speaker-badge">
+                              {segment.avatarUrl ? (
+                                <img
+                                  src={segment.avatarUrl}
+                                  alt={speakerName}
+                                  className="speaker-avatar-img"
+                                  onError={(e) => {
+                                    const target = e.currentTarget;
+                                    target.style.display = "none";
+                                    const fallback = target.nextElementSibling as HTMLElement | null;
+                                    if (fallback) fallback.style.display = "inline-flex";
+                                  }}
+                                />
+                              ) : null}
+                              <span
+                                className="speaker-avatar-initials"
+                                style={{
+                                  backgroundColor: palette.bg,
+                                  color: palette.color,
+                                  display: segment.avatarUrl ? "none" : "inline-flex",
+                                }}
+                              >
+                                {initials}
+                              </span>
+                              <strong className="speaker-name">{speakerName}</strong>
+                              {(segment.source === "whisper-verified" ||
+                                segment.source === "whisper-fallback") && (
+                                <span
+                                  className="whisper-verified-badge"
+                                  title="Transcribed locally from lecture audio"
+                                >
+                                  ✓ Whisper
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <div className="transcript-body-line">
+                            {(liveAppearance.timestamps || linked) && (
+                              <div className="transcript-moment">
+                                {liveAppearance.timestamps && <time>{segment.time}</time>}
+                                {linked && (
+                                  <TranscriptAnnotationIndicators
+                                    annotations={linked}
+                                    expanded={expanded}
+                                    onToggle={(kind) => setAnnotationDisclosure({
+                                      target: rawTarget,
+                                      group: expanded === kind ? undefined : { lineId: segment.id, kind },
+                                    })}
+                                  />
+                                )}
+                              </div>
+                            )}
+                            <div>
+                              <p>{segment.correctedText || segment.text}</p>
+                              {segment.correctedText && (
+                                <details className="transcript-original" open={transcriptMatch && rawTarget?.showOriginal ? true : undefined}>
+                                  <summary>Original Meet caption</summary>
+                                  <p>{segment.text}</p>
+                                </details>
+                              )}
+                            </div>
+                          </div>
+                          {expanded && linked && (
+                            <AnnotationPreviews
+                              annotations={linked.filter(({ kind }) => kind === expanded)}
+                              targetKey={rawTarget?.annotationKey}
+                            />
+                          )}
+                        </article>
+                      );
+                    })
+                  )}
+                  {annotationsWithoutCaptions.length > 0 && (
+                    <section className="unlinked-annotations" aria-label="Saved annotations without captions">
+                      <h3>Saved annotations without captions</h3>
+                      <AnnotationPreviews annotations={annotationsWithoutCaptions} targetKey={rawTarget?.annotationKey} />
+                    </section>
+                  )}
+                </div>
+              ) : (
+                <EditableNote
+                  syncKey={`${slide.id}:polished`}
+                  html={slide.polished}
+                  placeholder="Add your own explanation, mnemonic, or question…"
+                  ariaLabel="Editable polished notes"
+                  onChange={(value) => editHtml("polished", value)}
+                />
+              )}
             </div>
           )}
-          {tab === "personal" && <PersonalNotesToolbar />}
-          <div
-            className={cx(
-              "note-surface",
-              liveAppearance.compact && "compact-notes",
-              !liveAppearance.examTips && "deemphasize-exam",
-            )}
-            style={noteStyle}
-          >
-            {tab === "raw" ? (
-              <div className="transcript-list">
-                {slide.transcript.length === 0 ? (
-                  <p className="placeholder-note">
-                    {liveStatus === "active"
-                      ? "Listening for live captions on this slide…"
-                      : "No raw captions were captured for this slide."}
-                  </p>
-                ) : (
-                  slide.transcript.map((segment, sIdx, arr) => {
-                    const speakerName = (segment.speaker && segment.speaker.trim()) || "Speaker";
-                    const isNewSpeaker = sIdx === 0 || arr[sIdx - 1].speaker !== segment.speaker;
-                    const palette = getSpeakerColor(speakerName);
-                    const initials = getSpeakerInitials(speakerName);
-
-                    return (
-                      <article className="transcript-segment" key={segment.id}>
-                        {isNewSpeaker && (
-                          <div className="transcript-speaker-badge">
-                            {segment.avatarUrl ? (
-                              <img
-                                src={segment.avatarUrl}
-                                alt={speakerName}
-                                className="speaker-avatar-img"
-                                onError={(e) => {
-                                  const target = e.currentTarget;
-                                  target.style.display = "none";
-                                  const fallback = target.nextElementSibling as HTMLElement | null;
-                                  if (fallback) fallback.style.display = "inline-flex";
-                                }}
-                              />
-                            ) : null}
-                            <span
-                              className="speaker-avatar-initials"
-                              style={{
-                                backgroundColor: palette.bg,
-                                color: palette.color,
-                                display: segment.avatarUrl ? "none" : "inline-flex",
-                              }}
-                            >
-                              {initials}
-                            </span>
-                            <strong className="speaker-name">{speakerName}</strong>
-                            {(segment.source === "whisper-verified" ||
-                              segment.source === "whisper-fallback") && (
-                              <span
-                                className="whisper-verified-badge"
-                                title="Transcribed locally from lecture audio"
-                              >
-                                ✓ Whisper
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        <div className="transcript-body-line">
-                          {liveAppearance.timestamps && <time>{segment.time}</time>}
-                          <div>
-                            <p>{segment.correctedText || segment.text}</p>
-                            {segment.correctedText && (
-                              <details className="transcript-original">
-                                <summary>Original Meet caption</summary>
-                                <p>{segment.text}</p>
-                              </details>
-                            )}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })
-                )}
-              </div>
-            ) : (
-              <EditableNote
-                syncKey={`${slide.id}:${tab}`}
-                html={tab === "polished" ? slide.polished : slide.personal}
-                placeholder="Add your own explanation, mnemonic, or question…"
-                ariaLabel={
-                  tab === "polished" ? "Editable polished notes" : "Editable personal notes"
-                }
-                onChange={(value) =>
-                  editHtml(tab === "polished" ? "polished" : "personal", value)
-                }
-              />
-            )}
-          </div>
           {whisperStatus && (
             <div className="ai-polish-progress" role="status" aria-live="polite">
               <div className="ai-polish-progress-head">
@@ -906,7 +1051,7 @@ export function ReviewPage({
                   variant="secondary"
                   onClick={() => {
                     setSaved(true);
-                    toast({ message: "Note saved locally." });
+                    toast({ tone: "success", message: "Note saved locally." });
                   }}
                 >
                   Save
@@ -914,45 +1059,21 @@ export function ReviewPage({
               )}
             </div>
           )}
-          {tab === "personal" && (
-            <div className="notes-actions">
-              <Button
-                onClick={() => {
-                  setSaved(true);
-                  toast({ message: "Personal note saved locally." });
-                }}
-              >
-                Save note
-              </Button>
-              <Button
-                variant="ghost"
-                icon={Trash2}
-                onClick={() => setClearPersonalConfirm(true)}
-              >
-                Clear
-              </Button>
-            </div>
-          )}
         </section>
       </div>
-      {quickNoteToDelete && (
-        <ConfirmModal
-          title="Delete this quick note?"
-          description="This note will be removed from the slide."
-          onClose={() => setQuickNoteToDelete(null)}
-          onConfirm={() => void onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null)}
-        />
-      )}
-      {clearPersonalConfirm && (
-        <ConfirmModal
-          title="Clear Personal Note"
-          description="Are you sure you want to clear your personal note for this slide?"
-          confirmLabel="Clear Note"
+      {annotationDialogs}
+      {personalNoteToDelete && (
+        <DeleteConfirmation
+          title="Delete this personal note?"
+          description="This will remove your personal note from this slide."
           onConfirm={() => {
-            onUpdateSlide({ ...slide, personal: "" });
-            toast({ message: "Personal note cleared." });
+            if (personalNoteToDelete.lectureId !== lecture.id) return;
+            const targetSlide = lecture.slides.find(({ id }) => id === personalNoteToDelete.slideId);
+            if (!targetSlide) return;
+            onUpdateSlide({ ...targetSlide, personal: "" });
+            toast({ tone: "success", message: "Personal note cleared." });
           }}
-          onClose={() => setClearPersonalConfirm(false)}
+          onClose={() => setPersonalNoteToDelete(null)}
         />
       )}
       {appearanceOpen && (
@@ -963,14 +1084,19 @@ export function ReviewPage({
           onApply={() => onApplyAppearance(appearanceDraft)}
           onClose={() => {
             const unsaved = JSON.stringify(appearanceDraft) !== JSON.stringify(appearance);
-            if (unsaved && !window.confirm("Discard unsaved appearance changes?")) return;
-            setAppearanceOpen(false);
-            setAppearanceDraft(appearance);
-            window.setTimeout(
-              () => document.querySelector<HTMLButtonElement>(".appearance-trigger")?.focus(),
-              0,
-            );
+            if (unsaved) setDiscardAppearance(true);
+            else closeAppearance();
           }}
+        />
+      )}
+      {discardAppearance && (
+        <ConfirmationDialog
+          title="Discard unsaved appearance changes?"
+          description="Your last saved appearance settings will be kept."
+          cancelLabel="Keep editing"
+          confirmLabel="Discard changes"
+          onConfirm={closeAppearance}
+          onClose={() => setDiscardAppearance(false)}
         />
       )}
     </div>

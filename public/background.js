@@ -39,7 +39,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     captureStartPending = true;
-    startCaptureFromPopup(message.tabId, message.subject)
+    startCaptureFromPopup(message.tabId, message.subject, message.confirmedTitle)
       .then(sendResponse)
       .finally(() => {
         captureStartPending = false;
@@ -53,6 +53,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   ) {
     showCaptureStopConfirmation(message.lectureId)
       .then(sendResponse)
+      .catch(() => sendResponse({ status: "error" }));
+    return true;
+  }
+
+  if (
+    message.action === "CHECK_CAPTURE_SUBJECT" &&
+    (sender.url === chrome.runtime.getURL("popup.html") ||
+      extractMeetRoomCodeFromUrl(sender.url))
+  ) {
+    const subject =
+      typeof message.subject === "string" ? message.subject.trim() : "";
+    const tabTitle =
+      typeof message.tabTitle === "string" ? message.tabTitle : sender.tab?.title;
+    findCaptureTitleConflict(cleanLectureTitle(tabTitle, subject))
+      .then((conflict) => sendResponse(conflict || { status: "available" }))
       .catch(() => sendResponse({ status: "error" }));
     return true;
   }
@@ -80,7 +95,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const lecture = await JotDownDB.getLecture(lectureId);
       if (!lecture) return { status: "not-found" };
 
-      lecture.title = cleanLectureTitle("", subject);
+      const title = cleanLectureTitle("", subject);
+      const conflict = await findCaptureTitleConflict(
+        title,
+        message.confirmedTitle,
+        lectureId,
+      );
+      if (conflict) return conflict;
+      lecture.title = title;
       lecture.subjectId = inferSubjectId(subject);
       await JotDownDB.putLecture(lecture);
       await chrome.storage.local.set({ subject });
@@ -189,6 +211,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         "isCapturing",
       ]);
       if (storedPrefs.isCapturing) return { status: "busy" };
+      const conflict = await findCaptureTitleConflict(
+        title,
+        message.confirmedTitle,
+      );
+      if (conflict) return conflict;
       const whisperMode = storedPrefs.whisperMode || "auto";
       const aiModel = storedPrefs.aiModel || "Qwen2.5-0.5B-Instruct";
 
@@ -753,7 +780,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         notes.unshift({
           id: noteId,
           text,
-          time: time || slide.time || "00:00",
+          time: typeof time === "string" ? time : "",
+          transcriptId: findAnnotationTranscript(slide, time)?.id,
+          createdAt: Date.now(),
         });
       slide.quickNotes = notes;
       delete slide.quickNote;
@@ -816,21 +845,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           : lecture.slides.at(-1);
       if (!targetSlide) return { status: "not-found" };
 
-      const lastSeg = (targetSlide.transcript || []).findLast(
-        (segment) =>
-          !time || parseTimeToSec(segment.time) <= parseTimeToSec(time),
-      );
-      const timestamp = time || targetSlide.time || "00:00";
+      const timestamp = typeof time === "string" ? time : "";
+      const lastSeg = findAnnotationTranscript(targetSlide, timestamp);
       const noteText = typeof note === "string" ? note : "";
       const bookmark = {
         id: bookmarkId || `b-${crypto.randomUUID()}`,
         lectureId: lecture.id,
         slideId: targetSlide.id,
-        title: `${targetSlide.title} (${timestamp})`,
-        category: "Questions",
+        title: timestamp ? `${targetSlide.title} (${timestamp})` : targetSlide.title,
         timestamp,
         excerpt: lastSeg?.text || "Bookmarked during live lecture capture.",
         note: bookmarkId ? noteText : noteText.trim(),
+        transcriptId: lastSeg?.id,
+        slideNumber: targetSlide.number,
+        source: "capture",
+        createdAt: Date.now(),
       };
 
       const saved = await JotDownDB.saveBookmarkNote(

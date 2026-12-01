@@ -1,0 +1,219 @@
+.feedback-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(420px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  pointer-events: auto;
+  border: 1px solid #e9e5f4;
+  border-radius: 22px;
+  background: #fdfcff;
+  color: #17173f;
+  font-family: var(--font-body, system-ui, sans-serif);
+  box-shadow: 0 26px 48px rgb(23 22 48 / 24%);
+}
+
+.feedback-dialog::backdrop {
+  background: rgb(23 22 48 / 32%);
+  backdrop-filter: blur(2px);
+  pointer-events: auto;
+}
+
+.capture-hidden .feedback-dialog::backdrop {
+  visibility: hidden;
+}
+
+.feedback-dialog-body {
+  padding: clamp(16px, 4vh, 30px) clamp(16px, 5vw, 26px) clamp(16px, 4vh, 28px);
+  text-align: center;
+}
+
+.delete-confirmation .jot-mascot {
+  --jot-size: clamp(86px, 31vh, 192px);
+  cursor: inherit;
+}
+
+.delete-confirmation .jot-mascot-halo {
+  width: 116%;
+  height: 116%;
+}
+
+.feedback-dialog h2 {
+  margin: 0;
+  font: 800 20px/1.25 var(--font-body, system-ui, sans-serif);
+  letter-spacing: -0.35px;
+}
+
+.feedback-dialog p {
+  max-width: 320px;
+  margin: 9px auto 0;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.feedback-dialog [role="alert"] {
+  color: #a12245;
+}
+
+.feedback-dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.feedback-dialog button {
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 1px solid #e3def1;
+  border-radius: 12px;
+  background: white;
+  color: #17173f;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.feedback-dialog button:hover:not(:disabled) {
+  background: #f4efff;
+}
+
+.feedback-dialog button:focus-visible,
+.toast button:focus-visible {
+  outline: 3px solid #cbbbfd;
+  outline-offset: 2px;
+}
+
+.feedback-dialog button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.feedback-dialog .feedback-confirm,
+.toast-action {
+  border-color: #6247f5;
+  background: #6247f5;
+  color: white;
+}
+
+.feedback-dialog .feedback-confirm:hover:not(:disabled),
+.toast-action:hover {
+  border-color: #5137d7;
+  background: #5137d7;
+}
+
+.delete-confirmation .feedback-confirm {
+  border-color: #b3294d;
+  background: #b3294d;
+  color: white;
+}
+
+.delete-confirmation .feedback-confirm:hover:not(:disabled) {
+  border-color: #94203d;
+  background: #94203d;
+}
+
+.feedback-dialog .feedback-dialog-alternative {
+  min-height: 36px;
+  margin-top: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: #5e36ca;
+}
+
+.toast {
+  position: fixed;
+  z-index: 2147483647;
+  right: 24px;
+  bottom: 24px;
+  width: fit-content;
+  max-width: min(400px, calc(100% - 48px));
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 6px 8px 6px 12px;
+  pointer-events: none;
+  border: 1px solid #e6def6;
+  border-radius: 16px;
+  background: white;
+  color: #2c1b60;
+  font-family: var(--font-body, system-ui, sans-serif);
+  box-shadow: 0 8px 24px rgba(53, 33, 117, 0.12), 0 2px 4px rgba(53, 33, 117, 0.05);
+}
+
+.toast-success {
+  min-height: 60px;
+  padding-inline-start: 10px;
+}
+
+.toast-success > .jot-mascot {
+  --jot-size: 46px;
+  flex: none;
+  margin: 0;
+  cursor: inherit;
+}
+
+.toast-success .jot-mascot-halo {
+  opacity: 0.55;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.toast-success .toast-message {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.toast button {
+  flex: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.toast .toast-action {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.toast-close {
+  display: grid;
+  width: 32px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #7865a4;
+}
+
+.toast-close:hover {
+  background: #f0e9ff;
+  color: #2c1b60;
+}
+
+@media (max-width: 640px) {
+  .toast {
+    right: 12px;
+    bottom: 12px;
+    max-width: calc(100% - 24px);
+    gap: 8px;
+  }
+}

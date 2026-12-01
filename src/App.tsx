@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { prewarmLocalAiIfCached } from "./ai/localPolisher";
 import {
-  ACTIVE_RECORDING_ID,
   Button,
   cx,
   EmptyState,
@@ -9,26 +8,26 @@ import {
   Logo,
   navGroups,
   type Page,
-  type Toast,
 } from "./components/DashboardPrimitives";
-import { BookOpen, CheckCircle2, Menu, X } from "./components/Icons";
+import DeleteConfirmation from "./components/DeleteConfirmation";
+import { BookOpen, Menu, X } from "./components/Icons";
+import { useToast } from "./components/useToast";
 import SharedSpace from "./components/SharedSpace";
 import {
   defaultAppearance,
   getSlideQuickNotes,
-  seedBookmarks,
+  isReviewBookmark,
   seedFolders,
-  seedLectures,
   type Appearance,
   type Bookmark as BookmarkType,
   type Lecture,
   type LibraryFolder,
   type Slide,
 } from "./data";
+import { findAnnotationTranscript } from "./lectureAnnotations";
 import {
   broadcastSync,
   deleteBookmark,
-  deleteLectureAudio,
   importBackupJson,
   loadOrSeedDatabase,
   putBookmark,
@@ -41,9 +40,18 @@ import {
   type LocalAiModelId,
 } from "./db/jotdownDb";
 import { LibraryPage } from "./pages/LibraryPage";
-import { ReviewPage } from "./pages/ReviewPage";
-import { BookmarksPage, SearchPage } from "./pages/SearchAndBookmarksPage";
+import { ReviewPage, type ReviewTarget } from "./pages/ReviewPage";
+import { BookmarksPage } from "./pages/BookmarksPage";
 import { SettingsPage } from "./pages/SettingsPages";
+
+type WorkspacePage = Exclude<Page, "review">;
+
+const backDestinations: Record<WorkspacePage, string> = {
+  library: "Library",
+  bookmarks: "Bookmarks",
+  shared: "Shared Space",
+  settings: "Settings",
+};
 
 function App() {
   const initialParams = useMemo(() => {
@@ -54,38 +62,53 @@ function App() {
     };
   }, []);
   const { arrivedFromCapture, capturedLectureId } = initialParams;
-  const [lectures, setLectures] = useState<Lecture[]>(seedLectures);
-  const [bookmarks, setBookmarks] = useState<BookmarkType[]>(seedBookmarks);
+  const [lectures, setLectures] = useState<Lecture[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkType[]>([]);
+  const [bookmarkToDelete, setBookmarkToDelete] = useState<BookmarkType | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
   const [folders, setFolders] = useState<LibraryFolder[]>(seedFolders);
   const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
-  const [reviewOrigin, setReviewOrigin] = useState<"library" | "search" | "bookmarks">("library");
-  const [lectureId, setLectureId] = useState(capturedLectureId || ACTIVE_RECORDING_ID);
+  const [reviewParent, setReviewParent] = useState<WorkspacePage>("library");
+  const [lectureId, setLectureId] = useState(capturedLectureId);
   const [liveLectureId, setLiveLectureId] = useState<string | null>(null);
-  const [slideId, setSlideId] = useState(() => {
-    const active = seedLectures.find((item) => item.id === (capturedLectureId || ACTIVE_RECORDING_ID));
-    return active?.slides[0]?.id || "l1-s1";
-  });
+  const [slideId, setSlideId] = useState<string>();
+  const [reviewSearchTarget, setReviewSearchTarget] = useState<ReviewTarget>();
   const [isLiveCapturing, setIsLiveCapturing] = useState(false);
   const [isLivePaused, setIsLivePaused] = useState(false);
   const [autoFinishLectureId, setAutoFinishLectureId] = useState<string | null>(
     arrivedFromCapture && capturedLectureId ? capturedLectureId : null,
   );
-  const [toast, setToast] = useState<Toast | null>(
-    arrivedFromCapture ? { message: "Lecture saved" } : null,
+  const setToast = useToast(
+    arrivedFromCapture ? { tone: "success", message: "Lecture saved!" } : null,
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [libraryFolderId, setLibraryFolderId] = useState<string | null>(null);
   const [sharedIncomingCount, setSharedIncomingCount] = useState(0);
+  const openFolderId = folders.some(({ id }) => id === libraryFolderId) ? libraryFolderId : null;
+  const workspaceKey = page === "library" && openFolderId ? `folder:${openFolderId}` : page;
+  const workspaceView = useRef<{ page: WorkspacePage; key: string } | null>(null);
+  const workspaceScroll = useRef(new Map<string, number>());
+
+  const rememberWorkspaceScroll = useCallback(() => {
+    const view = workspaceView.current;
+    if (view) workspaceScroll.current.set(view.key, window.scrollY);
+  }, []);
+
+  useLayoutEffect(() => {
+    workspaceView.current = page === "review" ? null : { page, key: workspaceKey };
+    window.scrollTo({ top: workspaceScroll.current.get(workspaceKey) ?? 0, behavior: "instant" });
+  }, [page, workspaceKey]);
 
   const hydratedRef = useRef(false);
   const liveLectureIdRef = useRef<string | null>(null);
   const isLiveCapturingRef = useRef(false);
-  const lastSyncedLectures = useRef<Lecture[]>(seedLectures);
+  const lastSyncedLectures = useRef(lectures);
   const lastSyncedFolders = useRef<LibraryFolder[]>(seedFolders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
   const refreshTriggerRef = useRef<(() => void) | null>(null);
+  const pendingSlideBookmarks = useRef(new Set<string>());
 
   useEffect(() => {
     liveLectureIdRef.current = liveLectureId;
@@ -198,12 +221,14 @@ function App() {
             const targetId = msg.lectureId || snapshot.lectures[0]?.id;
             if (targetId) {
               const target = snapshot.lectures.find((l) => l.id === targetId);
+              rememberWorkspaceScroll();
+              setReviewParent("library");
               setLectureId(targetId);
+              setReviewSearchTarget(undefined);
               if (target?.slides[0]) setSlideId(target.slides[0].id);
               setAutoFinishLectureId(targetId);
-              setReviewOrigin("library");
               setPage("review");
-              setToast({ message: "Lecture saved" });
+              setToast({ tone: "success", message: "Lecture saved!" });
             }
           })
           .catch(() => {});
@@ -211,17 +236,19 @@ function App() {
     };
     chrome.runtime.onMessage.addListener(onMsg);
     return () => chrome.runtime.onMessage.removeListener(onMsg);
-  }, []);
+  }, [rememberWorkspaceScroll]);
 
   // Sync live capture state from Chrome Extension storage (or localStorage dev fallback)
   useEffect(() => {
     const openActiveSession = (paused: boolean, targetLectureId?: string | null) => {
-      const resolvedId = targetLectureId || ACTIVE_RECORDING_ID;
+      const resolvedId = targetLectureId ?? null;
+      rememberWorkspaceScroll();
+      setReviewParent("library");
       setIsLiveCapturing(true);
       setIsLivePaused(paused);
       setLiveLectureId(resolvedId);
       setLectureId(resolvedId);
-      setReviewOrigin("library");
+      setReviewSearchTarget(undefined);
       setPage("review");
     };
 
@@ -284,7 +311,7 @@ function App() {
     } catch {
       // ignore
     }
-  }, []);
+  }, [rememberWorkspaceScroll]);
 
   // Persist each store independently to IndexedDB once hydrated
   useEffect(() => {
@@ -330,28 +357,41 @@ function App() {
     }
   }, [aiModel]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
   const activeLectures = lectures.filter((lecture) => !lecture.deleted);
+  const activeLectureIds = new Set(activeLectures.map(({ id }) => id));
+  const activeBookmarks = bookmarks.filter((bookmark) => activeLectureIds.has(bookmark.lectureId));
   const lecture = activeLectures.find((item) => item.id === lectureId) || activeLectures[0];
 
   const navigate = (target: Page) => {
+    rememberWorkspaceScroll();
+    if (target === "library" && page === "library") setLibraryFolderId(null);
     setPage(target);
     setSidebarOpen(false);
+    setReviewSearchTarget(undefined);
   };
 
-  const openLecture = (nextLectureId: string, nextSlideId?: string) => {
-    const nextLecture = lectures.find((item) => item.id === nextLectureId);
-    if (!nextLecture) return;
-    if (page === "library" || page === "search" || page === "bookmarks") setReviewOrigin(page);
-    setLectureId(nextLectureId);
+  const changeLibraryFolder = (nextId: string | null) => {
+    rememberWorkspaceScroll();
+    setLibraryFolderId(nextId);
+  };
+
+  const openReview = (nextLecture: Lecture, nextSlideId?: string, searchTarget?: ReviewTarget) => {
+    rememberWorkspaceScroll();
+    const from = workspaceView.current;
+    if (from) setReviewParent(from.page);
+    setLectureId(nextLecture.id);
     setSlideId(nextSlideId || nextLecture.slides[0]?.id);
+    setReviewSearchTarget(searchTarget && { ...searchTarget });
     setPage("review");
   };
+  const openLecture = (nextLectureId: string, nextSlideId?: string, searchTarget?: ReviewTarget) => {
+    const nextLecture = lectures.find((item) => item.id === nextLectureId);
+    if (nextLecture) openReview(nextLecture, nextSlideId, searchTarget);
+  };
+  const changeReviewSlide = useCallback((id: string, target?: ReviewTarget) => {
+    setSlideId(id);
+    setReviewSearchTarget(target);
+  }, []);
 
   const updateSlide = (nextSlide: Slide) => {
     setLectures((current) =>
@@ -399,7 +439,7 @@ function App() {
   const updateQuickNote = async (slide: Slide, noteId: string, text: string | null) => {
     if (text !== null && !text.trim()) {
       setToast({ message: "Write a quick note before saving." });
-      return;
+      return false;
     }
     const remove = text === null;
     const success = remove ? "Quick note deleted." : "Quick note saved.";
@@ -418,10 +458,10 @@ function App() {
         refreshTriggerRef.current?.();
       } catch {
         setToast({ message: failure });
-        return;
+        return false;
       }
-      setToast({ message: success });
-      return;
+      setToast({ tone: "success", message: success });
+      return true;
     }
     setLectures((current) =>
       current.map((item) =>
@@ -441,6 +481,8 @@ function App() {
           : item,
       ),
     );
+    setToast({ tone: "success", message: success });
+    return true;
   };
 
   const notifyBookmarksChanged = () => {
@@ -463,6 +505,7 @@ function App() {
       setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
       notifyBookmarksChanged();
       setToast({
+        tone: "success",
         message: "Bookmark removed.",
         action: "Undo",
         onAction: () => {
@@ -479,51 +522,56 @@ function App() {
     if (saved) {
       setBookmarks((items) => items.map((item) => item.id === id ? { ...item, note } : item));
       notifyBookmarksChanged();
+      setToast({ tone: "success", message: "Bookmark note saved." });
     }
     return saved;
   };
 
-  const addBookmark = async (
-    currentLecture: Lecture,
-    slide: Slide,
-    category: BookmarkType["category"] = "Definitions",
-  ) => {
+  const addBookmark = async (currentLecture: Lecture, slide: Slide) => {
     const existing = bookmarks.find(
-      (item) => item.lectureId === currentLecture.id && item.slideId === slide.id,
+      (item) => item.lectureId === currentLecture.id && item.slideId === slide.id && isReviewBookmark(item),
     );
     if (existing) {
-      await removeBookmark(existing);
+      setBookmarkToDelete(existing);
       return;
     }
+    const key = `${currentLecture.id}:${slide.id}`;
+    if (pendingSlideBookmarks.current.has(key)) return;
+    pendingSlideBookmarks.current.add(key);
     try {
+      const createdAt = Date.now();
       await saveBookmark({
-        id: `b-${Date.now()}`,
+        id: `b-${crypto.randomUUID()}`,
         lectureId: currentLecture.id,
         slideId: slide.id,
         title: slide.title,
-        category,
         timestamp: slide.time,
+        transcriptId: findAnnotationTranscript(slide, slide.time)?.id,
+        slideNumber: slide.number,
+        source: "review",
         excerpt: slide.transcript[0]?.text || "Saved lecture moment",
+        createdAt,
       });
-      setToast({ message: "Moment added to bookmarks." });
+      setToast({ tone: "success", message: "Moment added to bookmarks." });
     } catch {
       setToast({ message: "Could not save the bookmark." });
+    } finally {
+      pendingSlideBookmarks.current.delete(key);
     }
   };
 
   const counts = {
     review: 0,
     library: activeLectures.length,
-    search: 0,
-    bookmarks: bookmarks.length,
+    bookmarks: activeBookmarks.length,
     shared: sharedIncomingCount,
     settings: 0,
   };
 
-  const activeNav = page === "review" ? "library" : page;
+  const activeNav = page === "review" ? reviewParent : page;
 
   return (
-    <div className="app-shell">
+    <div className={cx("app-shell", page === "settings" && "settings-shell")}>
       <aside className={cx("sidebar", sidebarOpen && "sidebar-open")}>
         <div className="sidebar-head">
           <Logo />
@@ -540,37 +588,39 @@ function App() {
           {navGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <p className="nav-label">{group.label}</p>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    className={cx("nav-item", activeNav === item.id && "nav-item-active")}
-                    key={item.id}
-                    onClick={() => navigate(item.id)}
-                  >
-                    <Icon size={18} />
-                    <span>{item.label}</span>
-                    {counts[item.id] > 0 && <span className="nav-count">{counts[item.id]}</span>}
-                  </button>
-                );
-              })}
+              {group.items.map((item) => (
+                <button
+                  className={cx("nav-item", activeNav === item.id && "nav-item-active")}
+                  key={item.id}
+                  aria-current={page === item.id ? "page" : activeNav === item.id ? "location" : undefined}
+                  onClick={() => navigate(item.id)}
+                >
+                  <item.icon size={18} />
+                  <span>{item.label}</span>
+                  {counts[item.id] > 0 && <span className="nav-count">{counts[item.id]}</span>}
+                </button>
+              ))}
             </div>
           ))}
         </nav>
+        <div className="sidebar-workspace">
+          <span className="sidebar-workspace-avatar" aria-hidden="true">JD</span>
+          <div>
+            <strong>Student Workspace</strong>
+            <small>Student profile</small>
+          </div>
+        </div>
       </aside>
 
       <main className="main-shell">
         <header className="topbar">
-          <div className="topbar-leading">
-            <button
-              className="icon-btn menu-btn"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation"
-            >
-              <Menu size={19} />
-            </button>
-          </div>
-          <div className="top-actions" />
+          <button
+            className="icon-btn"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open navigation"
+          >
+            <Menu size={19} />
+          </button>
         </header>
 
         <div className="page-wrap">
@@ -578,14 +628,14 @@ function App() {
             {lecture ? (
               <ReviewPage
                 lecture={lecture}
+                backDestination={backDestinations[reviewParent]}
+                onBack={() => navigate(reviewParent)}
                 initialSlideId={slideId}
-                bookmarks={bookmarks}
+                searchTarget={reviewSearchTarget}
+                bookmarks={activeBookmarks}
                 appearance={appearance}
-                locationLabel={
-                  folders.find((folder) => folder.id === lecture.folderId)?.name || "Recordings"
-                }
                 liveStatus={
-                  isLiveCapturing && lecture.id === (liveLectureId || ACTIVE_RECORDING_ID)
+                  isLiveCapturing && lecture.id === liveLectureId
                     ? isLivePaused
                       ? "paused"
                       : "active"
@@ -594,14 +644,15 @@ function App() {
                 aiModel={aiModel}
                 autoFinish={autoFinishLectureId === lecture.id}
                 onAutoFinishConsumed={() => setAutoFinishLectureId(null)}
-                onBack={() => setPage(reviewOrigin)}
-                onSlideChange={setSlideId}
+                onSlideChange={changeReviewSlide}
                 onUpdateSlide={updateSlide}
                 onUpdateQuickNote={updateQuickNote}
                 onBookmark={(slide) => addBookmark(lecture, slide)}
+                onSaveBookmarkNote={saveBookmarkNote}
+                onRemoveBookmark={setBookmarkToDelete}
                 onApplyAppearance={(next) => {
                   setAppearance(next);
-                  setToast({ message: "Note appearance saved locally." });
+                  setToast({ tone: "success", message: "Note appearance saved locally." });
                 }}
                 toast={setToast}
               />
@@ -620,9 +671,13 @@ function App() {
           </div>
           <div hidden={page !== "library"}>
             <LibraryPage
+              visible={page === "library"}
               lectures={lectures}
-              bookmarks={bookmarks}
+              bookmarks={activeBookmarks}
               folders={folders}
+              openFolderId={openFolderId}
+              onFolderChange={changeLibraryFolder}
+              activeCaptureId={isLiveCapturing ? liveLectureId : null}
               onOpenLecture={openLecture}
               onCapture={() =>
                 setToast({
@@ -635,35 +690,29 @@ function App() {
               toast={setToast}
             />
           </div>
-          <div hidden={page !== "search"}>
-            <SearchPage lectures={activeLectures} bookmarks={bookmarks} onOpen={openLecture} />
-          </div>
           <div hidden={page !== "bookmarks"}>
             <BookmarksPage
               lectures={activeLectures}
-              bookmarks={bookmarks}
+              bookmarks={activeBookmarks}
               onOpen={openLecture}
               onSaveNote={saveBookmarkNote}
-              onRemove={removeBookmark}
+              onRemove={setBookmarkToDelete}
             />
           </div>
           <div hidden={page !== "shared"}>
             <SharedSpace
               lectures={activeLectures}
               folders={folders}
+              toast={setToast}
               onLibrary={() => navigate("library")}
               onOpenLecture={(nextId) => openLecture(nextId)}
               onReceiveLecture={(receivedLecture, fromName) => {
                 setLectures((prev) => [receivedLecture, ...prev]);
                 setToast({
+                  tone: "success",
                   message: `Received "${receivedLecture.title}" from ${fromName} — saved in My Library.`,
                   action: "Open",
-                  onAction: () => {
-                    setLectureId(receivedLecture.id);
-                    setSlideId(receivedLecture.slides[0]?.id || "");
-                    setReviewOrigin("library");
-                    setPage("review");
-                  },
+                  onAction: () => openReview(receivedLecture),
                 });
               }}
               onIncomingCountChange={setSharedIncomingCount}
@@ -671,6 +720,7 @@ function App() {
           </div>
           <div hidden={page !== "settings"}>
             <SettingsPage
+              visible={page === "settings"}
               lectures={lectures}
               bookmarks={bookmarks}
               folders={folders}
@@ -678,10 +728,10 @@ function App() {
               aiModel={aiModel}
               onAiModelChange={(nextModel) => {
                 setAiModel(nextModel);
-                setToast({ message: `Local AI model set to ${nextModel}.` });
+                setToast({ tone: "success", message: `Local AI model set to ${nextModel}.` });
               }}
               onRestore={(data) => {
-                importBackupJson({
+                return importBackupJson({
                   lectures: data.lectures,
                   bookmarks: data.bookmarks,
                   folders: data.folders,
@@ -699,7 +749,7 @@ function App() {
                     setFolders(snapshot.folders);
                     setAppearance(snapshot.appearance);
                     setAiModel(snapshot.aiModel);
-                    setToast({ message: "Backup restored to IndexedDB successfully." });
+                    setToast({ tone: "success", message: "Backup restored to IndexedDB successfully." });
                   })
                   .catch(() => {
                     setToast({ message: "Failed to restore backup to IndexedDB." });
@@ -712,28 +762,13 @@ function App() {
         </div>
       </main>
 
-      {toast && (
-        <div className="toast" role="status">
-          <CheckCircle2 size={18} />
-          <span>{toast.message}</span>
-          {toast.action && (
-            <button
-              onClick={() => {
-                toast.onAction?.();
-                setToast(null);
-              }}
-            >
-              {toast.action}
-            </button>
-          )}
-          <button
-            className="toast-close"
-            onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
-          >
-            <X size={15} />
-          </button>
-        </div>
+      {bookmarkToDelete && (
+        <DeleteConfirmation
+          title="Delete this bookmark?"
+          description="This will remove the saved bookmark from your list."
+          onConfirm={() => removeBookmark(bookmarkToDelete)}
+          onClose={() => setBookmarkToDelete(null)}
+        />
       )}
     </div>
   );

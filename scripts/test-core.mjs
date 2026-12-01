@@ -167,6 +167,7 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
     "content/caption-scraper.js",
     "content/local-audio.js",
     "content/meet-prompt.js",
+    "assets/feedback.js",
     "db.js",
     "index.html",
     "popup.html",
@@ -204,7 +205,7 @@ test("Manifest grants unlimitedStorage & Popup awaits START_CAPTURE_FROM_POPUP b
     "utf8",
   );
   assert(
-    /async function startCapture\(\)[\s\S]*?await chrome\.runtime\.sendMessage\(\{[\s\S]*?START_CAPTURE_FROM_POPUP[\s\S]*?window\.close\(\)/.test(
+    /async function startCapture\([^)]*\)[\s\S]*?await chrome\.runtime\.sendMessage\(\{[\s\S]*?START_CAPTURE_FROM_POPUP[\s\S]*?window\.close\(\)/.test(
       popupSrc,
     ),
     "Popup startCapture() must await START_CAPTURE_FROM_POPUP before calling window.close()",
@@ -428,7 +429,7 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
       contentSrc.includes("IGNORED_CAPTION_TEXT_RE") &&
       contentSrc.includes("setSlideTransitionHold") &&
       contentSrc.includes("CAPTION_SEGMENT_ROTATE_MS") &&
-      /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?lecture\.title = cleanLectureTitle\("", subject\);/.test(
+      /UPDATE_ACTIVE_CAPTURE_SUBJECT[\s\S]*?const title = cleanLectureTitle\("", subject\);[\s\S]*?await findCaptureTitleConflict\(\s*title,\s*message\.confirmedTitle,\s*lectureId,?\s*\);[\s\S]*?lecture\.title = title;/.test(
         bgSrc,
       ),
     "background.js / content.js missing Meet badge, room-exit redirect, Live Preview timestamps, language-picker filter, or subject rename",

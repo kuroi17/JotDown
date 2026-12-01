@@ -55,9 +55,14 @@ export default defineConfig({
         popup: path.join(projectRoot, 'popup.html'),
         offscreen: path.join(projectRoot, 'offscreen.html'),
         jotMotion: path.join(projectRoot, 'src/components/jot-motion.ts'),
+        feedback: path.join(projectRoot, 'src/components/feedback.ts'),
       },
       output: {
-        entryFileNames: (chunk) => chunk.name === 'jotMotion' ? 'assets/jot-motion.js' : 'assets/[name]-[hash].js',
+        entryFileNames: (chunk) => {
+          if (chunk.name === 'jotMotion') return 'assets/jot-motion.js'
+          if (chunk.name === 'feedback') return 'assets/feedback.js'
+          return 'assets/[name]-[hash].js'
+        },
       },
     },
   },

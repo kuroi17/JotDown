@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type SetStateAction } from "react";
+import { Database } from "lucide-react";
 import {
   appearanceStyle,
   Badge,
@@ -8,26 +9,26 @@ import {
   cx,
   formatDate,
   Logo,
+  Modal,
   presets,
-   stripHtml,
+  stripHtml,
   SunContrast,
   Swatches,
   type StoredState,
   type Toast,
 } from "../components/DashboardPrimitives";
+import DeleteConfirmation from "../components/DeleteConfirmation";
 import {
   Archive,
+  ArrowRight,
   Check,
   ChevronDown,
   Download,
   ExternalLink,
   Eye,
   FileDown,
-  FileJson,
   FileText,
-  HardDrive,
   Highlighter,
-  Info,
   Laptop,
   LockKeyhole,
   MessageSquareText,
@@ -36,16 +37,13 @@ import {
   Play,
   Printer,
   RotateCcw,
-  Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
-  Upload,
+  type IconProps,
 } from "../components/Icons";
 import {
   defaultAppearance,
-  seedLectures,
-  subjects,
   type Appearance,
   type Bookmark as BookmarkType,
   type Lecture,
@@ -53,7 +51,52 @@ import {
 } from "../data";
 import { exportBackupJson, type LocalAiModelId } from "../db/jotdownDb";
 
+const MOTION_PREFERENCE_KEY = "jotdown-reduce-motion";
+
+function formatStorageSize(bytes: number) {
+  const units = ["B", "KB", "MB", "GB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit++;
+  }
+  return `${size.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function downloadFile(name: string, type: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function SettingsCardHeading({
+  icon: Icon,
+  title,
+  description,
+}: {
+  icon: ComponentType<IconProps>;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="settings-card-heading">
+      <span className="settings-card-icon">
+        <Icon size={19} aria-hidden="true" />
+      </span>
+      <div>
+        <h2>{title}</h2>
+        <p>{description}</p>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage({
+  visible,
   lectures,
   bookmarks,
   folders,
@@ -64,68 +107,371 @@ export function SettingsPage({
   onChange,
   toast,
 }: {
+  visible: boolean;
   lectures: Lecture[];
   bookmarks: BookmarkType[];
   folders: LibraryFolder[];
   appearance: Appearance;
   aiModel: LocalAiModelId;
   onAiModelChange: (model: LocalAiModelId) => void;
-  onRestore: (data: StoredState) => void;
-  onChange: (lectures: Lecture[]) => void;
+  onRestore: (data: StoredState) => Promise<void>;
+  onChange: Dispatch<SetStateAction<Lecture[]>>;
   toast: (toast: Toast) => void;
 }) {
-  const [tab, setTab] = useState<"privacy" | "capture">("privacy");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const dialogTitle = useId();
+  const motionLabel = useId();
+  const motionDescription = useId();
+  const [dialog, setDialog] = useState<"export" | "capture" | "select" | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [deleteRequest, setDeleteRequest] = useState<{ recordings: Lecture[]; all: boolean } | null>(null);
+  const [backupToRestore, setBackupToRestore] = useState<StoredState | null>(null);
+  const [storageUsage, setStorageUsage] = useState<number>();
+  const [reduceMotion, setReduceMotion] = useState(() => {
+    try {
+      return localStorage.getItem(MOTION_PREFERENCE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const savedLectures = lectures.filter((lecture) => !lecture.deleted);
+  const selectedLectures = savedLectures.filter(({ id }) => selected.includes(id));
+  const closeDialog = () => setDialog(null);
+
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-jotdown-reduced-motion", reduceMotion);
+    window.dispatchEvent(new Event("jotdown-motion-preference-changed"));
+    try {
+      localStorage.setItem(MOTION_PREFERENCE_KEY, String(reduceMotion));
+    } catch {
+      // The current dashboard can still honor the preference.
+    }
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    async function measureStorage() {
+      const estimate = await navigator.storage?.estimate?.().catch(() => undefined);
+      if (cancelled) return;
+      const bytes = estimate?.usage ?? new Blob([
+        JSON.stringify({ lectures, bookmarks, folders, appearance }),
+      ]).size;
+      setStorageUsage(bytes);
+    }
+    void measureStorage();
+    return () => { cancelled = true; };
+  }, [visible, lectures, bookmarks, folders, appearance]);
+
+  async function createBackup() {
+    try {
+      downloadFile("jotdown-backup.json", "application/json", await exportBackupJson());
+      toast({ tone: "success", message: "Backup downloaded." });
+    } catch {
+      toast({ message: "Could not export backup." });
+    }
+  }
+
+  async function restoreBackup(file: File) {
+    try {
+      const data = JSON.parse(await file.text()) as StoredState;
+      if (!Array.isArray(data.lectures) || !Array.isArray(data.bookmarks)) throw new Error();
+      setBackupToRestore(data);
+    } catch {
+      toast({ message: "This file is not a valid JotDown backup." });
+    }
+  }
+
+  function exportNotes(format: "markdown" | "print") {
+    const notes = savedLectures.map((lecture) => {
+      const slides = lecture.slides.map((slide) => {
+        const transcript = slide.transcript.map((entry) => entry.text).join(" ");
+        return `## Slide ${slide.number}: ${slide.title}\n\n${stripHtml(slide.polished)}\n\n> ${transcript}`;
+      });
+      return `# ${lecture.title}\n\n${formatDate(lecture.date)}\n\n${slides.join("\n\n")}`;
+    }).join("\n\n---\n\n");
+    if (format === "markdown") {
+      downloadFile("jotdown-notes.md", "text/markdown;charset=utf-8", notes);
+      toast({ message: "Notes downloaded.", tone: "success" });
+    } else {
+      const frame = document.createElement("iframe");
+      frame.className = "settings-print-frame";
+      frame.title = "JotDown Notes";
+      document.body.appendChild(frame);
+      const printWindow = frame.contentWindow;
+      if (printWindow) {
+        printWindow.document.title = frame.title;
+        const content = printWindow.document.createElement("pre");
+        content.style.whiteSpace = "pre-wrap";
+        content.textContent = notes;
+        printWindow.document.body.append(content);
+        const cleanup = () => frame.remove();
+        printWindow.addEventListener("afterprint", cleanup, { once: true });
+        printWindow.print();
+        window.setTimeout(cleanup, 60000);
+      } else {
+        frame.remove();
+      }
+    }
+    closeDialog();
+  }
+
+  function deleteRecordings(recordings: Lecture[], all: boolean) {
+    const ids = new Set(recordings.map(({ id }) => id));
+    onChange((current) => current.map((lecture) =>
+      ids.has(lecture.id) && !lecture.deleted ? { ...lecture, deleted: true } : lecture,
+    ));
+    setSelected([]);
+    closeDialog();
+    if (all) {
+      toast({ tone: "success", message: "Library cleared." });
+    } else {
+      toast({
+        tone: "success",
+        message: "Selected lectures deleted.",
+        action: "Undo",
+        onAction: () => onChange((current) => current.map((lecture) =>
+          ids.has(lecture.id) ? { ...lecture, deleted: false } : lecture,
+        )),
+      });
+    }
+  }
+
   return (
     <div className="settings-page">
-      <section className="page-heading">
-        <h1>Settings</h1>
-        <p>Manage local data and understand capture preferences.</p>
-      </section>
-      <div className="settings-tabs" role="tablist">
-        <button className={tab === "privacy" ? "active" : ""} onClick={() => setTab("privacy")}>
-          <ShieldCheck size={15} /> Privacy & Storage
-        </button>
-        <button className={tab === "capture" ? "active" : ""} onClick={() => setTab("capture")}>
-          <MonitorPlay size={15} /> Capture Preferences
-        </button>
-      </div>
-      {tab === "privacy" ? (
-        <PrivacyPage
-          lectures={lectures}
-          bookmarks={bookmarks}
-          folders={folders}
-          appearance={appearance}
-          onRestore={onRestore}
-          onChange={onChange}
-          toast={toast}
-          embedded
-        />
-      ) : (
-        <div className="capture-preferences card">
-          <div className="settings-row">
+      <h1 className="sr-only">Settings</h1>
+
+      <div className="settings-grid">
+        <section className="settings-card">
+          <SettingsCardHeading
+            icon={Database}
+            title="Storage & Backup"
+            description="Lectures and notes are stored in this browser."
+          />
+          <dl className="settings-storage-stats">
             <div>
-              <strong>Consent reminders</strong>
-              <p>Required before every capture session.</p>
+              <dt>Saved lectures</dt>
+              <dd>{savedLectures.length}</dd>
             </div>
-            <span className="required-toggle">
-              <Check size={13} /> Always on
-            </span>
-          </div>
-          <div className="settings-row">
             <div>
-              <strong>Local AI polishing model</strong>
-              <p>Runs fully on-device via WebGPU (with automatic WASM CPU fallback).</p>
+              <dt>Storage used</dt>
+              <dd>{storageUsage === undefined ? "—" : formatStorageSize(storageUsage)}</dd>
             </div>
-            <CustomSelect
-              value={aiModel}
-              onChange={(val) => onAiModelChange(val as LocalAiModelId)}
-              options={[
-                { value: "Qwen2.5-0.5B-Instruct", label: "Qwen2.5-0.5B-Instruct (Default · ~350MB, Taglish)" },
-                { value: "SmolLM2-360M-Instruct", label: "SmolLM2-360M-Instruct (Lightweight · ~220MB)" },
-              ]}
+          </dl>
+          <div className="settings-backup-actions">
+            <Button type="button" icon={Download} onClick={() => void createBackup()}>
+              Create Backup
+            </Button>
+            <Button type="button" variant="secondary" icon={RotateCcw} onClick={() => fileInput.current?.click()}>
+              Restore Backup
+            </Button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void restoreBackup(file);
+              }}
             />
           </div>
-        </div>
+        </section>
+
+        <section className="settings-card">
+          <SettingsCardHeading
+            icon={SlidersHorizontal}
+            title="Preferences"
+            description="A few choices for how JotDown behaves."
+          />
+          <div className="settings-card-rows">
+            <div className="settings-control-row">
+              <div>
+                <strong id={motionLabel}>Reduce motion</strong>
+                <p id={motionDescription}>Limit animations and transitions.</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                className="settings-motion-switch"
+                aria-checked={reduceMotion}
+                aria-labelledby={motionLabel}
+                aria-describedby={motionDescription}
+                onClick={() => setReduceMotion((current) => !current)}
+              />
+            </div>
+            <button
+              type="button"
+              className="settings-control-row settings-export-row"
+              aria-haspopup={savedLectures.length ? "dialog" : undefined}
+              onClick={() => {
+                if (savedLectures.length) setDialog("export");
+                else toast({ message: "Capture a lecture to export your notes." });
+              }}
+            >
+              <span>
+                <strong>Export notes</strong>
+                <span className="settings-row-description">Download a copy of your notes.</span>
+              </span>
+              <ArrowRight size={18} aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+
+        <section className="settings-card settings-capture-card">
+          <SettingsCardHeading
+            icon={Database}
+            title="Capture Preferences"
+            description="Manage how JotDown captures lecture content."
+          />
+          <div className="settings-card-rows">
+            <div className="settings-control-row">
+              <div>
+                <strong>Consent reminders</strong>
+                <p>Required before every capture session.</p>
+              </div>
+              <span className="settings-always-on">
+                <Check size={14} aria-hidden="true" /> Always on
+              </span>
+            </div>
+            <div className="settings-control-row">
+              <div>
+                <strong>Caption Source</strong>
+                <p>Google Meet captions are the primary source.</p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                aria-haspopup="dialog"
+                onClick={() => setDialog("capture")}
+              >
+                Google Meet captions <ChevronDown size={17} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-card settings-data-card">
+          <SettingsCardHeading
+            icon={Trash2}
+            title="Data Management"
+            description="Remove locally stored lectures, slides, and notes from your library."
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            className="settings-danger-button"
+            aria-haspopup={savedLectures.length ? "dialog" : undefined}
+            onClick={() => {
+              if (savedLectures.length) setDeleteRequest({ recordings: savedLectures, all: true });
+              else toast({ message: "There are no saved recordings in your library." });
+            }}
+          >
+            Clear all local data
+          </Button>
+        </section>
+      </div>
+
+      {dialog && visible && (
+        <Modal onClose={closeDialog} width="450px" labelledBy={dialogTitle}>
+          <div className="dialog-content settings-dialog-content">
+            {dialog === "export" ? (
+              <>
+                <h2 className="dialog-title" id={dialogTitle}>Export notes</h2>
+                <p className="dialog-description">Choose a format for your saved lecture notes.</p>
+                <div className="modal-actions">
+                  <Button type="button" variant="secondary" icon={Printer} disabled={!savedLectures.length} onClick={() => exportNotes("print")}>
+                    Print / Save as PDF
+                  </Button>
+                  <Button type="button" icon={FileDown} disabled={!savedLectures.length} onClick={() => exportNotes("markdown")}>
+                    Download Markdown
+                  </Button>
+                </div>
+              </>
+            ) : dialog === "capture" ? (
+              <>
+                <h2 className="dialog-title" id={dialogTitle}>Capture preferences</h2>
+                <p className="dialog-description">Google Meet captions are used during capture. On-device transcription can assist when tab audio is available.</p>
+                <div className="settings-model-control">
+                  <div>
+                    <strong>Local AI polishing model</strong>
+                    <p className="dialog-description">Polishes notes on this device.</p>
+                  </div>
+                  <CustomSelect
+                    value={aiModel}
+                    onChange={(value) => onAiModelChange(value as LocalAiModelId)}
+                    options={[
+                      { value: "Qwen2.5-0.5B-Instruct", label: "Qwen2.5-0.5B-Instruct (Default · ~350MB, Taglish)" },
+                      { value: "SmolLM2-360M-Instruct", label: "SmolLM2-360M-Instruct (Lightweight · ~220MB)" },
+                    ]}
+                  />
+                </div>
+                <div className="modal-actions"><Button type="button" onClick={closeDialog}>Done</Button></div>
+              </>
+            ) : (
+              <>
+                <h2 className="dialog-title" id={dialogTitle}>Choose recordings to delete</h2>
+                <div className="delete-list settings-delete-list">
+                  {savedLectures.map((lecture) => (
+                    <label key={lecture.id}>
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(lecture.id)}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setSelected((current) => checked ? [...current, lecture.id] : current.filter((id) => id !== lecture.id));
+                        }}
+                      />
+                      <span>
+                        <strong>{lecture.title}</strong>
+                        <small>{formatDate(lecture.date)}</small>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <div className="modal-actions">
+                  <Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={!selectedLectures.length}
+                    onClick={() => setDeleteRequest({ recordings: selectedLectures, all: false })}
+                  >
+                    Delete selected ({selectedLectures.length})
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+      {visible && deleteRequest && (
+        <DeleteConfirmation
+          title={deleteRequest.recordings.length === 1 ? "Delete this recording?" : `Delete ${deleteRequest.recordings.length} recordings?`}
+          description={deleteRequest.recordings.length === 1
+            ? `This will remove “${deleteRequest.recordings[0].title}” and hide its notes, slides, and bookmarks.`
+            : "This will remove the recordings and hide their notes, slides, and bookmarks."}
+          alternative={deleteRequest.all ? {
+            label: "Choose recordings",
+            onSelect: () => {
+              setSelected([]);
+              setDeleteRequest(null);
+              setDialog("select");
+            },
+          } : undefined}
+          onConfirm={() => deleteRecordings(deleteRequest.recordings, deleteRequest.all)}
+          onClose={() => setDeleteRequest(null)}
+        />
+      )}
+      {visible && backupToRestore && (
+        <DeleteConfirmation
+          title="Replace local data with this backup?"
+          description="Restoring this backup will replace your current lectures, notes, bookmarks, and folders."
+          confirmLabel="Restore backup"
+          onConfirm={() => onRestore(backupToRestore)}
+          onClose={() => setBackupToRestore(null)}
+        />
       )}
     </div>
   );
@@ -322,298 +668,6 @@ export function GettingStarted({ onStart, onComplete }: { onStart: () => void; o
 
 // CaptureFlow removed from dashboard; capture is managed via the Chrome Extension popup & floating indicator.
 
-export function PrivacyPage({
-  lectures,
-  bookmarks,
-  folders,
-  appearance,
-  onRestore,
-  onChange,
-  toast,
-  embedded = false,
-}: {
-  lectures: Lecture[];
-  bookmarks: BookmarkType[];
-  folders: LibraryFolder[];
-  appearance: Appearance;
-  onRestore: (data: StoredState) => void;
-  onChange: (lectures: Lecture[]) => void;
-  toast: (toast: Toast) => void;
-  embedded?: boolean;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const active = lectures.filter((item) => !item.deleted);
-  const slideTotal = active.reduce((sum, lecture) => sum + lecture.slideCount, 0);
-  const [selected, setSelected] = useState<string[]>([]);
-  const storageStats = useMemo(() => {
-    const bytes = new Blob([
-      JSON.stringify({ lectures, bookmarks, folders, appearance }),
-    ]).size;
-    if (bytes >= 1024 * 1024) {
-      const mb = bytes / (1024 * 1024);
-      return {
-        value: mb.toFixed(2),
-        unit: "MB in IndexedDB",
-        percent: Math.min(100, Math.max(4, Math.round((mb / 500) * 100))),
-      };
-    }
-    const kb = Math.max(1, Math.round(bytes / 1024));
-    return {
-      value: String(kb),
-      unit: "KB in IndexedDB",
-      percent: Math.min(100, Math.max(3, Math.round((bytes / (5 * 1024 * 1024)) * 100))),
-    };
-  }, [lectures, bookmarks, folders, appearance]);
-  const download = (name: string, type: string, content: string) => {
-    const url = URL.createObjectURL(new Blob([content], { type }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-  const markdown = active
-    .map(
-      (lecture) =>
-        `# ${lecture.title}\n\n${formatDate(lecture.date)}\n\n${lecture.slides.map((slide) => `## Slide ${slide.number}: ${slide.title}\n\n${stripHtml(slide.polished)}\n\n> ${slide.transcript.map((item) => item.text).join(" ")}`).join("\n\n")}`,
-    )
-    .join("\n\n---\n\n");
-  const removeSelected = () => {
-    if (
-      !selected.length ||
-      !window.confirm(
-        `Delete ${selected.length} selected lecture${selected.length === 1 ? "" : "s"}?`,
-      )
-    )
-      return;
-    const previous = lectures;
-    onChange(
-      lectures.map((item) => (selected.includes(item.id) ? { ...item, deleted: true } : item)),
-    );
-    setSelected([]);
-    toast({
-      message: "Selected lectures deleted.",
-      action: "Undo",
-      onAction: () => onChange(previous),
-    });
-  };
-  return (
-    <div className={cx(embedded && "privacy-embedded")}>
-      {!embedded && (
-        <section className="page-heading">
-          <h1>Privacy & Storage</h1>
-          <p>Review what is stored locally, create backups, and control every lecture record.</p>
-        </section>
-      )}
-      <div className="privacy-hero card">
-        <span className="privacy-shield">
-          <ShieldCheck size={32} />
-        </span>
-        <div>
-          <Badge tone="teal">Stored locally</Badge>
-          <h2>No account. No required cloud AI.</h2>
-          <p>
-            Lecture slides, transcripts, notes, and preferences remain in this browser profile.
-            Nothing automatically synchronizes to another device.
-          </p>
-        </div>
-        <div className="privacy-points">
-          <span>
-            <Check /> No meeting bot
-          </span>
-          <span>
-            <Check /> Browser-based storage
-          </span>
-          <span>
-            <Check /> Student-controlled exports
-          </span>
-        </div>
-      </div>
-      <div className="storage-grid">
-        <section className="card storage-overview">
-          <div className="card-head">
-            <div>
-              <h2>Storage Overview</h2>
-              <p className="card-subhead">IndexedDB (jotdown-db)</p>
-            </div>
-            <HardDrive size={22} />
-          </div>
-          <div className="storage-number">
-            <strong>{storageStats.value}</strong>
-            <span>{storageStats.unit}</span>
-          </div>
-          <div className="storage-bar">
-            <i style={{ width: `${storageStats.percent}%` }} />
-          </div>
-          <p>Stored locally in your browser’s IndexedDB database for offline access.</p>
-          <div className="storage-stats">
-            <span>
-              <b>{active.length}</b>Lectures
-            </span>
-            <span>
-              <b>{slideTotal}</b>Slide snapshots
-            </span>
-            <span>
-              <b>Just now</b>Last saved
-            </span>
-          </div>
-        </section>
-        {!embedded && (
-          <section className="card permission-card">
-            <div className="card-head">
-              <div>
-                <h2>Permissions & Capture</h2>
-              </div>
-              <Settings2 size={22} />
-            </div>
-            <div className="setting-row">
-              <span>
-                <strong>Session consent reminder</strong>
-                <small>Required before every new capture</small>
-              </span>
-              <span className="switch on">
-                <i />
-              </span>
-            </div>
-            <div className="info-callout">
-              <Info size={16} />
-              <p>
-                Captures and AI notes are stored and processed locally for personal study.
-              </p>
-            </div>
-          </section>
-        )}
-      </div>
-      <section className="card data-controls">
-        <div className="card-head">
-          <div>
-            <h2>Export & Backup</h2>
-          </div>
-          <Download size={22} />
-        </div>
-        <div className="control-grid">
-          <button onClick={() => download("jotdown-notes.md", "text/markdown", markdown)}>
-            <span>
-              <FileDown />
-            </span>
-            <strong>Export Markdown</strong>
-            <small>Readable lecture notes</small>
-          </button>
-          <button onClick={() => window.print()}>
-            <span>
-              <Printer />
-            </span>
-            <strong>Print / Save as PDF</strong>
-            <small>Browser print view</small>
-          </button>
-          <button
-            onClick={() => {
-              exportBackupJson()
-                .then((json) => {
-                  download("jotdown-backup.json", "application/json", json);
-                  toast({ message: "JSON backup exported from IndexedDB." });
-                })
-                .catch(() => toast({ message: "Could not export backup." }));
-            }}
-          >
-            <span>
-              <FileJson />
-            </span>
-            <strong>Create JSON Backup</strong>
-            <small>Complete portable copy</small>
-          </button>
-          <button onClick={() => fileRef.current?.click()}>
-            <span>
-              <Upload />
-            </span>
-            <strong>Restore JSON Backup</strong>
-            <small>Replace local dataset</small>
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file) return;
-              file.text().then((text) => {
-                try {
-                  const data = JSON.parse(text) as StoredState;
-                  if (!Array.isArray(data.lectures) || !Array.isArray(data.bookmarks))
-                    throw new Error();
-                  if (window.confirm("Restore this backup and replace the current local dataset?"))
-                    onRestore(data);
-                } catch {
-                  window.alert("This file is not a valid JotDown backup.");
-                }
-              });
-            }}
-          />
-        </div>
-      </section>
-      <section className="card danger-zone">
-        <div className="card-head">
-          <div>
-            <h2>Delete Local Data</h2>
-            <p>Choose records carefully. Back up first if you need them on another device.</p>
-          </div>
-          <Badge tone="red">Destructive actions</Badge>
-        </div>
-        <div className="delete-list">
-          {active.map((lecture) => (
-            <label key={lecture.id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(lecture.id)}
-                onChange={(e) =>
-                  setSelected((items) =>
-                    e.target.checked
-                      ? [...items, lecture.id]
-                      : items.filter((id) => id !== lecture.id),
-                  )
-                }
-              />
-              <span>
-                <strong>{lecture.title}</strong>
-                <small>
-                  {subjects.find((item) => item.id === lecture.subjectId)?.code} ·{" "}
-                  {formatDate(lecture.date)}
-                </small>
-              </span>
-              <b>{lecture.slideCount} slides</b>
-            </label>
-          ))}
-        </div>
-        <div className="danger-actions">
-          <Button
-            variant="danger"
-            icon={Trash2}
-            disabled={!selected.length}
-            onClick={removeSelected}
-          >
-            Delete selected ({selected.length})
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              if (
-                window.confirm(
-                  "Clear all local lecture data? This cannot be undone unless you created a backup.",
-                )
-              )
-                onChange(lectures.map((item) => ({ ...item, deleted: true })));
-            }}
-          >
-            Clear all local data
-          </Button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 export function CustomizePage({
   applied,
   onDirtyChange,
@@ -640,8 +694,6 @@ export function CustomizePage({
   }, [onDirtyChange, unsaved]);
   const set = <K extends keyof Appearance>(key: K, value: Appearance[K]) =>
     setDraft((current) => ({ ...current, [key]: value }));
-  const sampleSlide = seedLectures[0].slides[3];
-  void sampleSlide;
   return (
     <div>
       <section className="page-heading split-heading">
