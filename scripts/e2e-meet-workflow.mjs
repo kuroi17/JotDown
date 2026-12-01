@@ -312,13 +312,42 @@ const onboardingPrivacyCopy = [
 ];
 const permissionNotice = "“I’m capturing captions and shared slides with JotDown for personal study.”";
 
-async function startFromMeetPrompt(meetPage, subject) {
+async function deleteConfirmation(page, title) {
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  await dialog.waitFor();
+  const mascot = dialog.locator('.jot-mascot[data-mood="delete"] [data-bubble]');
+  assert.match(await mascot.getAttribute("src"), /\/07_Delete\.bubble\.webp$/);
+  return dialog;
+}
+
+async function successToast(page, message) {
+  const toast = page.locator(".toast-success").filter({ has: page.getByText(message, { exact: true }) });
+  await toast.waitFor();
+  const mascot = toast.locator('.jot-mascot[data-mood="success"] [data-bubble]');
+  assert.match(await mascot.getAttribute("src"), /\/05_Success\.bubble\.webp$/);
+  assert(await toast.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const viewport = element.ownerDocument.defaultView;
+    const { clientWidth, clientHeight } = element.ownerDocument.documentElement;
+    const inset = viewport.innerWidth <= 640 ? 12 : 24;
+    return Math.abs(clientWidth - bounds.right - inset) <= 2 &&
+      Math.abs(clientHeight - bounds.bottom - inset) <= 2;
+  }));
+  return toast;
+}
+
+async function startFromMeetPrompt(meetPage, subject, duplicateTitle) {
   const prompt = meetPage.locator("#jotdown-meet-prompt");
   await prompt.getByRole("button", { name: "Set Up Capture" }).click();
   await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
   assert(await prompt.getByRole("button", { name: "Close popup" }).isVisible());
+  await prompt.getByRole("button", { name: "Back to Capture Invitation", exact: true }).click();
+  await prompt.getByRole("button", { name: "Set Up Capture" }).click();
   for (const text of onboardingPrivacyCopy) await prompt.getByText(text, { exact: true }).waitFor();
   assert.equal(await prompt.getByText("Meet captions are hidden during capture.", { exact: true }).count(), 0);
+  await prompt.getByRole("button", { name: "Review Permission" }).click();
+  await prompt.getByRole("button", { name: "Back to Privacy Overview", exact: true }).click();
+  await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
   await prompt.getByRole("button", { name: "Review Permission" }).click();
 
   const start = prompt.getByRole("button", { name: "Start Capture" });
@@ -342,6 +371,7 @@ async function startFromMeetPrompt(meetPage, subject) {
   await input.fill(draftTitle);
   assert.equal(await input.evaluate((element) => getComputedStyle(element).fontWeight), "700");
   await save.click();
+  await successToast(meetPage, "Lecture title saved.");
   await remove.waitFor();
   assert.equal(await prompt.locator(".meet-prompt-field").getByRole("button").count(), 1);
   assert.equal(await input.inputValue(), draftTitle);
@@ -357,10 +387,27 @@ async function startFromMeetPrompt(meetPage, subject) {
   await remove.waitFor();
   assert.equal(await input.inputValue(), draftTitle);
   await remove.click();
+  const titleDelete = await deleteConfirmation(meetPage, "Delete this lecture title?");
+  await titleDelete.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(await input.inputValue(), draftTitle);
+  await remove.click();
+  await titleDelete.getByRole("button", { name: "Delete", exact: true }).click();
+  await successToast(meetPage, "Lecture title deleted.");
   assert.equal(await input.inputValue(), "");
   assert(await remove.isHidden());
   assert(await consent.isChecked(), "Clearing the Meet title should preserve consent");
   assert(await start.isEnabled(), "Subject is optional once the instructor has consented");
+  if (duplicateTitle) {
+    await input.click();
+    await input.fill(duplicateTitle);
+    await save.click();
+    const conflict = meetPage.getByRole("dialog", { name: "This title is already in use", exact: true });
+    assert(await conflict.evaluate((element) => element.matches("dialog.feedback-dialog:modal")));
+    await conflict.getByRole("button", { name: "Rename", exact: true }).click();
+    assert.equal(await input.inputValue(), duplicateTitle);
+    await cancel.click();
+    assert.equal(await input.inputValue(), "");
+  }
   if (subject) {
     await input.press("Enter");
     await input.fill(subject);
@@ -464,6 +511,8 @@ async function runSimulatedE2E() {
     assert(dashboardBounds && continueBounds && dashboardBounds.x + dashboardBounds.width < continueBounds.x);
     assert(Math.abs(dashboardBounds.y - continueBounds.y) <= 1);
     await onboardingContinue.click();
+    await setupPopup.getByRole("button", { name: "Back to Privacy Overview", exact: true }).click();
+    await onboardingContinue.click();
     const captureSetup = setupPopup.getByRole("region", { name: "Lecture capture" });
     const readyBanner = captureSetup.getByRole("status").filter({ hasText: "Ready to capture" });
     assert.equal(await readyBanner.textContent(), "Ready to capture");
@@ -474,11 +523,12 @@ async function runSimulatedE2E() {
     const permission = setupPopup.getByRole("region", { name: "Confirm capture permission" });
     const permissionHeading = permission.getByRole("heading", { name: "Confirm capture permission" });
     const popupStart = permission.getByRole("button", { name: "Start Capture" });
+    const backToCaptureSetup = setupPopup.getByRole("button", { name: "Back to Capture Setup", exact: true });
     await reviewPermission.click();
     await permissionHeading.waitFor();
     assert.equal(await permission.locator(".capture-subject").count(), 0);
     assert(await popupStart.isDisabled());
-    await permission.getByRole("button", { name: "Back" }).click();
+    await backToCaptureSetup.click();
     const titlePlaceholder = captureSetup.getByText("Enter lecture title…", { exact: true });
     assert.equal(await titlePlaceholder.evaluate((element) => getComputedStyle(element).fontWeight), "400");
     const deletePopupSubject = captureSetup.getByRole("button", { name: "Delete lecture title" });
@@ -493,6 +543,7 @@ async function runSimulatedE2E() {
     assert(await titlePlaceholder.isHidden());
     assert(await reviewPermission.isDisabled());
     await captureSetup.getByRole("button", { name: "Save", exact: true }).click();
+    await successToast(setupPopup, "Lecture title saved.");
     const savedTitle = captureSetup.locator("strong.capture-subject-name").filter({ hasText: /^Explicit popup title$/ });
     await deletePopupSubject.waitFor();
     assert.equal(await captureSetup.locator(".capture-subject-actions").getByRole("button").count(), 1);
@@ -501,6 +552,12 @@ async function runSimulatedE2E() {
     await captureSetup.getByRole("button", { name: "Cancel", exact: true }).click();
     await savedTitle.waitFor();
     await deletePopupSubject.click();
+    const popupTitleDelete = await deleteConfirmation(setupPopup, "Delete this lecture title?");
+    await popupTitleDelete.getByRole("button", { name: "Cancel", exact: true }).click();
+    await savedTitle.waitFor();
+    await deletePopupSubject.click();
+    await popupTitleDelete.getByRole("button", { name: "Delete", exact: true }).click();
+    await successToast(setupPopup, "Lecture title deleted.");
     await titlePlaceholder.waitFor();
     assert(await deletePopupSubject.isHidden());
     await captureSetup.getByRole("button", { name: /^Edit lecture title/ }).press("Enter");
@@ -523,7 +580,7 @@ async function runSimulatedE2E() {
     assert(await popupStart.isEnabled());
     await popupConsent.uncheck();
     assert(await popupStart.isDisabled());
-    await permission.getByRole("button", { name: "Back" }).click();
+    await backToCaptureSetup.click();
     await savedTitle.waitFor();
     await setupPopup.close();
     await meetPage.bringToFront();
@@ -632,13 +689,13 @@ async function runSimulatedE2E() {
       await entryPopup.getByRole("button", { name: `Save ${kind}`, exact: true }).click();
       if (editing) await savedDetails.filter({ hasText: text }).waitFor();
       else await entryPopup.waitFor({ state: "hidden" });
-      await meetPage.locator("#toast.show").getByText(`${kind} saved`, { exact: true }).waitFor();
+      await successToast(meetPage, `${kind} saved`);
     };
     const confirmEntryDeletion = async (text, kind, count) => {
       await savedEntry(text).click();
       const deleteEntry = entryPopup.getByRole("button", { name: "Delete", exact: true });
-      const confirmation = meetPage.getByRole("dialog", { name: `Delete this ${kind}?` });
       await deleteEntry.click();
+      const confirmation = await deleteConfirmation(meetPage, `Delete this ${kind}?`);
       const bounds = await confirmation.boundingBox();
       const viewport = meetPage.viewportSize();
       assert(bounds && Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2) <= 2);
@@ -648,6 +705,7 @@ async function runSimulatedE2E() {
       await deleteEntry.click();
       await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
       await viewSaved(count).waitFor();
+      await successToast(meetPage, `${kind[0].toUpperCase()}${kind.slice(1)} deleted`);
       assert(await savedList.isVisible());
       assert(await savedEntry(text).isHidden());
     };
@@ -846,7 +904,8 @@ async function runSimulatedE2E() {
     await dashPage.bringToFront();
     await bookmarksNav.click();
     const liveBookmark = dashPage.locator(".bookmark-card").filter({ hasText: editedInPanel });
-    await liveBookmark.getByRole("button", { name: "Edit bookmark note" }).click();
+    await liveBookmark.getByRole("button", { name: "Bookmark actions" }).click();
+    await liveBookmark.getByRole("button", { name: "Edit", exact: true }).click();
     const dashboardEditor = dashPage.getByRole("dialog", { name: "Edit bookmark note" });
     const editedInWorkspace = "Choose a parametric test after checking the normality assumption.";
     await dashboardEditor.getByRole("textbox", { name: "Bookmark note" }).fill(editedInWorkspace);
@@ -980,7 +1039,7 @@ async function runSimulatedE2E() {
     await activePopup.locator("strong.capture-subject-name").filter({ hasText: editedSubject }).waitFor();
     await activePopup.getByRole("button", { name: "Save & Review", exact: true }).click();
     await leaveConfirmation.getByRole("button", { name: "Leave & Save", exact: true }).click();
-    await dashPage.getByRole("status").getByText("Lecture saved", { exact: true }).waitFor({ timeout: 8000 });
+    await successToast(dashPage, "Lecture saved!");
     await activePopup.close();
     await meetPage.waitForTimeout(1500);
 
@@ -1006,7 +1065,7 @@ async function runSimulatedE2E() {
     assert.equal(finalLecture.subjectId, "cs311", "The edited subject should be saved with the recording");
     assert.equal(
       finalLecture.title,
-      `${editedSubject} Lecture`,
+      editedSubject,
       `Edited subject must update lecture.title for Library and PDF/MD exports (got "${finalLecture.title}")`,
     );
 
@@ -1053,44 +1112,119 @@ async function runSimulatedE2E() {
     assert.equal(refErrors.length, 0, `JS errors detected: ${refErrors.join(" | ")}`);
 
     await dashPage.locator(".slide-viewer .card-head h2").filter({ hasText: /^Slide 1$/ }).waitFor();
-    await dashPage.getByRole("button", { name: "My Notes", exact: true }).click();
-    const reviewQuickNote = dashPage.getByRole("textbox", { name: "Quick note 1" });
+    const myNotes = dashPage.getByRole("button", { name: "My Notes", exact: true });
+    await myNotes.click();
+    const captureRows = dashPage.getByRole("region", { name: "Saved During Lecture", exact: true }).getByRole("listitem");
+    const captureRow = (text) => captureRows.filter({ has: dashPage.getByText(text, { exact: true }) });
+    await captureRow(firstQuickNote).waitFor();
+    assert.equal(await captureRows.count(), 7);
+    const times = await captureRows.locator("time").allTextContents();
+    assert.deepEqual(times, [...times].sort(), "Captured annotations are displayed in chronological order");
+    assert.equal(await captureRow(firstQuickNote).locator("time").textContent(), firstNoteMoment.split(" · ")[1]);
+    assert(await captureRow(secondQuickNote).getByText("Slide 2", { exact: true }).isVisible());
+    assert(await dashPage.getByRole("region", { name: "Personal Notes", exact: true }).getByLabel("Editable personal notes").isVisible());
+    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note", exact: true }).count(), 0);
+
+    await captureRow(editedInWorkspace).getByRole("button", { name: "Go to Moment", exact: true }).click();
+    const bookmarkMoment = dashPage.locator("[data-annotation-target]");
+    await bookmarkMoment.getByText(editedInWorkspace, { exact: true }).waitFor();
+    assert.equal(await bookmarkMoment.locator("time").textContent(), bookmarkTime);
+    await dashPage.locator(".slide-viewer .card-head h2").filter({ hasText: /^Slide 2$/ }).waitFor();
+    await myNotes.click();
+
+    await captureRow(firstQuickNote).getByRole("button", { name: "Quick Note actions", exact: true }).click();
+    await captureRow(firstQuickNote).getByRole("button", { name: "Edit", exact: true }).click();
+    const quickNoteEditor = dashPage.getByRole("dialog", { name: "Edit quick note", exact: true });
+    const reviewQuickNote = quickNoteEditor.getByRole("textbox", { name: "Quick note", exact: true });
     assert.equal(await reviewQuickNote.inputValue(), firstQuickNote);
-    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 2" }).inputValue(), additionalQuickNote);
     const editedQuickNote = "Review definitions and try two practice questions.";
     await reviewQuickNote.fill(editedQuickNote);
-    await reviewQuickNote.locator("..").getByRole("button", { name: "Save quick note" }).click();
+    await quickNoteEditor.getByRole("button", { name: "Save Note", exact: true }).click();
     await dashPage.getByText("Quick note saved.", { exact: true }).waitFor();
-    const deleteReviewNote = dashPage.getByRole("textbox", { name: "Quick note 2" })
-      .locator("..").getByRole("button", { name: "Delete quick note" });
-    const deleteNoteDialog = dashPage.getByRole("dialog").filter({ hasText: "Delete this quick note?" });
-    await deleteReviewNote.click();
+    await captureRow(editedQuickNote).waitFor();
+    const deleteReviewNote = async () => {
+      const row = captureRow(additionalQuickNote);
+      await row.getByRole("button", { name: "Quick Note actions", exact: true }).click();
+      await row.getByRole("button", { name: "Delete", exact: true }).click();
+    };
+    await deleteReviewNote();
+    const deleteNoteDialog = await deleteConfirmation(dashPage, "Delete this quick note?");
     await deleteNoteDialog.getByRole("button", { name: "Cancel" }).click();
-    assert.equal(await dashPage.getByRole("textbox", { name: "Quick note 2" }).inputValue(), additionalQuickNote);
-    await deleteReviewNote.click();
+    assert(await captureRow(additionalQuickNote).isVisible());
+    await deleteReviewNote();
     await deleteNoteDialog.getByRole("button", { name: "Delete", exact: true }).click();
     await dashPage.getByText("Quick note deleted.", { exact: true }).waitFor();
+    await captureRow(additionalQuickNote).waitFor({ state: "detached" });
+
+    await captureRow(firstPanelBookmark).getByRole("button", { name: "Bookmark actions", exact: true }).click();
+    await captureRow(firstPanelBookmark).getByRole("button", { name: "Edit", exact: true }).click();
+    const reviewBookmarkEditor = dashPage.getByRole("dialog", { name: "Edit bookmark note", exact: true });
+    const editedReviewBookmark = "Revisit slide one before the quiz.";
+    await reviewBookmarkEditor.getByRole("textbox", { name: "Bookmark note", exact: true }).fill(editedReviewBookmark);
+    await reviewBookmarkEditor.getByRole("button", { name: "Save Note", exact: true }).click();
+    await captureRow(editedReviewBookmark).waitFor();
 
     await bookmarksNav.click();
-    const savedBookmarks = dashPage.locator(".bookmark-group").filter({
-      has: dashPage.getByRole("heading", { name: `${editedSubject} Lecture`, exact: true }),
-    }).locator(".bookmark-card");
-    const annotatedBookmark = savedBookmarks.filter({ hasText: `Slide 2 (${bookmarkTime})` });
+    const savedBookmarks = dashPage.getByRole("list", { name: "Saved bookmarks" }).getByRole("listitem");
+    const annotatedBookmark = savedBookmarks.filter({ hasText: editedInWorkspace });
     await annotatedBookmark.getByText(editedInWorkspace, { exact: false }).waitFor();
-    await savedBookmarks.getByText(firstPanelBookmark, { exact: false }).waitFor();
+    await annotatedBookmark.getByText(editedSubject, { exact: true }).waitFor();
+    await annotatedBookmark.getByText(bookmarkTime, { exact: true }).waitFor();
+    await annotatedBookmark.getByText("Slide 2", { exact: true }).waitFor();
+    await savedBookmarks.getByText(editedReviewBookmark, { exact: true }).waitFor();
     await savedBookmarks.getByText(secondPanelBookmark, { exact: false }).waitFor();
     assert.equal(await savedBookmarks.count(), 4, "Cancel should discard its draft and a blank note should still save");
     const plainBookmark = savedBookmarks.filter({ hasText: "Slide 3 (" });
     assert.equal(await plainBookmark.count(), 1);
     assert.equal(await plainBookmark.locator(".bookmark-note").count(), 0);
-    await annotatedBookmark.getByRole("button", { name: "Edit bookmark note" }).click();
+
+    const lectureFilter = dashPage.getByRole("combobox", { name: "Filter bookmarks by lecture" });
+    assert.equal(await lectureFilter.locator("option:checked").textContent(), "All Lectures");
+    await lectureFilter.selectOption(finalLecture.id);
+    assert.equal(await savedBookmarks.count(), 4);
+
+    const bookmarkSearch = dashPage.getByRole("textbox", { name: "Search bookmarks" });
+    await bookmarkSearch.fill("NORMALITY ASSUMPTION");
+    assert.equal(await savedBookmarks.count(), 1);
+    await bookmarkSearch.clear();
+    await lectureFilter.selectOption("");
+    const newestFirst = await savedBookmarks.allTextContents();
+    const bookmarkSort = dashPage.getByRole("combobox", { name: "Sort bookmarks" });
+    await bookmarkSort.selectOption("oldest");
+    assert.deepEqual(await savedBookmarks.allTextContents(), [...newestFirst].reverse());
+    await bookmarkSort.selectOption("newest");
+
+    await lectureFilter.selectOption(finalLecture.id);
+    await bookmarkSearch.fill("NORMALITY ASSUMPTION");
+    await bookmarkSort.selectOption("oldest");
+    await annotatedBookmark.getByRole("button", { name: /^Open bookmark / }).click();
+    await dashPage.locator(".slide-viewer .card-head").getByRole("heading", {
+      name: finalLecture.slides[1].title,
+      exact: true,
+    }).waitFor();
+    await dashPage.getByRole("button", { name: "Back to Bookmarks", exact: true }).click();
+    assert.equal(await lectureFilter.inputValue(), finalLecture.id);
+    assert.equal(await bookmarkSearch.inputValue(), "NORMALITY ASSUMPTION");
+    assert.equal(await bookmarkSort.inputValue(), "oldest");
+    await bookmarkSearch.clear();
+    await lectureFilter.selectOption("");
+    await bookmarkSort.selectOption("newest");
+
+    await annotatedBookmark.getByRole("button", { name: "Bookmark actions" }).click();
+    await annotatedBookmark.getByRole("button", { name: "Delete", exact: true }).click();
+    const bookmarkDelete = await deleteConfirmation(dashPage, "Delete this bookmark?");
+    await bookmarkDelete.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(await savedBookmarks.count(), 4);
+
+    await annotatedBookmark.getByRole("button", { name: "Bookmark actions" }).click();
+    await annotatedBookmark.getByRole("button", { name: "Edit", exact: true }).click();
     const noteEditor = dashPage.getByRole("dialog", { name: "Edit bookmark note" });
     const editorField = noteEditor.getByRole("textbox", { name: "Bookmark note" });
     assert.equal(await editorField.inputValue(), editedInWorkspace);
     const editedNote = "Compare normality assumptions with nonparametric tests.";
     await editorField.fill(editedNote);
     await noteEditor.getByRole("button", { name: "Save Note" }).click();
-    await annotatedBookmark.getByText(editedNote, { exact: false }).waitFor();
+    await savedBookmarks.getByText(editedNote, { exact: true }).waitFor();
 
     // Verify REAL Meeting #2: Auto-Stop & Redirect on red Leave Call button + Multi-session IndexedDB persistence!
     const lec1Id = finalLecture.id;
@@ -1106,7 +1240,7 @@ async function runSimulatedE2E() {
     meetPage2.on("pageerror", (err) => consoleErrors.push(String(err)));
     await meetPage2.goto("https://meet.google.com/jot-test-sim2", { waitUntil: "domcontentloaded" });
     await meetPage2.locator("#jotdown-meet-prompt").waitFor({ timeout: 6000 });
-    await startFromMeetPrompt(meetPage2, "");
+    await startFromMeetPrompt(meetPage2, "", editedSubject);
     await meetPage2.locator("#jotdown-pill").waitFor({ timeout: 8000 });
     await meetPage2.waitForFunction(() => window.__simState?.ccEnabled === true, { timeout: 6000 });
     await meetPage2.evaluate(() => {
@@ -1184,14 +1318,14 @@ async function runSimulatedE2E() {
       libraryCheck.ids.includes(postLeaveState.stored.lastCompletedLectureId),
       "Second captured lecture missing after reload!",
     );
-    assert(libraryCheck.ids.length >= 14, `Expected >= 14 lectures (12 seed + 2 recordings), got ${libraryCheck.ids.length}`);
+    assert.equal(libraryCheck.ids.length, 2, "A fresh library should contain only the two captures");
     assert.deepEqual(libraryCheck.quickNotes, [editedQuickNote], "Lecture Review quick-note edits and deletes should persist after reload");
     console.log(
       `      Multi-session DB:  ${libraryCheck.ids.length} active lectures persisted (Meeting #1 + Meeting #2 both intact!)`,
     );
 
     await bookmarksNav.click();
-    await annotatedBookmark.getByText(editedNote, { exact: false }).waitFor();
+    await savedBookmarks.getByText(editedNote, { exact: true }).waitFor();
     console.log("      PASS: Bookmark draft preserved its moment, optional notes saved, and edits persisted after reload.");
 
     console.log("\nALL E2E CHECKS PASSED 100%!\n");
@@ -1290,10 +1424,7 @@ async function runLiveMeetYouTubeWorkflow() {
   await meetPage.evaluate(() => {
     document.getElementById("jotdown-overlay-root").shadowRoot.getElementById("btn-stop").click();
   });
-  await meetPage.waitForTimeout(500);
-  await meetPage.evaluate(() => {
-    document.getElementById("jotdown-overlay-root").shadowRoot.getElementById("modal-btn-confirm").click();
-  });
+  await meetPage.getByRole("dialog", { name: "Leave this lecture?" }).getByRole("button", { name: "Leave & Save" }).click();
 
   console.log("\nLive test session completed and Review Dashboard opened! Close Chromium when done reviewing.\n");
 }

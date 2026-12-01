@@ -75,8 +75,8 @@ async function primeCaptureAudio(tabId, whisperMode) {
   return Boolean(result?.ok);
 }
 
-async function sendConfirmedCapture(tabId, subject) {
-  const message = { action: "START_CONFIRMED_CAPTURE", subject, permissionConfirmed: true };
+async function sendConfirmedCapture(tabId, subject, confirmedTitle) {
+  const message = { action: "START_CONFIRMED_CAPTURE", subject, confirmedTitle, permissionConfirmed: true };
   try {
     const result = await chrome.tabs.sendMessage(tabId, message);
     if (result) return result;
@@ -89,7 +89,7 @@ async function sendConfirmedCapture(tabId, subject) {
 
 let captureStartPending = false;
 
-async function startCaptureFromPopup(tabId, subject) {
+async function startCaptureFromPopup(tabId, subject, confirmedTitle) {
   try {
     const { isCapturing, whisperMode = "auto" } = await chrome.storage.local.get(["isCapturing", "whisperMode"]);
     if (isCapturing) return { status: "busy" };
@@ -100,12 +100,19 @@ async function startCaptureFromPopup(tabId, subject) {
     }
 
     await chrome.storage.session.remove("failedCaptureTabId").catch(() => {});
+    const title = cleanLectureTitle(tab.title, typeof subject === "string" ? subject : "");
+    const conflict = await findCaptureTitleConflict(title, confirmedTitle);
+    if (conflict) return conflict;
     if (whisperMode !== "off") {
       // Captions still work when Chrome cannot provide a tab audio stream.
       await primeCaptureAudio(tabId, whisperMode).catch(() => {});
     }
 
-    const result = await sendConfirmedCapture(tabId, subject);
+    const result = await sendConfirmedCapture(tabId, subject, confirmedTitle);
+    if (result?.status === "duplicate") {
+      await stopOffscreenDocument().catch(() => {});
+      return result;
+    }
     if (result?.status !== "started") throw new Error(result?.error || "Capture did not start");
     return result;
   } catch (error) {

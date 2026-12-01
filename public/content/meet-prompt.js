@@ -8,6 +8,10 @@
     return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
   }
 
+  function meetPromptBackButton(destination) {
+    return `<button id="prompt-btn-back" class="back-button" type="button">Back to ${destination}</button>`;
+  }
+
   function meetPromptMascot(step) {
     const idle = step === "onboarding";
     const invitation = step === "invitation";
@@ -39,14 +43,18 @@
       isStartingCapture,
       startCaptureSession,
       sendBgMessage,
+      openOverlayConfirmation,
+      showToast,
     } = deps;
 
     let showMeetJoinPrompt = false;
     let meetPromptStep = "invitation";
     let meetPromptConsentChecked = false;
     let meetPromptSubject = "";
+    let confirmedMeetTitle;
     let meetPromptReturnFocus = null;
     let disposeMeetPromptMascot = null;
+    let disposeSubjectConfirmation = null;
     let meetPromptPollTimer = null;
 
     function getPromptDismissKey() {
@@ -66,6 +74,7 @@
       meetPromptStep = "invitation";
       meetPromptConsentChecked = false;
       meetPromptSubject = "";
+      confirmedMeetTitle = undefined;
       if (meetPromptPollTimer) {
         window.clearInterval(meetPromptPollTimer);
         meetPromptPollTimer = null;
@@ -110,6 +119,8 @@
 
     function renderMeetJoinPrompt() {
       const shadowRoot = getShadowRoot();
+      disposeSubjectConfirmation?.();
+      disposeSubjectConfirmation = null;
       disposeMeetPromptMascot?.();
       disposeMeetPromptMascot = null;
       const slot = shadowRoot?.getElementById("prompt-slot");
@@ -139,7 +150,7 @@
         };
         card = shadowRoot.getElementById("jotdown-meet-prompt");
         card.onkeydown = (event) => {
-          if (event.key !== "Tab") return;
+          if (event.key !== "Tab" || event.target.closest("dialog")) return;
           const controls = card.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled):not([tabindex="-1"])');
           const first = controls[0];
           const last = controls[controls.length - 1];
@@ -179,6 +190,7 @@
         const storage = meetPromptIcon('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>');
         card.innerHTML = `
           <div class="meet-prompt-panel">
+            ${meetPromptBackButton("Capture Invitation")}
             ${meetPromptMascot(meetPromptStep)}
             <h2 id="meet-prompt-heading" class="meet-prompt-title">Your lecture, on your device.</h2>
             <div class="meet-prompt-info-cards">
@@ -196,7 +208,6 @@
               </section>
             </div>
             <div class="meet-prompt-actions">
-              <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
               <button id="prompt-btn-continue" class="meet-prompt-primary" type="button">Review Permission</button>
             </div>
           </div>
@@ -225,9 +236,9 @@
     function renderMeetPromptPermission(card) {
       const trash = meetPromptIcon('<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m5 4v6m4-6v6"/>', 15);
       const copy = meetPromptIcon('<rect width="13" height="14" x="8" y="8" rx="2"/><path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>');
-      const copied = meetPromptIcon('<path d="m5 12 4 4L19 6"/>');
       card.innerHTML = `
         <div class="meet-prompt-panel">
+          ${meetPromptBackButton("Privacy Overview")}
           ${meetPromptMascot("permission")}
           <div class="meet-prompt-field">
             <div>
@@ -251,7 +262,6 @@
           </div>
           <p class="meet-prompt-error" role="alert" hidden></p>
           <div class="meet-prompt-actions">
-            <button id="prompt-btn-back" class="meet-prompt-secondary" type="button">Back</button>
             <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture</button>
           </div>
         </div>
@@ -282,16 +292,87 @@
         if (focusSubject) subjectInput.focus();
         else subjectInput.blur();
       }
-      function saveSubject(focusSubject = true) {
-        meetPromptSubject = subjectInput.value.trim();
-        setSubjectEditing(false, focusSubject);
+      async function showTitleConflict(title, keepTitle, renameTitle) {
+        try {
+          disposeSubjectConfirmation = await openOverlayConfirmation(error.parentElement, {
+            title: "This title is already in use",
+            description: `A recording named “${title}” already exists in My Library.`,
+            cancelLabel: "Rename",
+            confirmLabel: "Save Anyway",
+            onClose: (confirmed) => {
+              disposeSubjectConfirmation = null;
+              if (confirmed) keepTitle();
+              else renameTitle();
+            },
+          });
+        } catch {
+          error.textContent = "Could not open the title confirmation. Try again.";
+          error.hidden = false;
+        }
+      }
+      function editTitle(draft) {
+        setSubjectEditing(true);
+        subjectInput.value = draft;
+        subjectInput.select();
+      }
+      async function saveSubject(focusSubject) {
+        const draft = subjectInput.value.trim();
+        const keepTitle = (confirmedTitle) => {
+          meetPromptSubject = draft;
+          confirmedMeetTitle = confirmedTitle;
+          setSubjectEditing(false, focusSubject);
+          showToast(draft ? "Lecture title saved." : "Lecture title cleared.", "success");
+        };
+        if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+          keepTitle();
+          return;
+        }
+        const controls = [subjectInput, saveButton, cancelButton];
+        for (const control of controls) control.disabled = true;
+        error.hidden = true;
+        const result = await sendBgMessage({ action: "CHECK_CAPTURE_SUBJECT", subject: draft, tabTitle: document.title });
+        if (!subjectInput.isConnected) return;
+        for (const control of controls) control.disabled = false;
+        if (result?.status === "duplicate") {
+          void showTitleConflict(result.title, () => keepTitle(result.title), () => editTitle(draft));
+        } else if (result?.status === "available") {
+          keepTitle();
+        } else {
+          error.textContent = "Could not save the title. Try again.";
+          error.hidden = false;
+          subjectInput.focus();
+        }
       }
       renderSubjectField(false);
-      deleteButton.onclick = (event) => {
-        meetPromptSubject = "";
-        setSubjectEditing(false, event.detail === 0);
+      deleteButton.onclick = async (event) => {
+        const focusSubject = event.detail === 0;
+        deleteButton.disabled = true;
+        try {
+          disposeSubjectConfirmation = await openOverlayConfirmation(subjectActions, {
+            title: "Delete this lecture title?",
+            description: "This will clear the title you entered for this capture.",
+            onConfirm: () => {
+              meetPromptSubject = "";
+              confirmedMeetTitle = undefined;
+            },
+            onClose: (confirmed) => {
+              disposeSubjectConfirmation = null;
+              if (confirmed) {
+                setSubjectEditing(false, focusSubject);
+                showToast("Lecture title deleted.", "success");
+              } else {
+                deleteButton.focus({ preventScroll: true });
+              }
+            },
+          }, true);
+        } catch {
+          error.textContent = "Could not open the delete confirmation.";
+          error.hidden = false;
+        } finally {
+          deleteButton.disabled = false;
+        }
       };
-      saveButton.onclick = (event) => saveSubject(event.detail === 0);
+      saveButton.onclick = (event) => void saveSubject(event.detail === 0);
       cancelButton.onclick = () => setSubjectEditing(false);
       subjectInput.onclick = () => {
         if (subjectInput.readOnly) setSubjectEditing(true);
@@ -303,7 +384,7 @@
         if (event.key === "Enter") {
           event.preventDefault();
           if (subjectInput.readOnly) setSubjectEditing(true);
-          else saveSubject(false);
+          else void saveSubject(false);
         } else if (event.key === "Escape" && !subjectInput.readOnly) {
           event.preventDefault();
           setSubjectEditing(false);
@@ -319,16 +400,13 @@
         error.hidden = true;
         try {
           await navigator.clipboard.writeText(MEET_PROMPT_NOTICE);
-          copyButton.innerHTML = `${copied} Copy notice`;
-          window.setTimeout(() => {
-            if (copyButton.isConnected) copyButton.innerHTML = `${copy} Copy notice`;
-          }, 2000);
+          showToast("Notice copied.", "success");
         } catch {
           error.textContent = "Could not copy the notice. You can select and copy the text.";
           error.hidden = false;
         }
       };
-      startButton.onclick = async () => {
+      async function startCapture(confirmedTitle = confirmedMeetTitle) {
         if (meetPromptStep !== "permission" || !meetPromptConsentChecked || !consentBox.checked || !subjectInput.readOnly || isStartingCapture()) return;
         const controls = [
           subjectInput, deleteButton, consentBox, copyButton, backButton, startButton,
@@ -337,14 +415,19 @@
         for (const control of controls) control.disabled = true;
         card.setAttribute("aria-busy", "true");
         error.hidden = true;
-        const result = await startCaptureSession(meetPromptSubject).catch(() => null);
-        if (result?.status === "started" || !card.isConnected) return;
+        const result = await startCaptureSession(meetPromptSubject, confirmedTitle).catch(() => null);
+        if (result?.status === "started" || !startButton.isConnected) return;
         card.removeAttribute("aria-busy");
         for (const control of controls) control.disabled = false;
         startButton.disabled = !consentBox.checked;
+        if (result?.status === "duplicate") {
+          void showTitleConflict(result.title, () => void startCapture(result.title), () => editTitle(meetPromptSubject));
+          return;
+        }
         error.textContent = "Could not start capture. Please try again.";
         error.hidden = false;
-      };
+      }
+      startButton.onclick = () => void startCapture();
     }
 
     function startMeetJoinWatcher() {

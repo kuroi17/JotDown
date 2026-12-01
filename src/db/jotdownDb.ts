@@ -1,9 +1,6 @@
 import {
   defaultAppearance,
-  sampleRecordings,
-  seedBookmarks,
   seedFolders,
-  seedLectures,
   type Appearance,
   type Bookmark,
   type Lecture,
@@ -37,6 +34,21 @@ export type JotDownSnapshot = {
 
 const STORES = ["lectures", "bookmarks", "folders", "meta", "slideAudio"] as const;
 type StoreName = (typeof STORES)[number];
+
+const bundledLectureIds = new Set([
+  "lecture-client-server",
+  "lecture-local-first",
+  "lecture-web-security",
+  "lecture-rest",
+  "lecture-heuristics",
+  "lecture-accessibility",
+  "lecture-research",
+  "lecture-normalization",
+  "sample-client-server-architecture",
+  "sample-css-flexbox-grid",
+  "sample-usability-testing",
+  "sample-sql-joins",
+]);
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -606,17 +618,19 @@ export async function importBackupJson(data: {
   const nextAiModel: LocalAiModelId =
     data.aiModel === "SmolLM2-360M-Instruct" ? data.aiModel : "Qwen2.5-0.5B-Instruct";
   const nextWhisperMode: WhisperMode = normalizeWhisperMode(data.whisperMode);
+  const lectures = data.lectures.filter(({ id }) => !bundledLectureIds.has(id));
+  const bookmarks = data.bookmarks.filter(({ lectureId }) => !bundledLectureIds.has(lectureId));
 
   const db = await openDb();
   const tx = db.transaction(["lectures", "bookmarks", "folders", "meta"], "readwrite");
 
   const lectureStore = tx.objectStore("lectures");
   lectureStore.clear();
-  for (const lecture of data.lectures) lectureStore.put(lecture);
+  for (const lecture of lectures) lectureStore.put(lecture);
 
   const bookmarkStore = tx.objectStore("bookmarks");
   bookmarkStore.clear();
-  for (const bookmark of data.bookmarks) bookmarkStore.put(bookmark);
+  for (const bookmark of bookmarks) bookmarkStore.put(bookmark);
 
   const folderStore = tx.objectStore("folders");
   folderStore.clear();
@@ -632,8 +646,8 @@ export async function importBackupJson(data: {
   broadcastSync("import-backup");
 
   return {
-    lectures: data.lectures,
-    bookmarks: data.bookmarks,
+    lectures,
+    bookmarks,
     folders: nextFolders,
     appearance: nextAppearance,
     aiModel: nextAiModel,
@@ -654,29 +668,35 @@ export async function exportBackupJson(): Promise<string> {
   );
 }
 
+async function removeBundledLectures() {
+  const db = await openDb();
+  const tx = db.transaction(["lectures", "bookmarks", "slideAudio", "meta"], "readwrite");
+  const meta = tx.objectStore("meta");
+  if (!(await reqToPromise(meta.get("bundledLecturesRemoved")))) {
+    const lectures = tx.objectStore("lectures");
+    const bookmarks = tx.objectStore("bookmarks");
+    const audio = tx.objectStore("slideAudio");
+    const audioByLecture = audio.index("lectureId");
+    const [savedBookmarks, bundledAudioKeys] = await Promise.all([
+      reqToPromise<Bookmark[]>(bookmarks.getAll()),
+      Promise.all([...bundledLectureIds].map((id) => reqToPromise(audioByLecture.getAllKeys(id)))),
+    ]);
+    for (const id of bundledLectureIds) lectures.delete(id);
+    for (const { id, lectureId } of savedBookmarks) {
+      if (bundledLectureIds.has(lectureId)) bookmarks.delete(id);
+    }
+    for (const key of bundledAudioKeys.flat()) audio.delete(key);
+    meta.put({ key: "bundledLecturesRemoved", value: true });
+  }
+  await txDone(tx);
+}
+
 export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotDownSnapshot> {
+  await removeBundledLectures();
   const alreadySeeded = await getMeta<boolean>("seeded");
   if (alreadySeeded) {
     return readFullSnapshot();
   }
-
-  // Preserve any real lectures/bookmarks captured by background.js before the Dashboard was ever opened
-  const [existingLectures, existingBookmarks] = await Promise.all([
-    getAllLectures(),
-    getAllBookmarks(),
-  ]);
-
-  const mergeWithExisting = (baseLectures: Lecture[], baseBookmarks: Bookmark[]) => {
-    const mergedLectures = [
-      ...existingLectures,
-      ...baseLectures.filter((l) => !existingLectures.some((e) => e.id === l.id)),
-    ];
-    const mergedBookmarks = [
-      ...existingBookmarks,
-      ...baseBookmarks.filter((b) => !existingBookmarks.some((e) => e.id === b.id)),
-    ];
-    return { mergedLectures, mergedBookmarks };
-  };
 
   // One-time migration from legacy localStorage if present
   try {
@@ -690,36 +710,36 @@ export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotD
       };
       const hasFolderModel = Array.isArray(parsed.folders);
       const savedFolders = parsed.folders?.length ? parsed.folders : seedFolders;
-      const savedLectures = parsed.lectures || seedLectures;
-      const missingSamples = sampleRecordings.filter(
-        (sample) =>
-          !savedLectures.some(
-            (lecture) =>
-              lecture.id === sample.id ||
-              lecture.title.trim().toLowerCase() === sample.title.toLowerCase(),
-          ),
-      );
-      const migratedLectures: Lecture[] = [
-        ...savedLectures.map((lecture) => ({
+      const db = await openDb();
+      const tx = db.transaction(["lectures", "bookmarks", "folders", "meta"], "readwrite");
+      const lectureStore = tx.objectStore("lectures");
+      const bookmarkStore = tx.objectStore("bookmarks");
+      const [existingLectureKeys, existingBookmarkKeys] = await Promise.all([
+        reqToPromise(lectureStore.getAllKeys()),
+        reqToPromise(bookmarkStore.getAllKeys()),
+      ]);
+      const existingLectureIds = new Set(existingLectureKeys);
+      const existingBookmarkIds = new Set(existingBookmarkKeys);
+      for (const lecture of parsed.lectures || []) {
+        if (bundledLectureIds.has(lecture.id) || existingLectureIds.has(lecture.id)) continue;
+        lectureStore.put({
           ...lecture,
           folderId: hasFolderModel ? (lecture.folderId ?? null) : lecture.subjectId,
-        })),
-        ...missingSamples,
-      ];
-      const { mergedLectures, mergedBookmarks } = mergeWithExisting(
-        migratedLectures,
-        parsed.bookmarks || seedBookmarks,
-      );
-
-      await Promise.all([
-        upsertStore("lectures", mergedLectures),
-        upsertStore("bookmarks", mergedBookmarks),
-        upsertStore("folders", savedFolders),
-        setMeta("appearance", normalizeAppearance(parsed.appearance)),
-        setMeta("aiModel", "Qwen2.5-0.5B-Instruct"),
-        setMeta("whisperMode", "auto"),
-        setMeta("seeded", true),
-      ]);
+        });
+      }
+      for (const bookmark of parsed.bookmarks || []) {
+        if (!bundledLectureIds.has(bookmark.lectureId) && !existingBookmarkIds.has(bookmark.id)) {
+          bookmarkStore.put(bookmark);
+        }
+      }
+      const folderStore = tx.objectStore("folders");
+      for (const folder of savedFolders) folderStore.put(folder);
+      const metaStore = tx.objectStore("meta");
+      metaStore.put({ key: "appearance", value: normalizeAppearance(parsed.appearance) });
+      metaStore.put({ key: "aiModel", value: "Qwen2.5-0.5B-Instruct" });
+      metaStore.put({ key: "whisperMode", value: "auto" });
+      metaStore.put({ key: "seeded", value: true });
+      await txDone(tx);
 
       localStorage.removeItem(legacyStorageKey);
       broadcastSync("legacy-migration");
@@ -729,11 +749,8 @@ export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotD
     // Fall back to clean seed below if legacy storage is malformed
   }
 
-  // Non-destructive first-run seed (NEVER clears existing lectures/bookmarks in IndexedDB!)
-  const { mergedLectures, mergedBookmarks } = mergeWithExisting(seedLectures, seedBookmarks);
+  // Initialize preferences and folders alongside any captures already saved by the extension.
   await Promise.all([
-    upsertStore("lectures", mergedLectures),
-    upsertStore("bookmarks", mergedBookmarks),
     upsertStore("folders", seedFolders),
     setMeta("appearance", defaultAppearance),
     setMeta("aiModel", "Qwen2.5-0.5B-Instruct"),

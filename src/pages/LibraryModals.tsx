@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, CustomSelect, cx, FolderActionsDropdown, formatDate, Modal } from "../components/DashboardPrimitives";
 import {
   Archive,
@@ -55,36 +55,48 @@ export function LibraryToolbar({
   onSort,
   placeholder,
   lectureMode = false,
+  actions,
 }: {
   query: string;
   onQuery: (value: string) => void;
-  sort: string;
-  onSort: (value: string) => void;
+  sort?: string;
+  onSort?: (value: string) => void;
   placeholder: string;
   lectureMode?: boolean;
+  actions?: ReactNode;
 }) {
   return (
     <div className="library-tools library-toolbar">
       <label className="search-box">
         <Search size={17} />
-        <input value={query} onChange={(e) => onQuery(e.target.value)} placeholder={placeholder} />
+        <input
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          placeholder={placeholder}
+          aria-label={placeholder.replace(/…$/, "")}
+        />
         {query && (
-          <button onClick={() => onQuery("")} aria-label="Clear search">
+          <button type="button" onClick={() => onQuery("")} aria-label="Clear search">
             <X size={15} />
           </button>
         )}
       </label>
-      <div className="flex items-center gap-1.5">
-        <CustomSelect
-          value={sort}
-          onChange={onSort}
-          options={[
-            { value: "updated", label: lectureMode ? "Newest Lecture" : "Recently Updated" },
-            { value: "name", label: "Name" },
-            ...(!lectureMode ? [{ value: "count", label: "Number of Lectures" }] : []),
-          ]}
-        />
-      </div>
+      {(sort !== undefined || actions) && (
+        <div className="library-toolbar-actions">
+          {sort !== undefined && onSort && (
+            <CustomSelect
+              value={sort}
+              onChange={onSort}
+              options={[
+                { value: "updated", label: lectureMode ? "Newest Lecture" : "Recently Updated" },
+                { value: "name", label: "Name" },
+                ...(!lectureMode ? [{ value: "count", label: "Number of Lectures" }] : []),
+              ]}
+            />
+          )}
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -299,56 +311,66 @@ export function FolderEditorModal({
 }
 
 export function MoveLectureModal({
-  lecture,
+  lectures,
   folders,
   onClose,
   onMove,
 }: {
-  lecture: Lecture;
+  lectures: Lecture[];
   folders: LibraryFolder[];
   onClose: () => void;
   onMove: (folderId: string | null) => void;
 }) {
-  const isUnassigned = lecture.folderId === null;
-  const [destination, setDestination] = useState(
-    lecture.folderId || folders[0]?.id || "recordings",
-  );
+  const titleId = useId();
+  const multiple = lectures.length > 1;
+  const sourceFolder = !multiple && folders.find((folder) => folder.id === lectures[0]?.folderId);
+  const options = folders.map((folder) => ({ value: folder.id, label: folder.name }));
+  if (lectures.some((lecture) => lecture.folderId && folders.some((folder) => folder.id === lecture.folderId))) {
+    options.push({ value: "recordings", label: "Recordings" });
+  }
+  const [destination, setDestination] = useState(sourceFolder ? sourceFolder.id : options[0]?.value);
+  const selectedDestination = options.find((option) => option.value === destination);
   return (
-    <Modal onClose={onClose} width="440px">
-      <div className="move-lecture-modal">
+    <Modal onClose={onClose} width="440px" labelledBy={titleId}>
+      <div className="move-lecture-modal" onKeyDown={(event) => {
+        if (event.key === "Escape") onClose();
+      }}>
         <span className="modal-icon">
           <FolderOpen size={23} />
         </span>
-        <h2>Move to Folder</h2>
-        <p>Move “{lecture.title}” without changing its transcript, slides, notes, or bookmarks.</p>
-        {folders.length ? (
+        <h2 id={titleId}>Move to Folder</h2>
+        <p>
+          {multiple
+            ? `Choose a destination for ${lectures.length} recordings.`
+            : <>Move “{lectures[0]?.title}” without changing its transcript, slides, notes, or bookmarks.</>}
+        </p>
+        {options.length ? (
           <div className="mt-3 text-left">
             <span className="text-xs font-medium text-slate-700 block mb-1.5">Destination</span>
             <CustomSelect
-              value={destination}
-              onChange={(val) => setDestination(val)}
-              options={[
-                ...folders.map((folder) => ({ value: folder.id, label: folder.name })),
-                ...(!isUnassigned ? [{ value: "recordings", label: "Recordings" }] : []),
-              ]}
+              value={destination ?? ""}
+              onChange={setDestination}
+              options={options}
               className="w-full"
             />
           </div>
         ) : (
           <div className="move-empty-note">
             <Folder size={17} />
-            <span>Create a custom folder before moving this recording.</span>
+            <span>Create a folder to move recordings into.</span>
           </div>
         )}
         <div className="modal-actions">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} autoFocus>
             Cancel
           </Button>
           <Button
-            disabled={!folders.length}
-            onClick={() => onMove(destination === "recordings" ? null : destination)}
+            disabled={!selectedDestination}
+            onClick={() => {
+              if (selectedDestination) onMove(selectedDestination.value === "recordings" ? null : selectedDestination.value);
+            }}
           >
-            Move Lecture
+            {multiple ? "Move Lectures" : "Move Lecture"}
           </Button>
         </div>
       </div>

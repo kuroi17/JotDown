@@ -374,7 +374,7 @@
           border-bottom: 1px solid #a08ac6;
         }
 
-        :is(.confirm-modal, .recording-entry-popup, .recording-entry-delete) {
+        .recording-entry-popup {
           padding: 16px;
           border: 1px solid var(--toolbar-line);
           border-radius: 16px;
@@ -395,9 +395,7 @@
           user-select: text;
         }
 
-        .recording-entry-popup h2,
-        .recording-entry-delete h3,
-        .modal-title {
+        .recording-entry-popup h2 {
           font-size: 16px;
           font-weight: 700;
           line-height: 1.25;
@@ -471,17 +469,7 @@
 
         .recording-entry-empty:empty { display: none; }
 
-        .recording-entry-delete {
-          position: fixed;
-          inset: 0;
-          margin: auto;
-          width: min(280px, calc(100vw - 24px));
-        }
-
-        .recording-entry-delete::backdrop { background: #23143b55; }
-
-        .capture-hidden,
-        .capture-hidden .recording-entry-delete::backdrop { visibility: hidden; }
+        .capture-hidden { visibility: hidden; }
 
         .recording-entry-meta {
           margin: 3px 0 9px;
@@ -504,7 +492,7 @@
           line-height: 1.5;
         }
 
-        :is(.recording-entry-popup, .confirm-modal) :is(button, textarea):focus-visible {
+        .recording-entry-popup :is(button, textarea):focus-visible {
           outline: 2px solid #7448c3;
           outline-offset: -2px;
         }
@@ -525,55 +513,9 @@
           .icon-button { transition: none; }
         }
 
-        .toast {
-          position: fixed;
-          top: 70px;
-          left: 50%;
-          transform: translateX(-50%);
-          background: #0f172a;
-          color: #ffffff;
-          padding: 6px 14px;
-          border-radius: 8px;
-          font-size: 12px;
-          font-weight: 500;
-          box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          opacity: 0;
-          transition: opacity 0.2s ease;
-          pointer-events: none;
-          z-index: 2147483647;
-        }
-
-        .toast.show {
-          opacity: 1;
-        }
-
-        .modal-backdrop {
-          position: fixed;
-          top: 0;
-          left: 0;
-          width: 100vw;
-          height: 100vh;
-          background: #23143b55;
-          backdrop-filter: blur(2px);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          pointer-events: auto;
-          z-index: 2147483648;
-          animation: fadeIn 0.2s ease;
-        }
-
         @keyframes fadeIn {
           from { opacity: 0; }
           to { opacity: 1; }
-        }
-
-        .confirm-modal {
-          width: min(380px, calc(100vw - 24px));
-          animation: popUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
         }
 
         @keyframes popUp {
@@ -587,13 +529,6 @@
           }
         }
 
-        .modal-body {
-          margin-top: 6px;
-          font-size: 13px;
-          line-height: 1.5;
-          color: #544571;
-        }
-
         .modal-actions {
           display: flex;
           flex-wrap: wrap;
@@ -603,7 +538,7 @@
           margin-top: 14px;
         }
 
-        :is(.modal-btn-cancel, .modal-btn-stop, .recording-entry-save) {
+        :is(.modal-btn-cancel, .recording-entry-save) {
           min-height: 34px;
           padding: 5px 11px;
           border: 1px solid transparent;
@@ -625,18 +560,17 @@
           border-color: #d9c8f1;
         }
 
-        :is(.modal-btn-stop, .recording-entry-save) {
+        .recording-entry-save {
           background: #742bd5;
           color: #fff;
         }
 
-        :is(.modal-btn-stop, .recording-entry-save):hover:not(:disabled) {
+        .recording-entry-save:hover:not(:disabled) {
           background: #5918bb;
         }
 
         @media (prefers-reduced-motion: reduce) {
-          :is(.modal-backdrop, .confirm-modal) { animation: none; }
-          :is(.modal-btn-cancel, .modal-btn-stop, .recording-entry-save) { transition: none; }
+          :is(.modal-btn-cancel, .recording-entry-save) { transition: none; }
         }
 
         .meet-prompt-backdrop {
@@ -942,6 +876,10 @@
           margin-top: calc(var(--meet-prompt-permission-gap) + 5px);
         }
 
+        .meet-prompt-card:not([data-step="invitation"]) .meet-prompt-actions > .meet-prompt-primary {
+          grid-column: 2;
+        }
+
         .meet-prompt-primary,
         .meet-prompt-secondary,
         .meet-prompt-dashboard {
@@ -991,5 +929,6 @@
       <div id="pill-slot"></div>
       <div id="prompt-slot"></div>
       <div id="modal-slot"></div>
+      <div id="toast-slot"></div>
     `;
 })();

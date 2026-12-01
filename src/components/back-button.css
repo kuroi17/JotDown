@@ -1,0 +1,31 @@
+.back-button {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  width: fit-content;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid #ded3f6;
+  border-radius: 8px;
+  background: #fff;
+  color: #645582;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: start;
+}
+
+.back-button:hover:not(:disabled) {
+  background: #f5efff;
+  color: #6247f5;
+}
+
+.back-button:focus-visible {
+  outline: 2px solid #bcaaf8;
+  outline-offset: 3px;
+}
+
+.back-button:disabled {
+  opacity: 0.5;
+}

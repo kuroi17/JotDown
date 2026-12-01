@@ -144,6 +144,9 @@ function enqueueDbWrite(task) {
 }
 
 function cleanLectureTitle(rawTitle, subject) {
+  const label = (subject || "").trim();
+  if (label) return label;
+
   const cleaned = (rawTitle || "")
     .replace(/^Meet\s*[-–—]\s*/i, "")
     .replace(/\s*[-–—]\s*Google Meet$/i, "")
@@ -152,8 +155,12 @@ function cleanLectureTitle(rawTitle, subject) {
   if (cleaned && cleaned.toLowerCase() !== "google meet" && !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(cleaned)) {
     return cleaned;
   }
-  const label = (subject || "").trim();
-  return label ? `${label} Lecture` : "Live Lecture Capture";
+  return "Live Lecture Capture";
+}
+
+async function findCaptureTitleConflict(title, confirmedTitle, lectureId) {
+  if (confirmedTitle === title || !(await JotDownDB.hasLectureTitle(title, lectureId))) return null;
+  return { status: "duplicate", title };
 }
 
 function inferSubjectId(subject) {
@@ -177,6 +184,23 @@ function parseTimeToSec(timeStr) {
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   return parts[0] || 0;
+}
+
+function findAnnotationTranscript(slide, timestamp) {
+  const validTimestamp = (value) => typeof value === "string" && /^\d+(?::[0-5]?\d){1,2}$/.test(value);
+  if (!validTimestamp(timestamp)) return;
+  const time = parseTimeToSec(timestamp);
+  let latest;
+  let latestTime = -1;
+  for (const line of slide.transcript || []) {
+    if (!validTimestamp(line.time)) continue;
+    const lineTime = parseTimeToSec(line.time);
+    if (lineTime >= latestTime && lineTime <= time) {
+      latest = line;
+      latestTime = lineTime;
+    }
+  }
+  return latest;
 }
 
 function splitCaptionSentences(text) {

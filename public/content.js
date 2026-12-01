@@ -48,7 +48,6 @@
   let timerInterval = null;
   let sampleInterval = null;
   let isSamplingFrame = false;
-  let toastTimeout = null;
 
   // Slide diff state
   let committedLuma = null;
@@ -59,7 +58,7 @@
 
   let audioFallbackActive = false;
   let reportedTranscriptionFailure = false;
-  let showConfirmModal = false;
+  let disposeStopConfirmation = null;
 
   // Draggable pill state
   let pillX = null;
@@ -149,7 +148,7 @@
     }
 
     // Fallback: visible tab screenshot via background.js (for meeting grid, discussion stage, or non-Meet demo tabs)
-    const panels = shadowRoot?.querySelectorAll(".live-preview:not([hidden]), .recording-entry-popup:not([hidden])") || [];
+    const panels = shadowRoot?.querySelectorAll(".live-preview:not([hidden]), .recording-entry-popup:not([hidden]), #toast-slot") || [];
     for (const panel of panels) panel.classList.add("capture-hidden");
     const tabRes = await sendBgMessage({ action: "CAPTURE_VISIBLE_TAB" });
     for (const panel of panels) panel.classList.remove("capture-hidden");
@@ -383,6 +382,11 @@
 
     document.body.appendChild(hostElement);
 
+    const toastSlot = shadowRoot.getElementById("toast-slot");
+    void loadFeedback().then(({ installFeedbackStyles }) => {
+      if (toastSlot?.isConnected) installFeedbackStyles(toastSlot);
+    }).catch(() => {});
+
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
     window.addEventListener("resize", onResize);
@@ -447,29 +451,37 @@
   }
 
   function onKeyDown(e) {
-    if (e.key !== "Escape") return;
-    if (showConfirmModal) {
-      showConfirmModal = false;
-      renderStopConfirmation();
-    } else if (meetPrompt.isShowing()) {
+    if (e.key !== "Escape" || disposeStopConfirmation) return;
+    if (meetPrompt.isShowing()) {
       meetPrompt.dismissMeetJoinPrompt(true);
     } else if (!closeRecordingEntryPopup() && shadowRoot?.getElementById("btn-live-preview")?.getAttribute("aria-expanded") === "true") {
       setLivePreviewOpen(false);
     }
   }
 
-  function showToast(message) {
-    const toast = shadowRoot?.getElementById("toast");
-    const toastText = shadowRoot?.getElementById("toast-text");
-    if (toastText) toastText.textContent = message;
-    if (toast) {
-      toast.classList.add("show");
-      if (toastTimeout) window.clearTimeout(toastTimeout);
-      toastTimeout = window.setTimeout(() => {
-        toast.classList.remove("show");
-        toastTimeout = null;
-      }, 1800);
-    }
+  async function loadFeedback() {
+    return import(chrome.runtime.getURL("assets/feedback.js"));
+  }
+
+  function resolveFeedbackAsset(path) {
+    return chrome.runtime.getURL(path);
+  }
+
+  function showToast(message, tone) {
+    const slot = shadowRoot?.getElementById("toast-slot");
+    if (!slot) return;
+    void loadFeedback().then((feedback) => {
+      feedback.showToast(slot, { message, tone, resolveAsset: resolveFeedbackAsset });
+    }).catch(() => {});
+  }
+
+  async function openOverlayConfirmation(container, options, destructive = false) {
+    const { showConfirmation } = await loadFeedback();
+    if (!container.isConnected || container.hidden) return;
+    return showConfirmation(container, {
+      ...options,
+      resolveAsset: resolveFeedbackAsset,
+    }, destructive);
   }
 
   function recordingAction(id, label, icon, attributes = "") {
@@ -657,6 +669,7 @@
     if (!isCapturing) {
       livePreviewIndex = null;
       livePreviewSlide = null;
+      recordingEntryPopup?.disposeConfirmation?.();
       recordingEntryPopup = null;
       slot.innerHTML = "";
       return;
@@ -743,16 +756,6 @@
               <button type="button" class="modal-btn-cancel" data-entry-delete>Delete</button>
             </div>
           </section>
-          <dialog class="recording-entry-delete" aria-labelledby="jotdown-entry-delete-title">
-            <form>
-              <h3 id="jotdown-entry-delete-title"></h3>
-              <p class="recording-entry-error" role="alert" hidden></p>
-              <div class="modal-actions">
-                <button type="button" class="modal-btn-cancel" autofocus>Cancel</button>
-                <button type="submit" class="recording-entry-save">Delete</button>
-              </div>
-            </form>
-          </dialog>
         </div>
       </div>
 
@@ -794,9 +797,6 @@
         <button type="button" class="live-preview-resize" data-resize="corner" aria-label="Resize Live Preview" title="Drag to resize or use the arrow keys"></button>
       </section>
 
-      <div id="toast" class="toast" role="status">
-        <span id="toast-text"></span>
-      </div>
     `;
 
     const pill = shadowRoot.getElementById("jotdown-pill");
@@ -853,7 +853,7 @@
     if (stopBtn) {
       stopBtn.onclick = (e) => {
         e.stopPropagation();
-        openStopConfirmation(activeLectureId);
+        void openStopConfirmation(activeLectureId);
       };
     }
   }
@@ -878,10 +878,6 @@
     const details = popup.querySelector(".recording-entry-text");
     const editButton = popup.querySelector("[data-entry-edit]");
     const deleteButton = popup.querySelector("[data-entry-delete]");
-    const deleteDialog = popup.querySelector("dialog");
-    const deleteForm = deleteDialog.querySelector("form");
-    const [keep, remove] = deleteForm.querySelectorAll("button");
-    const deleteError = deleteForm.querySelector("[role=alert]");
     const label = isNote ? "Note" : "Bookmark";
     const heading = isNote ? "Quick Note" : "Bookmark moment";
     const lectureId = activeLectureId;
@@ -890,7 +886,7 @@
     let selected = null;
     let page;
     let request = 0;
-    const session = { trigger, refresh: refreshEntries };
+    const session = { trigger, refresh: refreshEntries, disposeConfirmation: null };
     recordingEntryPopup = session;
 
     function sameEntry(a, b) {
@@ -948,7 +944,7 @@
         if (updated) {
           selected = updated;
           details.textContent = updated.text || "No note added.";
-        } else if (!deleteDialog.open) {
+        } else if (!popup.querySelector(".delete-confirmation[open]")) {
           showList();
         }
       }
@@ -986,7 +982,7 @@
       editor.onsubmit = async (event) => {
         event.preventDefault();
         if (submit.disabled || entryWriteRequest) return;
-        const text = isNote ? textarea.value : textarea.value.trim();
+        const text = textarea.value;
         popup.setAttribute("aria-busy", "true");
         cancel.disabled = submit.disabled = viewButton.disabled = textarea.readOnly = true;
         editorError.hidden = true;
@@ -1000,7 +996,7 @@
         popup.removeAttribute("aria-busy");
         cancel.disabled = submit.disabled = viewButton.disabled = textarea.readOnly = false;
         if (result?.status === "saved") {
-          showToast(`${label} saved`);
+          showToast(`${label} saved`, "success");
           if (entry) {
             showDetails({ ...entry, text });
             void refreshEntries();
@@ -1021,45 +1017,53 @@
     };
     newButton.onclick = () => showEditor();
     editButton.onclick = () => showEditor(selected);
-    deleteButton.onclick = () => {
+    deleteButton.onclick = async () => {
+      if (!selected || entryWriteRequest || deleteButton.disabled) return;
       const entry = selected;
       const target = { lectureId, slideId: entry.slideId };
       const payload = isNote
         ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...target, noteId: entry.id, remove: true }
         : { action: "DELETE_CAPTURE_BOOKMARK", ...target, bookmarkId: entry.id };
-      deleteDialog.querySelector("h3").textContent = `Delete this ${kind}?`;
-      deleteError.hidden = true;
-      deleteForm.onsubmit = async (event) => {
-        event.preventDefault();
-        if (entryWriteRequest) return;
-        keep.disabled = remove.disabled = true;
-        entryWriteRequest = sendBgMessage(payload);
-        const result = await entryWriteRequest;
-        entryWriteRequest = null;
-        keep.disabled = remove.disabled = false;
-        if (recordingEntryPopup !== session) return;
-        if (result?.status === "deleted") {
-          deleteDialog.close();
-          entries = entries?.filter((item) => !sameEntry(item, entry)) ?? null;
-          showList();
-          showToast(`${label} deleted`);
-          void refreshEntries();
-        } else {
-          deleteError.textContent = `Could not delete the ${kind}. Try again.`;
-          deleteError.hidden = false;
-          keep.focus();
-        }
-      };
-      deleteDialog.showModal();
-    };
-    keep.onclick = () => deleteDialog.close();
-    deleteDialog.oncancel = (event) => {
-      if (entryWriteRequest) event.preventDefault();
+      deleteButton.disabled = true;
+      try {
+        session.disposeConfirmation = await openOverlayConfirmation(popup, {
+          title: `Delete this ${kind}?`,
+          description: isNote
+            ? "This will remove the saved note from this slide."
+            : "This will remove the saved bookmark from your list.",
+          errorMessage: `Could not delete the ${kind}. Try again.`,
+          onConfirm: async () => {
+            if (entryWriteRequest || recordingEntryPopup !== session) throw new Error("Entry unavailable");
+            entryWriteRequest = sendBgMessage(payload);
+            try {
+              if ((await entryWriteRequest)?.status !== "deleted") throw new Error("Entry deletion failed");
+            } finally {
+              entryWriteRequest = null;
+            }
+          },
+          onClose: (confirmed) => {
+            session.disposeConfirmation = null;
+            if (recordingEntryPopup !== session) return;
+            if (!confirmed) {
+              deleteButton.focus({ preventScroll: true });
+              return;
+            }
+            entries = entries?.filter((item) => !sameEntry(item, entry)) ?? null;
+            showList();
+            showToast(`${label} deleted`, "success");
+            void refreshEntries();
+          },
+        }, true);
+      } catch {
+        showToast("Could not open the delete confirmation.");
+      } finally {
+        deleteButton.disabled = false;
+      }
     };
     textarea.oninput = () => { submit.disabled = isNote && !textarea.value.trim(); };
     popup.onkeydown = (event) => {
       event.stopPropagation();
-      if (event.key === "Escape" && !deleteDialog.open) {
+      if (event.key === "Escape" && !popup.querySelector(".delete-confirmation[open]")) {
         event.preventDefault();
         closeRecordingEntryPopup();
       }
@@ -1081,7 +1085,7 @@
     const popup = shadowRoot?.getElementById("jotdown-recording-entry-popup");
     if (!popup || popup.hidden) return false;
     if (entryWriteRequest) return true;
-    popup.querySelector("dialog").close();
+    recordingEntryPopup?.disposeConfirmation?.();
     popup.hidden = true;
     const trigger = recordingEntryPopup?.trigger;
     recordingEntryPopup = null;
@@ -1099,13 +1103,15 @@
     createHost,
     isCapturing: () => isCapturing,
     isStartingCapture: () => isStartingCapture,
-    startCaptureSession: (subj) => startCaptureSession(subj),
+    startCaptureSession,
     sendBgMessage,
+    openOverlayConfirmation,
+    showToast,
   });
 
   const { icon: meetPromptIcon } = meetPrompt;
 
-  async function startCaptureSession(subject) {
+  async function startCaptureSession(subject, confirmedTitle) {
     if (isCapturing || isStartingCapture) return { status: "busy" };
     isStartingCapture = true;
     try {
@@ -1115,6 +1121,7 @@
       const result = await sendBgMessage({
         action: "START_CAPTURE_SESSION",
         subject: captureSubject,
+        confirmedTitle,
         tabTitle: document.title,
         meetRoomCode: roomCode,
       });
@@ -1257,7 +1264,7 @@
       return;
     }
     if (saved.reviewOpened === false) {
-      showToast("Lecture saved. Open the dashboard to review it.");
+      showToast("Lecture saved. Open the dashboard to review it.", "success");
     }
   }
 
@@ -1290,12 +1297,11 @@
       isCapturing = false;
       isPaused = false;
       audioFallbackActive = false;
-      showConfirmModal = false;
       activeLectureId = null;
       activeSlideId = null;
       capturedMeetRoomCode = "";
 
-      renderStopConfirmation();
+      closeStopConfirmation();
       renderPill();
 
       if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
@@ -1309,59 +1315,35 @@
     }
   }
 
-  function openStopConfirmation(lectureId) {
-    if (!isCapturing || isFinishingCapture || !lectureId || lectureId !== activeLectureId) return false;
-    showConfirmModal = true;
-    renderStopConfirmation();
-    return true;
+  function closeStopConfirmation() {
+    disposeStopConfirmation?.();
+    disposeStopConfirmation = null;
   }
 
-  function renderStopConfirmation() {
-    if (!shadowRoot) return;
-    const slot = shadowRoot.getElementById("modal-slot");
-    if (!slot) return;
-
-    if (!showConfirmModal) {
-      slot.innerHTML = "";
-      return;
-    }
-
-    slot.innerHTML = `
-      <div id="confirm-backdrop" class="modal-backdrop">
-        <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="jotdown-exit-title" aria-describedby="jotdown-exit-description">
-          <h3 class="modal-title" id="jotdown-exit-title">Leave this lecture?</h3>
-          <p class="modal-body" id="jotdown-exit-description">Leaving will end capture. Your saved lecture will remain available for review.</p>
-          <div class="modal-actions">
-            <button id="modal-btn-keep" class="modal-btn-cancel">Keep Capturing</button>
-            <button id="modal-btn-confirm" class="modal-btn-stop">Leave &amp; Save</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const keepBtn = shadowRoot.getElementById("modal-btn-keep");
-    if (keepBtn) {
-      keepBtn.onclick = () => {
-        showConfirmModal = false;
-        renderStopConfirmation();
-      };
-    }
-
-    const confirmBackdrop = shadowRoot.getElementById("confirm-backdrop");
-    if (confirmBackdrop) {
-      confirmBackdrop.onclick = (e) => {
-        if (e.target === confirmBackdrop) {
-          showConfirmModal = false;
-          renderStopConfirmation();
-        }
-      };
-    }
-
-    const confirmBtn = shadowRoot.getElementById("modal-btn-confirm");
-    if (confirmBtn) {
-      confirmBtn.onclick = () => {
-        void finishCaptureAndOpenDashboard();
-      };
+  async function openStopConfirmation(lectureId) {
+    const canConfirm = () => isCapturing && !isFinishingCapture && lectureId && lectureId === activeLectureId;
+    if (!canConfirm()) return false;
+    try {
+      const { showConfirmation } = await loadFeedback();
+      const slot = shadowRoot?.getElementById("modal-slot");
+      if (!canConfirm() || !slot) return false;
+      if (!disposeStopConfirmation) {
+        const dispose = showConfirmation(slot, {
+          title: "Leave this lecture?",
+          description: "Leaving will end capture. Your saved lecture will remain available for review.",
+          cancelLabel: "Keep Capturing",
+          confirmLabel: "Leave & Save",
+          onConfirm: finishCaptureAndOpenDashboard,
+          onClose: () => {
+            if (disposeStopConfirmation === dispose) disposeStopConfirmation = null;
+          },
+        });
+        disposeStopConfirmation = dispose;
+      }
+      return Boolean(disposeStopConfirmation);
+    } catch {
+      showToast("Could not open the save confirmation. Try again.");
+      return false;
     }
   }
 
@@ -1374,11 +1356,10 @@
     isCapturing = false;
     isPaused = false;
     audioFallbackActive = false;
-    showConfirmModal = false;
     activeLectureId = null;
     activeSlideId = null;
     capturedMeetRoomCode = "";
-    renderStopConfirmation();
+    closeStopConfirmation();
     renderPill();
   }
 
@@ -1410,15 +1391,17 @@
         return false;
       }
       if (message.action === "SHOW_STOP_CAPTURE_CONFIRMATION") {
-        sendResponse({ status: openStopConfirmation(message.lectureId) ? "shown" : "inactive" });
-        return false;
+        void openStopConfirmation(message.lectureId).then((shown) => {
+          sendResponse({ status: shown ? "shown" : "inactive" });
+        });
+        return true;
       }
       if (message.action !== "START_CONFIRMED_CAPTURE") return;
       if (message.permissionConfirmed !== true) {
         sendResponse({ status: "permission_required" });
         return;
       }
-      startCaptureSession(message.subject)
+      startCaptureSession(message.subject, message.confirmedTitle)
         .then(sendResponse)
         .catch(() => sendResponse({ status: "error" }));
       return true;

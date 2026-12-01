@@ -3,10 +3,6 @@ import { ChevronDown, RotateCcw, X } from "../components/Icons";
 import { Button, ControlGroup, CustomSelect, presets } from "../components/DashboardPrimitives";
 import { defaultAppearance, type Appearance } from "../data";
 
-export function shortLectureTitle(title: string) {
-  return title.match(/^Lecture \d+/)?.[0] || title.replace(/^New Recording:\s*/, "");
-}
-
 export function EditableNote({
   syncKey,
   html,

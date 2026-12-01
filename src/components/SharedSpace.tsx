@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Lecture, LibraryFolder } from "../data";
+import BackButton from "./BackButton";
+import type { Toast } from "./feedback";
 import {
   estimateLectureShareSize,
   formatBytes,
@@ -34,6 +36,7 @@ type Props = {
   onLibrary: () => void;
   onOpenLecture: (lectureId: string) => void;
   onReceiveLecture: (lecture: Lecture, fromName: string) => void;
+  toast: (toast: Toast) => void;
   onIncomingCountChange?: (count: number) => void;
 };
 
@@ -109,6 +112,7 @@ export default function SharedSpace({
   onLibrary,
   onOpenLecture,
   onReceiveLecture,
+  toast,
   onIncomingCountChange,
 }: Props) {
   const [peerName, setPeerName] = useState<string>(() => loadSavedPeerName());
@@ -149,7 +153,6 @@ export default function SharedSpace({
   const [isSending, setIsSending] = useState(false);
   const [offer, setOffer] = useState<{ code: string; expiresAt: number } | null>(null);
   const [expiresIn, setExpiresIn] = useState(300);
-  const [copiedPasscode, setCopiedPasscode] = useState(false);
   const [sendReceipt, setSendReceipt] = useState<{
     peerName: string;
     lectureTitle: string;
@@ -169,13 +172,21 @@ export default function SharedSpace({
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinFeedback, setJoinFeedback] = useState("");
-  const [copiedCode, setCopiedCode] = useState(false);
 
   const dialog = useRef<HTMLDialogElement>(null);
   const managerRef = useRef<SharedSpacePeerManager | null>(null);
   const activeOutgoingRef = useRef(activeOutgoingReq);
   const onReceiveLectureRef = useRef(onReceiveLecture);
   const lastClaimRef = useRef("");
+  const requestScroll = useRef(0);
+  const shareScroll = useRef(0);
+  const pendingScroll = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (pendingScroll.current === null) return;
+    window.scrollTo({ top: pendingScroll.current, behavior: "instant" });
+    pendingScroll.current = null;
+  }, [stage, offer]);
 
   useEffect(() => {
     activeOutgoingRef.current = activeOutgoingReq;
@@ -354,11 +365,21 @@ export default function SharedSpace({
   const sizeStats = full ? fullSizeStats : rawSizeStats;
 
   function resetRequestFlow(text = "") {
+    pendingScroll.current = requestScroll.current;
     setStage("request");
     setNudged(false);
     setActiveOutgoingReq(null);
     setDeclinedInfo(null);
     setStatusNotice(text);
+  }
+
+  async function copyCode(code: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast({ message, tone: "success" });
+    } catch {
+      toast({ message: "Could not copy the code. You can select and copy it manually." });
+    }
   }
 
   async function handleConnectByCode(e?: React.FormEvent) {
@@ -386,6 +407,7 @@ export default function SharedSpace({
 
   async function handleReceiverPasscodeSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (mode === "request" && stage === "request") requestScroll.current = window.scrollY;
     const code = receiverCodeInput.trim().toUpperCase();
     lastClaimRef.current = code;
     setReceiverCodeFeedback("");
@@ -407,9 +429,12 @@ export default function SharedSpace({
   function handleStartPasscodeWait(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedSendLecture || !managerRef.current || isSending) return;
+    if (!offer) {
+      shareScroll.current = window.scrollY;
+      pendingScroll.current = 0;
+    }
     setOffer(managerRef.current.offerLecture(executeSendLecture));
     setExpiresIn(300);
-    setCopiedPasscode(false);
     setStatusNotice("");
   }
 
@@ -481,6 +506,8 @@ export default function SharedSpace({
       message.trim(),
     );
     if (reqId) {
+      requestScroll.current = window.scrollY;
+      pendingScroll.current = 0;
       setActiveOutgoingReq({
         requestId: reqId,
         peerId: selectedPeer.peerId,
@@ -550,64 +577,59 @@ export default function SharedSpace({
 
   return (
     <section aria-label="Shared Space" className="text-sm text-[var(--navy)]">
+      <h1 className="sr-only">Shared Space</h1>
       <div className={row}>
-        <div>
-          <h1 className="text-3xl font-extrabold">Shared Space</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className={statusBadgeLg}>
-            {connStatus === "ready"
-              ? `● Ready · ${spaceCode}`
-              : connStatus === "connecting"
-                ? "Connecting P2P…"
-                : "P2P offline"}
-          </span>
-        </div>
-      </div>
-
-      <div
-        role="tablist"
-        aria-label="Shared Space mode"
-        className="mt-5 inline-flex items-center gap-1 rounded-2xl border border-[var(--line)] bg-[var(--lavender)] p-1.5"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "request"}
-          disabled={isSending}
-          onClick={() => { cancelOffer(); setMode("request"); }}
-          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition ${
-            mode === "request"
-              ? "bg-[var(--violet)] text-white shadow-sm"
-              : "text-[var(--muted)] hover:text-[var(--navy)]"
-          }`}
+        <div
+          role="tablist"
+          aria-label="Shared Space mode"
+          className="inline-flex items-center gap-1 rounded-2xl border border-[var(--line)] bg-[var(--lavender)] p-1.5"
         >
-          Request a Lecture
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "request"}
+            disabled={isSending}
+            onClick={() => { cancelOffer(); setMode("request"); }}
+            className={`inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-bold transition sm:px-5 ${
+              mode === "request"
+                ? "bg-[var(--violet)] text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-[var(--navy)]"
+            }`}
+          >
+            Request a Lecture
+          </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "send"}
-          disabled={isSending}
-          onClick={() => {
-            setMode("send");
-            setSendReceipt(null);
-            cancelOffer();
-          }}
-          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition ${
-            mode === "send"
-              ? "bg-[var(--violet)] text-white shadow-sm"
-              : "text-[var(--muted)] hover:text-[var(--navy)]"
-          }`}
-        >
-          Send a Lecture
-          {incomingRequests.length > 0 && (
-            <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">
-              {incomingRequests.length}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "send"}
+            disabled={isSending}
+            onClick={() => {
+              setMode("send");
+              setSendReceipt(null);
+              cancelOffer();
+            }}
+            className={`inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-bold transition sm:px-5 ${
+              mode === "send"
+                ? "bg-[var(--violet)] text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-[var(--navy)]"
+            }`}
+          >
+            Send a Lecture
+            {incomingRequests.length > 0 && (
+              <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">
+                {incomingRequests.length}
+              </span>
+            )}
+          </button>
+        </div>
+        <span className={statusBadgeLg}>
+          {connStatus === "ready"
+            ? `● Ready · ${spaceCode}`
+            : connStatus === "connecting"
+              ? "Connecting P2P…"
+              : "P2P offline"}
+        </span>
       </div>
 
       {transferProgress && (
@@ -668,6 +690,14 @@ export default function SharedSpace({
               <section className={panel + " space-y-6"}>
                 <div className={row}>
                   <div>
+                    <BackButton
+                      destination="Share Lecture"
+                      disabled={isSending}
+                      onBack={() => {
+                        pendingScroll.current = shareScroll.current;
+                        cancelOffer();
+                      }}
+                    />
                     <h2 className="text-2xl font-bold">Share Passcode</h2>
                     <p className={muted}>
                       Give this code to the receiver. Both devices must stay open on JotDown.
@@ -692,12 +722,10 @@ export default function SharedSpace({
                         type="button"
                         className={secondary}
                         onClick={() => {
-                          navigator.clipboard?.writeText(offer.code).catch(() => {});
-                          setCopiedPasscode(true);
-                          window.setTimeout(() => setCopiedPasscode(false), 1800);
+                          void copyCode(offer.code, "Lecture code copied.");
                         }}
                       >
-                        {copiedPasscode ? "✓ Copied" : "Copy"}
+                        Copy
                       </button>
                       <button
                         type="button"
@@ -726,16 +754,6 @@ export default function SharedSpace({
                   {sendNote && <p className={muted}>“{sendNote}”</p>}
                 </div>
 
-                <div className={row}>
-                  <button
-                    type="button"
-                    className={secondary}
-                    disabled={isSending}
-                    onClick={cancelOffer}
-                  >
-                    Back
-                  </button>
-                </div>
               </section>
             ) : (
               <form className={panel + " space-y-6"} onSubmit={handleStartPasscodeWait}>
@@ -1012,6 +1030,7 @@ export default function SharedSpace({
             {stage === "sent" && activeOutgoingReq && (
               <section className={panel + " space-y-6"}>
                 <div>
+                  <BackButton destination="Shared Space" onBack={() => resetRequestFlow()} />
                   <h2 className="text-2xl font-bold">
                     Request sent to {activeOutgoingReq.peerName}
                   </h2>
@@ -1029,10 +1048,7 @@ export default function SharedSpace({
                 <p className={muted}>
                   Keep JotDown open on both devices until the direct transfer completes.
                 </p>
-                <div className={row + " pt-4"}>
-                  <button className={primary} onClick={() => resetRequestFlow()}>
-                    Back to Shared Space
-                  </button>
+                <div className="flex justify-end pt-4">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1070,20 +1086,19 @@ export default function SharedSpace({
             {stage === "canceled" && (
               <section className={panel + " space-y-5"}>
                 <div role="status">
+                  <BackButton destination="Shared Space" onBack={() => resetRequestFlow()} />
                   <h2 className="text-2xl font-bold">Request canceled</h2>
                   <p className={muted + " mt-2"}>
                     You withdrew your request for {activeOutgoingReq?.lectureTitle || "this lecture"}.
                   </p>
                 </div>
-                <button type="button" className={primary} onClick={() => resetRequestFlow()}>
-                  Back to Shared Space
-                </button>
               </section>
             )}
 
             {stage === "declined" && (
               <section className={panel + " space-y-5"}>
                 <div role="status">
+                  <BackButton destination="Shared Space" onBack={() => resetRequestFlow()} />
                   <h2 className="text-2xl font-bold">Request declined</h2>
                   <p className={muted + " mt-2"}>
                     {declinedInfo?.peerName || "Your classmate"} chose not to share{" "}
@@ -1093,9 +1108,6 @@ export default function SharedSpace({
                     . No files were transferred.
                   </p>
                 </div>
-                <button type="button" className={primary} onClick={() => resetRequestFlow()}>
-                  Back to Shared Space
-                </button>
               </section>
             )}
 
@@ -1103,6 +1115,7 @@ export default function SharedSpace({
               <section className={panel + " space-y-6"}>
                 <div className={row}>
                   <div>
+                    <BackButton destination="Shared Space" onBack={() => resetRequestFlow()} />
                     <h2 className="text-2xl font-bold">Ready to catch up</h2>
                     <p className={muted}>
                       {latestReceived.fromName} shared {latestReceived.includedItems.length} items.
@@ -1144,9 +1157,6 @@ export default function SharedSpace({
                   <p className={muted}>
                     Saved locally in My Library.
                   </p>
-                  <button className={secondary} onClick={() => resetRequestFlow()}>
-                    Back to Shared Space
-                  </button>
                 </div>
               </section>
             )}
@@ -1234,12 +1244,10 @@ export default function SharedSpace({
                 type="button"
                 className={link}
                 onClick={() => {
-                  navigator.clipboard?.writeText(spaceCode).catch(() => {});
-                  setCopiedCode(true);
-                  window.setTimeout(() => setCopiedCode(false), 1800);
+                  void copyCode(spaceCode, "Pairing code copied.");
                 }}
               >
-                {copiedCode ? "✓ Copied code" : "Copy code"}
+                Copy code
               </button>
               <small className={muted + " text-xs"}>
                 Direct WebRTC P2P · No lecture data stored on servers

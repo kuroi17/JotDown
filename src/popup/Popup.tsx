@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, Trash2, VideoOff, X } from "lucide-react";
+import { Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, Trash2, VideoOff, X } from "lucide-react";
+import BackButton from "../components/BackButton";
+import DeleteConfirmation, { ConfirmationDialog } from "../components/DeleteConfirmation";
 import JotMascot, { type JotMood } from "../components/JotMascot";
+import { useToast } from "../components/useToast";
 import meetIcon from "./google-meet.png";
 
 const SUBJECT_PLACEHOLDER = "Enter lecture title…";
@@ -28,6 +31,7 @@ const STATE_KEYS: (keyof CaptureState)[] = [
 ];
 
 type ActiveTab = { id?: number; title?: string; url?: string };
+type SubjectConflict = { title: string; source: "edit" | "start" };
 
 function getHostname(url?: string) {
   try {
@@ -47,13 +51,16 @@ export default function Popup() {
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
   const [setupSubject, setSetupSubject] = useState("");
+  const [subjectDeletion, setSubjectDeletion] = useState<{ restoreFocus: boolean } | null>(null);
   const [subjectDraft, setSubjectDraft] = useState<string | null>(null);
   const [subjectSaving, setSubjectSaving] = useState(false);
+  const [subjectConflict, setSubjectConflict] = useState<SubjectConflict | null>(null);
+  const [confirmedSetupTitle, setConfirmedSetupTitle] = useState<string>();
   const subjectEditTrigger = useRef<HTMLButtonElement>(null);
+  const subjectInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const feedbackTimer = useRef<number | undefined>(undefined);
+  const setToast = useToast();
   const audioAutoRequestedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -74,11 +81,17 @@ export default function Popup() {
       if (area !== "local") return;
       const updated = Object.fromEntries(STATE_KEYS.filter((key) => key in changes).map((key) => [key, changes[key].newValue]));
       setState((previous) => ({ ...previous, ...updated }));
-      if (changes.isCapturing || changes.activeLectureId) setSubjectDraft(null);
+      if (changes.isCapturing || changes.activeLectureId) {
+        setSubjectDraft(null);
+        setSubjectConflict(null);
+        setSubjectDeletion(null);
+      }
       if (changes.isCapturing && !changes.isCapturing.newValue) {
         setPermissionOpen(false);
         setConsentChecked(false);
-        setCopied(false);
+      }
+      if (changes.lastCompletedLectureId?.newValue) {
+        setToast({ message: "Lecture saved!", tone: "success" });
       }
     };
     chrome.storage.onChanged.addListener(onStorageChange);
@@ -118,9 +131,7 @@ export default function Popup() {
       chrome.storage.onChanged.removeListener(onStorageChange);
       chrome.tabs.onUpdated.removeListener(onTabUpdated);
     };
-  }, [extension]);
-
-  useEffect(() => () => window.clearTimeout(feedbackTimer.current), []);
+  }, [extension, setToast]);
 
   const hostname = getHostname(tab?.url);
   const isMeet = hostname === "meet.google.com";
@@ -190,35 +201,55 @@ export default function Popup() {
     window.requestAnimationFrame(() => subjectEditTrigger.current?.focus());
   }
 
-  async function commitSubject() {
+  async function commitSubject(confirmedTitle?: string) {
     if (subjectDraft === null || subjectSaving) return;
     const cleaned = subjectDraft.trim();
-    if (!isActive) {
-      setSetupSubject(cleaned);
-    } else if (cleaned !== subject) {
-      setSubjectSaving(true);
-      setError("");
-      try {
+    setSubjectSaving(true);
+    setSubjectConflict(null);
+    setError("");
+    try {
+      if (extension && (isActive ? cleaned !== subject : !confirmedTitle)) {
         const result = await chrome.runtime.sendMessage({
-          action: "UPDATE_ACTIVE_CAPTURE_SUBJECT",
-          lectureId: state?.activeLectureId,
+          action: isActive ? "UPDATE_ACTIVE_CAPTURE_SUBJECT" : "CHECK_CAPTURE_SUBJECT",
           subject: cleaned,
+          lectureId: state?.activeLectureId,
+          tabTitle: tab?.title,
+          confirmedTitle,
         });
-        if (result?.status !== "saved") throw new Error("Subject update failed");
-      } catch {
-        setError("Could not save your changes. Try again.");
-        return;
-      } finally {
-        setSubjectSaving(false);
+        if (result?.status === "duplicate") {
+          setSubjectConflict({ title: result.title, source: "edit" });
+          return;
+        }
+        if (result?.status !== (isActive ? "saved" : "available")) throw new Error("Subject update failed");
       }
+      if (!isActive) {
+        setSetupSubject(cleaned);
+        setConfirmedSetupTitle(confirmedTitle);
+      }
+      setSubjectDraft(null);
+      setToast({ message: cleaned ? "Lecture title saved." : "Lecture title cleared.", tone: "success" });
+    } catch {
+      setError("Could not save the title. Try again.");
+    } finally {
+      setSubjectSaving(false);
     }
-    setSubjectDraft(null);
+  }
+
+  function returnToSubjectEditor() {
+    if (subjectConflict?.source === "start") {
+      resetPermission(false);
+      setSubjectDraft(setupSubject);
+    }
+    setSubjectConflict(null);
+    window.requestAnimationFrame(() => {
+      subjectInput.current?.focus();
+      subjectInput.current?.select();
+    });
   }
 
   function resetPermission(open: boolean) {
-    window.clearTimeout(feedbackTimer.current);
     setSubjectDraft(null);
-    setCopied(false);
+    setSubjectConflict(null);
     setError("");
     setConsentChecked(false);
     setPermissionOpen(open);
@@ -233,15 +264,13 @@ export default function Popup() {
     setError("");
     try {
       await navigator.clipboard.writeText(NOTICE);
-      window.clearTimeout(feedbackTimer.current);
-      setCopied(true);
-      feedbackTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      setToast({ message: "Notice copied.", tone: "success" });
     } catch {
       setError("Could not copy the notice. You can select and copy the text.");
     }
   }
 
-  async function startCapture() {
+  async function startCapture(confirmedTitle = confirmedSetupTitle) {
     if (!consentChecked || busy || !isMeet || isActive) return;
     if (!extension) {
       resetPermission(false);
@@ -253,15 +282,21 @@ export default function Popup() {
     }
     setError("");
     setBusy(true);
+    setSubjectConflict(null);
     try {
       const response = await chrome.runtime.sendMessage({
         action: "START_CAPTURE_FROM_POPUP",
         tabId: tab.id,
         subject: setupSubject.trim(),
+        confirmedTitle,
         permissionConfirmed: true,
       });
       if (response?.status === "started" || response?.status === "busy") {
         window.close();
+        return;
+      }
+      if (response?.status === "duplicate") {
+        setSubjectConflict({ title: response.title, source: "start" });
         return;
       }
       setError(response?.error || CAPTURE_START_ERROR);
@@ -310,7 +345,6 @@ export default function Popup() {
   else if (!tab) mood = "thinking";
   else if (showingPermission) mood = "ready";
   else if (savedLecture) mood = "done";
-  if (copied) mood = "success";
   if (busy) mood = "processing";
   if (error) mood = "error";
 
@@ -326,6 +360,7 @@ export default function Popup() {
         {subjectDraft !== null ? (
           <input
             id="popup-subject"
+            ref={subjectInput}
             className="capture-subject-name"
             placeholder={SUBJECT_PLACEHOLDER}
             autoFocus
@@ -359,7 +394,7 @@ export default function Popup() {
           {subjectDraft !== null ? (
             <>
               <button type="button" className="popup-secondary" disabled={subjectSaving} onClick={closeSubjectEditor}>Cancel</button>
-              <button type="button" className="popup-primary" disabled={subjectSaving} onClick={commitSubject}>Save</button>
+              <button type="button" className="popup-primary" disabled={subjectSaving} onClick={() => void commitSubject()}>Save</button>
             </>
           ) : isActive ? (
             <button type="button" ref={subjectEditTrigger} className="popup-text-button edit-subject" disabled={busy} onClick={() => setSubjectDraft(subject)} aria-label="Edit subject">
@@ -367,8 +402,7 @@ export default function Popup() {
             </button>
           ) : (
             <button type="button" className="popup-text-button" disabled={busy} aria-label="Delete lecture title" title="Delete lecture title" onClick={(event) => {
-              setSetupSubject("");
-              if (event.detail === 0) closeSubjectEditor();
+              setSubjectDeletion({ restoreFocus: event.detail === 0 });
             }}>
               <Trash2 size={15} aria-hidden="true" />
             </button>
@@ -387,6 +421,14 @@ export default function Popup() {
           <X size={19} aria-hidden="true" />
         </button>
       </header>
+
+      {!isActive && !showingOnboarding && (
+        <BackButton
+          destination={showingPermission ? "Capture Setup" : "Privacy Overview"}
+          onBack={showingPermission ? () => resetPermission(false) : backToOnboarding}
+          disabled={busy}
+        />
+      )}
 
       <div className="popup-mascot">
         <JotMascot mood={mood} />
@@ -425,7 +467,7 @@ export default function Popup() {
             <button type="button" className="dashboard-link" onClick={openDashboard} disabled={busy}>
               <ExternalLink size={17} aria-hidden="true" /> Dashboard
             </button>
-            <button type="button" className="popup-primary" onClick={requestStopCapture} disabled={busy}>
+            <button type="button" className="popup-primary" onClick={requestStopCapture} disabled={busy || subjectSaving}>
               <Square size={15} fill="currentColor" aria-hidden="true" /> Save &amp; Review
             </button>
           </div>
@@ -477,14 +519,13 @@ export default function Popup() {
             <strong>Notice to share when required</strong>
             <p>“{NOTICE}”</p>
             <button type="button" className="popup-text-button" onClick={copyNotice}>
-              {copied ? <Check size={17} aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}
+              <Copy size={17} aria-hidden="true" />
               Copy notice
             </button>
           </div>
           {error && <p className="popup-error" role="alert">{error}</p>}
           <div className="setup-actions permission-actions">
-            <button type="button" className="popup-secondary" disabled={busy} onClick={() => resetPermission(false)}>Back</button>
-            <button type="button" className="popup-primary" disabled={!consentChecked || busy || !isMeet || isActive} onClick={startCapture}>
+            <button type="button" className="popup-primary" disabled={!consentChecked || busy || !isMeet || isActive} onClick={() => void startCapture()}>
               <Play size={16} fill="currentColor" aria-hidden="true" /> Start Capture
             </button>
           </div>
@@ -492,11 +533,8 @@ export default function Popup() {
       ) : (
         <section className="popup-capture" aria-label="Lecture capture">
           <div className="capture-banner" data-state={isMeet ? "ready" : savedLecture ? "saved" : "waiting"} role="status">
-            {savedLecture && (
-              <span className="capture-ready-icon"><Check size={15} aria-hidden="true" /></span>
-            )}
             <div>
-              <h2>{savedLecture ? "Lecture saved" : isMeet ? "Ready to capture" : tab ? "Waiting for Google Meet" : "Checking active tab"}</h2>
+              <h2>{savedLecture ? "Last capture ready" : isMeet ? "Ready to capture" : tab ? "Waiting for Google Meet" : "Checking active tab"}</h2>
               {!isMeet && (
                 <p>{savedLecture
                     ? "Your last capture is ready in the dashboard."
@@ -523,12 +561,37 @@ export default function Popup() {
           {error && <p className="popup-error" role="alert">{error}</p>}
 
           <div className="setup-actions">
-            <button type="button" className="popup-secondary" disabled={busy} onClick={backToOnboarding}>Back</button>
             <button type="button" className="popup-primary" disabled={busy || !isMeet || subjectDraft !== null} onClick={() => resetPermission(true)}>
               Review Permission
             </button>
           </div>
         </section>
+      )}
+      {subjectDeletion && !isActive && !showingPermission && !showingOnboarding && (
+        <DeleteConfirmation
+          title="Delete this lecture title?"
+          description="This will clear the title you entered for this capture."
+          onConfirm={() => {
+            setSetupSubject("");
+            setConfirmedSetupTitle(undefined);
+            if (subjectDeletion.restoreFocus) closeSubjectEditor();
+            setToast({ message: "Lecture title deleted.", tone: "success" });
+          }}
+          onClose={() => setSubjectDeletion(null)}
+        />
+      )}
+      {subjectConflict && (
+        <ConfirmationDialog
+          title="This title is already in use"
+          description={`A recording named “${subjectConflict.title}” already exists in My Library.`}
+          cancelLabel="Rename"
+          confirmLabel="Save Anyway"
+          onClose={(confirmed) => {
+            if (!confirmed) returnToSubjectEditor();
+            else if (subjectConflict.source === "start") void startCapture(subjectConflict.title);
+            else void commitSubject(subjectConflict.title);
+          }}
+        />
       )}
     </main>
   );

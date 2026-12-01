@@ -18,7 +18,7 @@ import {
   MoveRight,
   Printer,
   Search,
-  Settings2,
+  SlidersHorizontal,
   Trash2,
   X,
   type IconProps,
@@ -33,11 +33,10 @@ import {
 } from "../data";
 import type { LocalAiModelId, WhisperMode } from "../db/jotdownDb";
 
-export type Page = "review" | "library" | "search" | "bookmarks" | "shared" | "settings";
-export type Toast = { message: string; action?: string; onAction?: () => void };
+export type Page = "review" | "library" | "bookmarks" | "shared" | "settings";
+export type { Toast } from "./feedback";
 
 export const LEGACY_STORAGE_KEY = "jotdown-prototype-v2";
-export const ACTIVE_RECORDING_ID = "sample-client-server-architecture";
 
 export type StoredState = {
   lectures: Lecture[];
@@ -55,14 +54,13 @@ export const navGroups: { label: string; items: { id: Page; label: string; icon:
       label: "Workspace",
       items: [
         { id: "library", label: "My Library", icon: FolderOpen },
-        { id: "search", label: "Search Notes", icon: Search },
         { id: "bookmarks", label: "Bookmarks", icon: Bookmark },
         { id: "shared", label: "Shared Space", icon: Folder },
       ],
     },
     {
       label: "Utilities",
-      items: [{ id: "settings", label: "Settings", icon: Settings2 }],
+      items: [{ id: "settings", label: "Settings", icon: SlidersHorizontal }],
     },
   ];
 
@@ -156,7 +154,7 @@ export function Button({
   icon: Icon,
   className,
   ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+}: React.ComponentPropsWithRef<"button"> & {
   variant?: "primary" | "secondary" | "ghost" | "danger" | "navy";
   icon?: ComponentType<IconProps>;
 }) {
@@ -194,17 +192,23 @@ export function EmptyState({
   title,
   text,
   action,
+  showJot = false,
 }: {
   icon?: ComponentType<IconProps>;
   title: string;
   text: string;
   action?: ReactNode;
+  showJot?: boolean;
 }) {
   return (
-    <div className="empty-state">
-      <span className="empty-icon">
-        <Icon size={24} />
-      </span>
+    <div className={cx("empty-state", showJot && "empty-state-illustrated")}>
+      {showJot ? (
+        <JotMascot mood="idle" decorative />
+      ) : (
+        <span className="empty-icon">
+          <Icon size={24} />
+        </span>
+      )}
       <h3>{title}</h3>
       <p>{text}</p>
       {action}
@@ -238,46 +242,6 @@ export function Modal({
         {children}
       </div>
     </div>
-  );
-}
-
-export function ConfirmModal({
-  title,
-  description,
-  confirmLabel = "Delete",
-  showJot = false,
-  onConfirm,
-  onClose,
-}: {
-  title: string;
-  description: ReactNode;
-  confirmLabel?: string;
-  showJot?: boolean;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <Modal onClose={onClose} width="400px">
-      <div className="dialog-content">
-        {showJot && <JotMascot mood="delete" />}
-        <h3 className="dialog-title">{title}</h3>
-        <div className="dialog-description">{description}</div>
-        <div className="modal-actions">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              onConfirm();
-              onClose();
-            }}
-          >
-            {confirmLabel}
-          </Button>
-        </div>
-      </div>
-    </Modal>
   );
 }
 
@@ -409,23 +373,28 @@ export function CustomSelect({
 
 export function RowActionsDropdown({
   onReview,
-  onRename,
+  onEdit,
+  editLabel = "Rename",
   onMove,
   onExportPdf,
   onExportMarkdown,
   onDelete,
   className,
+  label = "Actions",
 }: {
-  onReview: () => void;
-  onRename: () => void;
+  onReview?: () => void;
+  onEdit: () => void;
+  editLabel?: string;
   onMove?: () => void;
   onExportPdf?: () => void;
   onExportMarkdown?: () => void;
   onDelete: () => void;
   className?: string;
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -440,9 +409,23 @@ export function RowActionsDropdown({
   }, [open]);
 
   return (
-    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
+    <div
+      className={cx("relative inline-block text-left", className)}
+      ref={containerRef}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }}
+    >
       <button
         type="button"
+        ref={triggerRef}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((prev) => !prev);
@@ -453,7 +436,7 @@ export function RowActionsDropdown({
             ? "bg-[#f0edff] text-[#5f45db]"
             : "text-slate-500 hover:text-[#5f45db] hover:bg-[#f0edff]",
         )}
-        aria-label="Actions"
+        aria-label={label}
         aria-expanded={open}
       >
         <MoreHorizontal size={16} />
@@ -464,27 +447,29 @@ export function RowActionsDropdown({
           className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
           onClick={(e) => e.stopPropagation()}
         >
+          {onReview && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onReview();
+              }}
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
+            >
+              <ExternalLink size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
+              <span className="font-medium">Review</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
               setOpen(false);
-              onReview();
-            }}
-            className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
-          >
-            <ExternalLink size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
-            <span className="font-medium">Review</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              onRename();
+              onEdit();
             }}
             className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
           >
             <Edit3 size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
-            <span className="font-medium">Rename</span>
+            <span className="font-medium">{editLabel}</span>
           </button>
           {onMove && (
             <button
