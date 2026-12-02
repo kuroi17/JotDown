@@ -124,6 +124,7 @@ export const UNPOLISHED_PLACEHOLDER_HTML =
   "<p>Click Re-polish with Local AI to organize into structured notes.</p>";
 
 const PEER_ID_PREFIX = "jotdown-space-";
+const OFFER_ID_PREFIX = "jotdown-lecture-";
 const CHUNK_SIZE = 16000;
 const MAX_BUFFERED_AMOUNT = 256 * 1024;
 const PEER_NAME_STORAGE_KEY = "jotdown-shared-peer-name";
@@ -187,7 +188,10 @@ export function loadOrCreateSpaceCode(): string {
 }
 
 export function stripHtmlPlain(html: string): string {
-  return (html || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return (html || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function summarizeLectureForCatalog(
@@ -222,7 +226,10 @@ export function buildShareableLecture(lecture: Lecture, scope: ShareScope): Lect
     personal: scope === "full" ? slide.personal || "" : "",
     quickNote: scope === "full" ? slide.quickNote : undefined,
     quickNotes: scope === "full" ? slide.quickNotes : undefined,
-    polished: scope === "full" ? slide.polished || UNPOLISHED_PLACEHOLDER_HTML : UNPOLISHED_PLACEHOLDER_HTML,
+    polished:
+      scope === "full"
+        ? slide.polished || UNPOLISHED_PLACEHOLDER_HTML
+        : UNPOLISHED_PLACEHOLDER_HTML,
   }));
 
   return {
@@ -315,7 +322,16 @@ export class SharedSpacePeerManager {
   private localName: string;
   private localCode: string;
   private localCatalog: PeerLectureSummary[] = [];
-  private offer?: { code: string; expiresAt: number; send: (peer: ConnectedPeer) => void };
+  private offer?: {
+    code: string;
+    expiresAt: number;
+    send: (peer: ConnectedPeer) => Promise<boolean>;
+    claims: Set<string>;
+    queue: Promise<void>;
+    directory: Peer;
+    timer: number;
+  };
+  private pendingDirectory?: Peer;
   private destroyed = false;
 
   constructor(
@@ -451,15 +467,32 @@ export class SharedSpacePeerManager {
       const offer = this.offer;
       const peer = this.peers.get(fromPeerId);
       if (offer && peer && offer.expiresAt > Date.now() && offer.code === msg.code) {
-        this.offer = undefined;
-        offer.send(peer);
+        if (offer.claims.has(fromPeerId)) {
+          this.connections.get(fromPeerId)?.send({ type: "CLAIM_REJECTED", code: msg.code });
+          return;
+        }
+        offer.claims.add(fromPeerId);
+        offer.queue = offer.queue
+          .then(async () => {
+            let sent = false;
+            try {
+              if (this.offer === offer) sent = await offer.send(peer);
+            } finally {
+              if (!sent) {
+                offer.claims.delete(fromPeerId);
+                const conn = this.connections.get(fromPeerId);
+                if (conn?.open) conn.send({ type: "CLAIM_REJECTED", code: msg.code });
+              }
+            }
+          })
+          .catch(() => {});
       } else {
         this.connections.get(fromPeerId)?.send({ type: "CLAIM_REJECTED", code: msg.code });
       }
       return;
     }
     if (msg.type === "CLAIM_REJECTED") {
-      if (typeof msg.code === "string" && msg.code.startsWith(peerIdToCode(fromPeerId) + "-")) {
+      if (typeof msg.code === "string") {
         this.callbacks.onClaimRejected?.(msg.code);
       }
       return;
@@ -531,7 +564,10 @@ export class SharedSpacePeerManager {
         buf.receivedCount++;
       }
       buf.chunks[msg.index] = msg.data;
-      const pct = Math.min(98, Math.round((buf.receivedCount / Math.max(1, buf.meta.totalChunks)) * 100));
+      const pct = Math.min(
+        98,
+        Math.round((buf.receivedCount / Math.max(1, buf.meta.totalChunks)) * 100),
+      );
       this.callbacks.onTransferProgress({
         direction: "receiving",
         transferId: msg.transferId,
@@ -601,24 +637,105 @@ export class SharedSpacePeerManager {
     }
   }
 
-  public offerLecture(send: (peer: ConnectedPeer) => void) {
-    const bytes = crypto.getRandomValues(new Uint8Array(4));
-    const suffix = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
-    const code = `${this.localCode}-${suffix}`;
-    const expiresAt = Date.now() + 300_000;
-    this.offer = { code, expiresAt, send };
-    return { code, expiresAt };
+  public async offerLecture(send: (peer: ConnectedPeer) => Promise<boolean>) {
+    this.cancelOffer();
+    if (!this.peer?.open || this.destroyed) return null;
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const random = crypto.getRandomValues(new Uint32Array(1))[0];
+      const code = String(random % 1_000_000).padStart(6, "0");
+      // This PeerJS ID locates the sender. Lecture data uses the regular connection.
+      const directory = new Peer(OFFER_ID_PREFIX + code);
+      this.pendingDirectory = directory;
+      const status = await new Promise<"ready" | "collision" | "error">((resolve) => {
+        const finish = (result: "ready" | "collision" | "error") => {
+          window.clearTimeout(timer);
+          resolve(result);
+        };
+        const timer = window.setTimeout(() => finish("error"), 8000);
+        directory.on("open", () => finish("ready"));
+        directory.on("close", () => finish("error"));
+        directory.on("error", (err) =>
+          finish(err.type === "unavailable-id" ? "collision" : "error"),
+        );
+      });
+      if (this.pendingDirectory !== directory) return null;
+      this.pendingDirectory = undefined;
+      if (status !== "ready") {
+        directory.destroy();
+        if (status === "collision") continue;
+        return null;
+      }
+
+      const expiresAt = Date.now() + 300_000;
+      const timer = window.setTimeout(() => this.cancelOffer(), 300_000);
+      this.offer = {
+        code,
+        expiresAt,
+        send,
+        directory,
+        timer,
+        claims: new Set(),
+        queue: Promise.resolve(),
+      };
+      directory.on("connection", (conn) => {
+        conn.on("open", () => conn.send({ pairingCode: this.localCode }));
+      });
+      return { code, expiresAt };
+    }
+    return null;
   }
 
   public cancelOffer() {
+    const pending = this.pendingDirectory;
+    this.pendingDirectory = undefined;
+    pending?.destroy();
+    const offer = this.offer;
     this.offer = undefined;
+    if (offer) {
+      window.clearTimeout(offer.timer);
+      offer.directory.destroy();
+    }
+  }
+
+  private findOfferSender(code: string): Promise<string | null> {
+    const peer = this.peer;
+    if (!peer?.open) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const conn = peer.connect(OFFER_ID_PREFIX + code, { reliable: true });
+      const finish = (pairingCode: string | null) => {
+        window.clearTimeout(timer);
+        resolve(pairingCode);
+        conn.close();
+      };
+      const timer = window.setTimeout(() => finish(null), 8000);
+      conn.on("data", (data) => {
+        const pairingCode = (data as { pairingCode?: string } | null)?.pairingCode;
+        finish(
+          typeof pairingCode === "string" && /^JOT-\d{4}$/.test(pairingCode) ? pairingCode : null,
+        );
+      });
+      conn.on("error", () => finish(null));
+      conn.on("close", () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      });
+    });
   }
 
   public async claimLecture(raw: string) {
     const code = raw.trim().toUpperCase();
-    const match = /^(JOT-\d{4})-[0-9A-F]{8}$/.exec(code);
-    if (!match) return { ok: false, error: "Enter the full lecture code, e.g. JOT-4826-A17C90BE." };
-    const result = await this.connectToCode(match[1]);
+    const legacy = /^(JOT-\d{4})-[0-9A-F]{8}$/.exec(code);
+    if (!legacy && !/^\d{6}$/.test(code)) {
+      return { ok: false, error: "Enter the six-digit lecture passcode." };
+    }
+    const sender = legacy ? legacy[1] : await this.findOfferSender(code).catch(() => null);
+    if (!sender)
+      return {
+        ok: false,
+        error: "No active lecture found. Check the code and ask the sender to keep JotDown open.",
+      };
+    const result = await this.connectToCode(sender);
     if (!result.ok || !result.peerId) return result;
     const conn = this.connections.get(result.peerId);
     if (!conn?.open) return { ok: false, error: "Connection closed. Enter the code again." };
@@ -668,7 +785,9 @@ export class SharedSpacePeerManager {
         const conn = this.peer!.connect(targetPeerId, { reliable: true });
         this.attachConnection(conn);
         conn.on("open", () => finish({ ok: true, peerId: targetPeerId }));
-        conn.on("error", (err) => finish({ ok: false, error: err?.message || "Connection failed." }));
+        conn.on("error", (err) =>
+          finish({ ok: false, error: err?.message || "Connection failed." }),
+        );
       } catch (err) {
         finish({ ok: false, error: err instanceof Error ? err.message : "Connection failed." });
       }
@@ -772,7 +891,12 @@ export class SharedSpacePeerManager {
     for (let i = 0; i < totalChunks; i++) {
       if (!conn.open) {
         this.callbacks.onTransferProgress(null);
-        return { ok: false, totalBytes: 0, durationMs: 0, error: "Connection dropped during transfer." };
+        return {
+          ok: false,
+          totalBytes: 0,
+          durationMs: 0,
+          error: "Connection dropped during transfer.",
+        };
       }
       if (dc && dc.bufferedAmount > MAX_BUFFERED_AMOUNT) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
@@ -796,8 +920,38 @@ export class SharedSpacePeerManager {
     }
 
     const endMsg: WireMessage = { type: "LECTURE_CHUNK_END", transferId };
-    conn.send(endMsg);
-    this.callbacks.onTransferProgress(null);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const finish = (error?: Error) => {
+          window.clearTimeout(timer);
+          conn.off("data", onData);
+          conn.off("close", onClose);
+          if (error) reject(error);
+          else resolve();
+        };
+        const onData = (data: unknown) => {
+          const message = data as WireMessage | null;
+          if (message?.type === "TRANSFER_ACK" && message.transferId === transferId) finish();
+        };
+        const onClose = () =>
+          finish(new Error("Connection dropped before the transfer was confirmed."));
+        const timer = window.setTimeout(
+          () => finish(new Error("The classmate's device did not confirm the transfer.")),
+          30_000,
+        );
+        conn.on("data", onData);
+        conn.on("close", onClose);
+        try {
+          conn.send(endMsg);
+        } catch {
+          onClose();
+        }
+      });
+    } catch (error) {
+      return { ok: false, totalBytes: 0, durationMs: 0, error: (error as Error).message };
+    } finally {
+      this.callbacks.onTransferProgress(null);
+    }
     return {
       ok: true,
       totalBytes,
@@ -807,6 +961,7 @@ export class SharedSpacePeerManager {
 
   public destroy() {
     this.destroyed = true;
+    this.cancelOffer();
     for (const conn of this.connections.values()) {
       try {
         conn.close();

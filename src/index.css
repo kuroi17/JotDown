@@ -413,6 +413,18 @@
   margin: 0 auto;
   padding: 27px 30px 50px;
 }
+.shared-shell {
+  display: flex;
+  flex-direction: column;
+}
+.shared-shell .shared-page-wrap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  padding: clamp(12px, 2vw, 24px);
+}
 .review-page > .back-button,
 .library-page > .back-button {
   margin-block-end: 12px;

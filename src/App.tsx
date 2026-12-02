@@ -612,7 +612,7 @@ function App() {
         </div>
       </aside>
 
-      <main className="main-shell">
+      <main className={page === "shared" ? "main-shell shared-shell" : "main-shell"}>
         <header className="topbar">
           <button
             className="icon-btn"
@@ -623,7 +623,7 @@ function App() {
           </button>
         </header>
 
-        <div className="page-wrap">
+        <div className={page === "shared" ? "page-wrap shared-page-wrap" : "page-wrap"}>
           <div hidden={page !== "review"}>
             {lecture ? (
               <ReviewPage
@@ -699,7 +699,7 @@ function App() {
               onRemove={setBookmarkToDelete}
             />
           </div>
-          <div hidden={page !== "shared"}>
+          <div hidden={page !== "shared"} className={page === "shared" ? "flex flex-1" : undefined}>
             <SharedSpace
               lectures={activeLectures}
               folders={folders}
