@@ -991,7 +991,7 @@ export function ReviewPage({
               )}
             </div>
           )}
-          {tab === "listen" && <ListenMode key={lecture.id} lecture={lecture} slideId={slide.id} />}
+          {tab === "listen" && <ListenMode key={lecture.id} lecture={lecture} slideId={slide.id} onSlideChange={onSlideChange} />}
           {whisperStatus && (
             <div className="ai-polish-progress" role="status" aria-live="polite">
               <div className="ai-polish-progress-head">
