@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
 import JotMascot from "./JotMascot";
 import {
   Bookmark,
@@ -296,28 +296,43 @@ export function CustomSelect({
   onChange,
   options,
   className,
+  triggerLabel,
+  disabled,
 }: {
   value: string;
   onChange: (val: string) => void;
   options: { label: string; value: string }[];
   className?: string;
+  triggerLabel?: string;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const id = useId();
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    const option = list?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
+      list?.querySelector<HTMLButtonElement>('[role="option"]');
+    option?.focus();
+
     function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      if (containerRef.current && !event.composedPath().includes(containerRef.current)) {
         setOpen(false);
       }
     }
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     }
-    if (open) {
-      document.addEventListener("mousedown", handleClickOutside);
-      document.addEventListener("keydown", handleKeyDown);
-    }
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
@@ -327,35 +342,70 @@ export function CustomSelect({
   const selectedOption = options.find((o) => o.value === value) || options[0];
 
   return (
-    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
+    <div
+      className={cx("custom-select relative inline-block text-left", className)}
+      ref={containerRef}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+    >
       <button
+        ref={triggerRef}
+        id={`${id}-trigger`}
         type="button"
+        disabled={disabled}
         onClick={() => setOpen((prev) => !prev)}
         className={cx(
-          "inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-700 transition-all cursor-pointer shadow-2xs max-w-full",
+          "custom-select-trigger inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-700 transition-all cursor-pointer shadow-2xs max-w-full",
           open
             ? "border-[#7054f0] ring-2 ring-[#7054f0]/20 text-[#5f45db]"
             : "border-slate-200/90 hover:border-[#cfc8f3] hover:bg-[#faf9ff] hover:text-[#5f45db]",
         )}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? id : undefined}
       >
-        <span className="truncate">{selectedOption?.label || "Select..."}</span>
+        <span className="truncate">{triggerLabel ?? (selectedOption?.label || "Select...")}</span>
         <ChevronDown size={13} className={cx("shrink-0 transition-transform", open ? "rotate-180 text-[#5f45db]" : "text-slate-400")} />
       </button>
 
-      {open && (
-        <div className="absolute right-0 top-full mt-1 min-w-full w-max max-w-[320px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50">
+      {open && !disabled && (
+        <div
+          id={id}
+          ref={listRef}
+          role="listbox"
+          aria-labelledby={`${id}-trigger`}
+          className="custom-select-list absolute right-0 top-full mt-1 min-w-full w-max max-w-[320px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
+          onKeyDown={(event) => {
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+            const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
+            const current = items.indexOf(root.activeElement as HTMLButtonElement);
+            let next: number;
+            switch (event.key) {
+              case "ArrowUp": next = Math.max(0, current - 1); break;
+              case "ArrowDown": next = Math.min(items.length - 1, current + 1); break;
+              case "Home": next = 0; break;
+              case "End": next = items.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            items[next]?.focus();
+          }}
+        >
           {options.map((opt) => (
             <button
               key={opt.value}
               type="button"
+              role="option"
+              aria-selected={opt.value === value}
+              tabIndex={-1}
               onClick={() => {
-                onChange(opt.value);
                 setOpen(false);
+                triggerRef.current?.focus();
+                onChange(opt.value);
               }}
               className={cx(
-                "w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer",
+                "custom-select-option w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer",
                 opt.value === value
                   ? "bg-[#f0edff] font-semibold text-[#5f45db]"
                   : "text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db]",

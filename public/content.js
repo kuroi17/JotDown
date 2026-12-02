@@ -39,7 +39,11 @@
   let meetLeaveClickHandler = null;
   let callEndWatchTimer = null;
   let callEndCheckTimers = [];
-  let seconds = 0;
+  let captureStartedAt = 0;
+  let capturePausedAt = null;
+  let capturePausedMs = 0;
+  let captureEpoch = 0;
+  let pauseTransitionPending = false;
   let slideCount = 0;
   let wordCount = 0;
   let slideWordCount = 0;
@@ -72,10 +76,14 @@
   let livePreviewRequest = 0;
   let livePreviewIndex = null;
   let livePreviewSlide = null;
+  let livePreviewTranscript = null;
+  let livePreviewSlideJump = null;
   let entryWriteRequest = null;
   let recordingEntryPopup = null;
   const defaultLivePreviewSize = { width: 326, height: 480 };
   let livePreviewSize;
+  let livePreviewPosition = null;
+  let livePreviewDraft = null;
 
   const recordingIcons = {
     preview: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
@@ -96,6 +104,14 @@
       return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
     }
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function elapsedCaptureMs() {
+    return Math.max(0, (capturePausedAt ?? Date.now()) - captureStartedAt - capturePausedMs);
+  }
+
+  function formatElapsed(elapsedMs = elapsedCaptureMs()) {
+    return formatTime(Math.floor(elapsedMs / 1000));
   }
 
   function sendBgMessage(payload) {
@@ -175,7 +191,8 @@
 
   async function commitSlide(imageDataUrl, luma, meta = {}) {
     const lectureId = activeLectureId;
-    if (!lectureId) return;
+    if (!lectureId || isPaused) return;
+    const epoch = captureEpoch;
 
     lastSlideCommitTime = Date.now();
 
@@ -192,8 +209,9 @@
     const res = await sendBgMessage({
       action: "CAPTURE_SLIDE",
       lectureId,
+      captureEpoch: epoch,
       imageDataUrl,
-      time: formatTime(seconds),
+      time: formatElapsed(),
       isPresentation: Boolean(meta.isPresentation),
       isSetupPlaceholder: Boolean(meta.isSetupPlaceholder),
     });
@@ -219,11 +237,12 @@
   }
 
   async function captureImmediateFirstSlide() {
-    if (!isCapturing || !activeLectureId) return;
+    if (!isCapturing || isPaused || !activeLectureId) return;
+    const epoch = captureEpoch;
     isSamplingFrame = true;
     try {
       const frame = await sampleCurrentFrame({ allowFallback: true });
-      if (frame && frame.luma) {
+      if (frame && frame.luma && epoch === captureEpoch && !isPaused) {
         if (frame.isPresentation && isNearBlackFrame(frame.luma)) {
           return;
         }
@@ -240,6 +259,7 @@
   async function runSlideSampleTick() {
     if (!isCapturing || isPaused || isSamplingFrame || !activeLectureId) return;
     isSamplingFrame = true;
+    const epoch = captureEpoch;
     try {
       const now = Date.now();
       const video = findPresentationVideo();
@@ -247,7 +267,7 @@
       if (video) {
         // PRESENTATION MODE: Screen share / PPT / Google Slides actively running
         const frame = await sampleCurrentFrame({ video, allowFallback: false });
-        if (!frame) return;
+        if (!frame || epoch !== captureEpoch || isPaused) return;
 
         // Skip pure-black loading/pre-play video frames so they never clutter the slide deck
         if (isNearBlackFrame(frame.luma)) {
@@ -297,7 +317,7 @@
         // 1. Ensure Slide 1 gets an initial snapshot if not yet committed
         if (!committedLuma) {
           const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
-          if (frame && frame.luma) {
+          if (frame && frame.luma && epoch === captureEpoch && !isPaused) {
             await commitSlide(frame.getDataUrl(), frame.luma, {
               isPresentation: false,
               isSetupPlaceholder: isMeetPage(),
@@ -311,7 +331,7 @@
         const DISCUSSION_CHAPTER_INTERVAL_MS = 5 * 60 * 1000;
         if (now - lastSlideCommitTime >= DISCUSSION_CHAPTER_INTERVAL_MS && slideWordCount >= 180) {
           const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
-          if (frame && frame.luma) {
+          if (frame && frame.luma && epoch === captureEpoch && !isPaused) {
             await commitSlide(frame.getDataUrl(), frame.luma, {
               isPresentation: false,
               isSetupPlaceholder: false,
@@ -346,7 +366,9 @@
     isPaused: () => isPaused,
     getActiveLectureId: () => activeLectureId,
     getActiveSlideId: () => activeSlideId,
-    getTimeStr: () => formatTime(seconds),
+    getCaptureEpoch: () => captureEpoch,
+    getElapsedMs: elapsedCaptureMs,
+    formatElapsed,
     addSlideWords: (delta) => {
       slideWordCount += delta;
     },
@@ -372,10 +394,9 @@
     if (timerInterval !== null) return;
     timerInterval = window.setInterval(() => {
       if (!isPaused && isCapturing) {
-        seconds++;
         const timeEl = shadowRoot?.getElementById("jotdown-timer");
         if (timeEl) {
-          timeEl.textContent = formatTime(seconds);
+          timeEl.textContent = formatElapsed();
         }
       }
     }, 1000);
@@ -420,7 +441,9 @@
 
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
-    window.addEventListener("resize", onResize);
+    window.addEventListener("resize", onViewportResize);
+    window.visualViewport?.addEventListener("resize", fitLivePreviewToViewport);
+    window.visualViewport?.addEventListener("scroll", fitLivePreviewToViewport);
     window.addEventListener("keydown", onKeyDown);
   }
 
@@ -482,12 +505,17 @@
   }
 
   function onKeyDown(e) {
-    if (e.key !== "Escape" || disposeStopConfirmation) return;
+    if (e.key !== "Escape" || e.defaultPrevented || disposeStopConfirmation) return;
     if (meetPrompt.isShowing()) {
       meetPrompt.dismissMeetJoinPrompt(true);
     } else if (!closeRecordingEntryPopup() && shadowRoot?.getElementById("btn-live-preview")?.getAttribute("aria-expanded") === "true") {
       setLivePreviewOpen(false);
     }
+  }
+
+  function onViewportResize() {
+    onResize();
+    fitLivePreviewToViewport();
   }
 
   async function loadFeedback() {
@@ -537,68 +565,131 @@
     }
   }
 
-  function applyLivePreviewSize(panel, size) {
-    panel.style.setProperty("--preview-width", `${size.width}px`);
-    panel.style.setProperty("--preview-height", `${size.height}px`);
-    panel.style.setProperty("--preview-slide-height", `${Math.round(panel.offsetWidth * 0.48)}px`);
+  function livePreviewBounds() {
+    const viewport = window.visualViewport;
+    const x = viewport?.offsetLeft ?? 0;
+    const y = viewport?.offsetTop ?? 0;
+    const width = viewport?.width || window.innerWidth;
+    const height = viewport?.height || window.innerHeight;
+    const insetX = Math.min(12, width / 4);
+    const insetY = Math.min(12, height / 4);
+    return { left: x + insetX, right: x + width - insetX, top: y + insetY, bottom: y + height - insetY, y, height };
   }
 
-  function setupLivePreviewResize(panel) {
-    let drag;
-    function resize(width, height) {
-      const maxWidth = Math.max(0, window.innerWidth - 24);
-      const maxHeight = Math.max(0, window.innerHeight - panel.getBoundingClientRect().top - 86);
-      applyLivePreviewSize(panel, {
+  function livePreviewDefaultPlacement(panel, bounds) {
+    const preferredTop = bounds.y + Number.parseFloat(getComputedStyle(panel).getPropertyValue("--preview-default-top"));
+    const reservedBottom = bounds.y + bounds.height - 86;
+    const bottom = reservedBottom - preferredTop >= 245 ? reservedBottom : bounds.bottom;
+    const minimumHeight = Math.min(245, bottom - bounds.top);
+    const top = Math.max(bounds.top, Math.min(preferredTop, bottom - minimumHeight));
+    return { top, bottom, height: bottom - top };
+  }
+
+  function applyLivePreviewLayout(panel, size, position) {
+    const bounds = livePreviewBounds();
+    const placement = position ? null : livePreviewDefaultPlacement(panel, bounds);
+    const width = Math.min(size.width, bounds.right - bounds.left);
+    const height = Math.min(size.height, placement?.height ?? bounds.bottom - bounds.top);
+    const left = Math.max(bounds.left, Math.min(position?.left ?? bounds.right - width, bounds.right - width));
+    const top = Math.max(bounds.top, Math.min(position?.top ?? placement?.top ?? bounds.top,
+      (placement?.bottom ?? bounds.bottom) - height));
+    panel.style.left = `${left}px`;
+    panel.style.right = "auto";
+    panel.style.setProperty("--preview-top", `${top}px`);
+    panel.style.setProperty("--preview-width", `${width}px`);
+    panel.style.setProperty("--preview-height", `${height}px`);
+    panel.style.setProperty("--preview-slide-height", `${Math.round(width * 0.48)}px`);
+    return { left, top, width, height };
+  }
+
+  function fitLivePreviewToViewport() {
+    const panel = shadowRoot?.getElementById("jotdown-live-preview");
+    if (!panel || panel.hidden) return;
+    const draft = livePreviewDraft?.panel === panel ? livePreviewDraft : null;
+    applyLivePreviewLayout(panel, draft?.size ?? livePreviewSize ?? defaultLivePreviewSize,
+      draft ? draft.position : livePreviewPosition);
+  }
+
+  function finishLivePreviewGesture(panel) {
+    const draft = livePreviewDraft;
+    if (draft?.panel !== panel) return;
+    livePreviewDraft = null;
+    const { left, top, width, height } = applyLivePreviewLayout(panel, draft.size, draft.position);
+    const previous = livePreviewSize ?? defaultLivePreviewSize;
+    livePreviewSize = {
+      width: draft.initial?.width === width ? previous.width : width,
+      height: draft.initial?.height === height ? previous.height : height,
+    };
+    if (draft.position) livePreviewPosition = { left, top };
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      void chrome.storage.local.set({ livePreviewSize, livePreviewPosition }).catch(() => {});
+    }
+  }
+
+  function setupLivePreviewGeometry(panel) {
+    const header = panel.querySelector(".live-preview-header");
+    let gesture;
+
+    function resize(initial, width, height) {
+      const bounds = livePreviewBounds();
+      const maxWidth = Math.max(0, Math.min(initial.right, bounds.right) - bounds.left);
+      const bottom = livePreviewPosition ? bounds.bottom : livePreviewDefaultPlacement(panel, bounds).bottom;
+      const maxHeight = Math.max(0, bottom - Math.max(initial.top, bounds.top));
+      const size = {
         width: Math.min(maxWidth, Math.max(245, Math.round(width))),
         height: Math.min(maxHeight, Math.max(245, Math.round(height))),
-      });
-    }
-
-    function remember(initial) {
-      const current = panel.getBoundingClientRect();
-      if (!panel.isConnected || panel.hidden || !current.width || !current.height) return;
-      const previous = livePreviewSize || defaultLivePreviewSize;
-      const size = {
-        width: current.width === initial.width ? previous.width : Math.round(current.width),
-        height: current.height === initial.height ? previous.height : Math.round(current.height),
       };
-      livePreviewSize = size;
-      applyLivePreviewSize(panel, size);
-      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-        void chrome.storage.local.set({ livePreviewSize: size }).catch(() => {});
-      }
+      const position = livePreviewPosition ? { left: initial.right - size.width, top: initial.top } : null;
+      livePreviewDraft = { panel, size, position, initial };
+      applyLivePreviewLayout(panel, size, position);
     }
 
-    for (const handle of panel.querySelectorAll(".live-preview-resize")) {
+    for (const handle of [header, ...panel.querySelectorAll(".live-preview-resize")]) {
+      const move = handle === header;
       handle.onpointerdown = (event) => {
-        if (event.button !== 0 || drag) return;
-        const size = panel.getBoundingClientRect();
-        drag = { size, x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+        if (event.button !== 0 || !event.isPrimary || gesture ||
+            (move && event.target.closest?.("button, a, input, textarea, select, [contenteditable]"))) return;
+        gesture = { initial: panel.getBoundingClientRect(), x: event.clientX, y: event.clientY, pointerId: event.pointerId };
         handle.setPointerCapture(event.pointerId);
         event.preventDefault();
         event.stopPropagation();
       };
       handle.onpointermove = (event) => {
-        if (drag?.pointerId !== event.pointerId) return;
-        resize(
-          drag.size.width + (handle.dataset.resize === "bottom" ? 0 : drag.x - event.clientX),
-          drag.size.height + (handle.dataset.resize === "left" ? 0 : event.clientY - drag.y),
-        );
+        if (gesture?.pointerId !== event.pointerId || !handle.hasPointerCapture(event.pointerId)) return;
+        const { initial, x, y } = gesture;
+        const dx = event.clientX - x;
+        const dy = event.clientY - y;
+        if (move) {
+          if (!livePreviewDraft && Math.hypot(dx, dy) < 3) return;
+          const size = { width: initial.width, height: initial.height };
+          const position = { left: initial.left + dx, top: initial.top + dy };
+          livePreviewDraft = { panel, size, position };
+          panel.dataset.dragging = "";
+          applyLivePreviewLayout(panel, size, position);
+        } else {
+          resize(initial, initial.width - (handle.dataset.resize === "bottom" ? 0 : dx),
+            initial.height + (handle.dataset.resize === "left" ? 0 : dy));
+        }
+        event.stopPropagation();
+      };
+      handle.onpointerup = (event) => {
+        if (gesture?.pointerId === event.pointerId) event.stopPropagation();
       };
       handle.onlostpointercapture = (event) => {
-        if (drag?.pointerId !== event.pointerId) return;
-        remember(drag.size);
-        drag = null;
+        if (gesture?.pointerId !== event.pointerId) return;
+        gesture = null;
+        delete panel.dataset.dragging;
+        finishLivePreviewGesture(panel);
       };
     }
 
     panel.querySelector('[data-resize="corner"]').onkeydown = (event) => {
       const steps = { ArrowLeft: [16, 0], ArrowRight: [-16, 0], ArrowDown: [0, 16], ArrowUp: [0, -16] };
       const step = steps[event.key];
-      if (!step) return;
+      if (!step || gesture) return;
       const initial = panel.getBoundingClientRect();
-      resize(initial.width + step[0], initial.height + step[1]);
-      remember(initial);
+      resize(initial, initial.width + step[0], initial.height + step[1]);
+      finishLivePreviewGesture(panel);
       event.preventDefault();
       event.stopPropagation();
     };
@@ -609,11 +700,15 @@
     if (!panel || panel.hidden === !open) return;
     const button = shadowRoot.getElementById("btn-live-preview");
     button.setAttribute("aria-expanded", String(open));
+    if (!open) finishLivePreviewGesture(panel);
     if (!open && restoreFocus && panel.contains(shadowRoot.activeElement)) button.focus();
     panel.hidden = !open;
     if (open) {
-      applyLivePreviewSize(panel, livePreviewSize || defaultLivePreviewSize);
+      fitLivePreviewToViewport();
       void refreshLivePreview();
+    } else {
+      livePreviewSlideJump?.dispose();
+      livePreviewSlideJump = null;
     }
   }
 
@@ -627,13 +722,17 @@
     const [popup, saved] = await Promise.all([
       sendBgMessage({ action: "IS_CAPTURE_POPUP_OPEN" }),
       typeof chrome !== "undefined" && chrome.storage?.local
-        ? chrome.storage.local.get("livePreviewSize").catch(() => ({}))
+        ? chrome.storage.local.get(["livePreviewSize", "livePreviewPosition"]).catch(() => ({}))
         : {},
     ]);
     const size = saved.livePreviewSize;
     if (!livePreviewSize && Number.isFinite(size?.width) && size.width > 0 &&
         Number.isFinite(size.height) && size.height > 0) {
       livePreviewSize = size;
+    }
+    const position = saved.livePreviewPosition;
+    if (!livePreviewPosition && Number.isFinite(position?.left) && Number.isFinite(position?.top)) {
+      livePreviewPosition = position;
     }
     if (panel.isConnected && request === livePreviewRequest && !popup?.open) {
       setLivePreviewOpen(true);
@@ -657,9 +756,11 @@
     });
     if (!panel.isConnected || panel.hidden || request !== livePreviewRequest) return;
 
-    const notes = panel.querySelector(".live-preview-notes p");
+    const notes = panel.querySelector(".lp-transcript");
     if (result?.status !== "ok") {
-      if (!livePreviewSlide) notes.textContent = "Live preview is temporarily unavailable.";
+      if (!livePreviewSlide) {
+        void renderLivePreviewNotes(notes, null, "Live preview is temporarily unavailable.");
+      }
       return;
     }
     const slide = result?.slide;
@@ -669,11 +770,12 @@
     const image = panel.querySelector("img");
     const nextTitle = slide ? `Slide ${slide.number} of ${result.total}` : "No slides yet";
     if (title.textContent !== nextTitle) title.textContent = nextTitle;
-    if (slideChanged) panel.querySelector(".live-preview-body").scrollTop = 0;
+    if (slideChanged) {
+      panel.querySelector(".live-preview-body").scrollTop = 0;
+    }
     shadowRoot.getElementById("jotdown-preview-previous").disabled = result.index <= 0;
     const atLatestSlide = result.index >= result.total - 1;
     shadowRoot.getElementById("jotdown-preview-next").disabled = atLatestSlide;
-    shadowRoot.getElementById("jotdown-preview-latest").disabled = !slide || atLatestSlide;
     if (slide?.imageDataUrl) {
       if (image.getAttribute("src") !== slide.imageDataUrl) image.src = slide.imageDataUrl;
       image.hidden = false;
@@ -682,45 +784,54 @@
       image.removeAttribute("src");
     }
 
-    const segments = Array.isArray(slide?.segments) ? slide.segments : [];
-    if (segments.length > 0) {
-      const sig = segments.map((s) => `${s.id}:${s.time}:${s.speaker}:${s.text}`).join("|");
-      if (notes.dataset.segSig !== sig) {
-        notes.dataset.segSig = sig;
-        const frag = document.createDocumentFragment();
-        let lastSpeaker = "";
-        for (const seg of segments) {
-          const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
-          if (speaker !== lastSpeaker) {
-            lastSpeaker = speaker;
-            const badge = document.createElement("span");
-            badge.className = "lp-speaker";
-            badge.textContent = speaker;
-            frag.appendChild(badge);
-          }
-          const row = document.createElement("span");
-          row.className = "lp-seg-row";
-          const timeEl = document.createElement("time");
-          timeEl.className = "lp-seg-time";
-          timeEl.textContent = seg.time || "00:00";
-          const textEl = document.createElement("span");
-          textEl.className = "lp-seg-text";
-          textEl.textContent = seg.text;
-          row.append(timeEl, textEl);
-          frag.appendChild(row);
-        }
-        notes.replaceChildren(frag);
+    void renderLivePreviewNotes(notes, slide);
+    void renderLivePreviewSlideJump(panel, result.slideNumbers, result.index, request);
+  }
+
+  async function renderLivePreviewSlideJump(panel, slideNumbers, index, request) {
+    const signature = JSON.stringify([slideNumbers, index]);
+    if (livePreviewSlideJump?.signature === signature) return;
+    try {
+      const { mountLiveSlideJump } = await import(chrome.runtime.getURL("assets/live-transcript.js"));
+      if (!panel.isConnected || panel.hidden || request !== livePreviewRequest) return;
+      livePreviewSlideJump ??= mountLiveSlideJump(panel.querySelector(".live-preview-jump"));
+      livePreviewSlideJump.render(slideNumbers, index, (next) => {
+        navigateLivePreview(next === slideNumbers.length - 1 ? null : next);
+      });
+      livePreviewSlideJump.signature = signature;
+    } catch {
+      // Previous and Next remain available if the dropdown could not load.
+    }
+  }
+
+  async function renderLivePreviewNotes(notes, slide, error) {
+    const segments = slide?.segments || [];
+    const annotations = slide?.annotations || [];
+    let emptyContent = error || (slide ? "No notes for this slide yet." : "No slide captured yet.");
+    if (!segments.length && slide?.polished) {
+      const template = document.createElement("template");
+      template.innerHTML = slide.polished.replace(/<\/(?:h[1-6]|p|li)>|<br\s*\/?>/gi, "$&\n");
+      emptyContent = template.content.textContent.trim() || emptyContent;
+    } else if (annotations.length) {
+      emptyContent = "";
+    }
+    const signature = JSON.stringify([slide?.id, segments, annotations, emptyContent]);
+    if (notes.dataset.previewSignature === signature) return;
+    notes.dataset.previewSignature = signature;
+
+    try {
+      const { mountLiveTranscript } = await import(chrome.runtime.getURL("assets/live-transcript.js"));
+      if (!notes.isConnected || notes.dataset.previewSignature !== signature) return;
+      if (livePreviewTranscript?.container !== notes) {
+        livePreviewTranscript?.dispose();
+        notes.textContent = "";
+        livePreviewTranscript = { container: notes, ...mountLiveTranscript(notes) };
       }
-    } else {
-      delete notes.dataset.segSig;
-      let text = slide?.captions || "";
-      if (slide?.polished) {
-        const template = document.createElement("template");
-        template.innerHTML = slide.polished.replace(/<\/(?:h[1-6]|p|li)>|<br\s*\/?>/gi, "$&\n");
-        text = template.content.textContent.trim() || text;
-      }
-      const nextNotes = text || (slide ? "No notes for this slide yet." : "No slide captured yet.");
-      if (notes.textContent !== nextNotes) notes.textContent = nextNotes;
+      livePreviewTranscript.render(segments, annotations, emptyContent);
+    } catch {
+      if (!notes.isConnected || notes.dataset.previewSignature !== signature) return;
+      delete notes.dataset.previewSignature;
+      if (!livePreviewTranscript) notes.textContent = error || "Live preview is temporarily unavailable.";
     }
   }
 
@@ -732,6 +843,11 @@
     if (!isCapturing) {
       livePreviewIndex = null;
       livePreviewSlide = null;
+      livePreviewDraft = null;
+      livePreviewTranscript?.dispose();
+      livePreviewTranscript = null;
+      livePreviewSlideJump?.dispose();
+      livePreviewSlideJump = null;
       recordingEntryPopup?.disposeConfirmation?.();
       recordingEntryPopup = null;
       slot.innerHTML = "";
@@ -760,7 +876,7 @@
       if (label) label.textContent = isPaused ? "JotDown Paused" : "JotDown Active";
       if (slidesEl) slidesEl.textContent = slideLabel;
       if (wordsEl) wordsEl.textContent = wordLabel;
-      if (timerEl) timerEl.textContent = formatTime(seconds);
+      if (timerEl) timerEl.textContent = formatElapsed();
       if (captionsBtn && captionsBtn.getAttribute("aria-label") !== captionsLabel) {
         captionsBtn.setAttribute("aria-label", captionsLabel);
         captionsBtn.setAttribute("aria-pressed", String(!captionsHidden));
@@ -775,6 +891,7 @@
         pauseBtn.innerHTML = meetPromptIcon(recordingIcons[isPaused ? "resume" : "pause"], 16);
         pauseBtn.nextElementSibling.textContent = pauseLabel;
       }
+      if (pauseBtn) pauseBtn.disabled = pauseTransitionPending;
       if (bookmarkBtn) bookmarkBtn.disabled = isPaused || slideCount === 0;
       if (notesBtn) notesBtn.disabled = !activeSlideId;
       onResize();
@@ -795,15 +912,15 @@
 
         <span id="jotdown-slides" class="meta-stat">${slideLabel}</span>
         <span id="jotdown-words" class="meta-stat">${wordLabel}</span>
-        <span id="jotdown-timer" class="meta-stat">${formatTime(seconds)}</span>
+        <span id="jotdown-timer" class="meta-stat">${formatElapsed()}</span>
 
         <div class="btn-group" role="group" aria-label="Recording controls">
           ${recordingAction("btn-live-preview", "Live Preview", "preview", 'aria-expanded="false" aria-controls="jotdown-live-preview"')}
           ${recordingAction("btn-quick-note", "Notes", "notes", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${!activeSlideId ? "disabled" : ""}`)}
           ${recordingAction("btn-bookmark", "Bookmark", "bookmark", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${isPaused || slideCount === 0 ? "disabled" : ""}`)}
           ${isMeetPage() ? recordingAction("btn-captions-toggle", captionsLabel, captionsHidden ? "captionsHidden" : "captionsVisible", `aria-pressed="${String(!captionsHidden)}"`) : ""}
-          ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause")}
-          ${recordingAction("btn-stop", "Save & Review", "stop")}
+          ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause", pauseTransitionPending ? "disabled" : "")}
+          ${recordingAction("btn-stop", "End Capture", "stop")}
         </div>
 
         <div id="jotdown-recording-entry-popup" class="recording-entry-popup" role="dialog" aria-labelledby="jotdown-recording-entry-title" hidden>
@@ -843,20 +960,15 @@
           </button>
         </header>
         <nav class="live-preview-nav" aria-label="Slide navigation">
-          <button type="button" id="jotdown-preview-previous" disabled>
-            ${meetPromptIcon('<path d="m15 6-6 6 6 6"/>', 12)} Previous
+          <button type="button" id="jotdown-preview-previous" aria-label="Previous" disabled>
+            ${meetPromptIcon('<path d="m15 6-6 6 6 6"/>', 12)} <span>Previous</span>
           </button>
           <h3 class="live-preview-slide" aria-live="polite">No slides yet</h3>
           <div class="live-preview-nav-end">
-            <button type="button" id="jotdown-preview-next" disabled>
-              Next ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
+            <button type="button" id="jotdown-preview-next" aria-label="Next" disabled>
+              <span>Next</span> ${meetPromptIcon('<path d="m9 6 6 6-6 6"/>', 12)}
             </button>
-            <span class="toolbar-action">
-              <button type="button" id="jotdown-preview-latest" class="live-preview-latest" aria-label="Jump to Latest Slide" disabled>
-                ${meetPromptIcon('<path d="m7 6 9 6-9 6zM19 5v14"/>', 14)}
-              </button>
-              <span class="toolbar-tooltip" aria-hidden="true">Jump to Latest Slide</span>
-            </span>
+            <div class="live-preview-jump"></div>
           </div>
         </nav>
         <div class="live-preview-content">
@@ -864,7 +976,7 @@
             <img alt="Captured slide" hidden />
             <div class="live-preview-notes">
               <h3>Lecture notes</h3>
-              <p>Loading preview…</p>
+              <div class="lp-transcript">Loading preview…</div>
             </div>
           </div>
         </div>
@@ -907,27 +1019,15 @@
     shadowRoot.getElementById("jotdown-preview-next").onclick = () => {
       if (livePreviewSlide) navigateLivePreview(livePreviewSlide.index + 1);
     };
-    shadowRoot.getElementById("jotdown-preview-latest").onclick = () => navigateLivePreview(null);
     shadowRoot.getElementById("jotdown-preview-close").onclick = () => setLivePreviewOpen(false);
 
     const previewPanel = shadowRoot.getElementById("jotdown-live-preview");
-    setupLivePreviewResize(previewPanel);
+    setupLivePreviewGeometry(previewPanel);
     const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
     if (pauseBtn) {
       pauseBtn.onclick = (e) => {
         e.stopPropagation();
-        isPaused = !isPaused;
-        localAudio.setPaused(isPaused);
-        if (isPaused) {
-          captionScraper.flushAllPendingCaptions();
-          sendBgMessage({ action: "PAUSE_CAPTURE" }).catch(() => {});
-        } else {
-          sendBgMessage({ action: "RESUME_CAPTURE" }).catch(() => {});
-        }
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ isPaused });
-        }
-        renderPill();
+        void toggleCapturePause();
       };
     }
 
@@ -941,6 +1041,48 @@
         void openStopConfirmation(activeLectureId);
       };
     }
+  }
+
+  function applyCapturePauseState(next) {
+    const boundaryChanged = isPaused !== next.isPaused || captureEpoch !== next.captureEpoch;
+    if (boundaryChanged) {
+      if (next.isPaused) captionScraper.resetCaptionTracking();
+      else captionScraper.markResumeBoundary();
+      candidateLuma = null;
+      candidateSince = 0;
+    }
+    isPaused = next.isPaused;
+    captureEpoch = next.captureEpoch;
+    capturePausedAt = next.capturePausedAt;
+    capturePausedMs = next.capturePausedMs;
+    if (boundaryChanged) localAudio.setPaused(isPaused);
+  }
+
+  async function toggleCapturePause() {
+    if (!isCapturing || !activeLectureId || pauseTransitionPending) return;
+    const lectureId = activeLectureId;
+    const paused = !isPaused;
+    const at = Date.now();
+    pauseTransitionPending = true;
+    if (paused) {
+      captionScraper.scanMeetCaptions(elapsedCaptureMs());
+      captionScraper.flushAllPendingCaptions();
+      applyCapturePauseState({ isPaused: true, captureEpoch, capturePausedAt: at, capturePausedMs });
+    }
+    renderPill();
+
+    const result = typeof chrome !== "undefined" && chrome.runtime?.id
+      ? await sendBgMessage({ action: "SET_CAPTURE_PAUSED", lectureId, captureEpoch, paused, at })
+      : {
+          status: "ok", isPaused: paused, captureEpoch: captureEpoch + 1,
+          capturePausedAt: paused ? at : null,
+          capturePausedMs: capturePausedMs + (paused ? 0 : Math.max(0, at - (capturePausedAt ?? at))),
+        };
+    if (lectureId !== activeLectureId) return;
+    pauseTransitionPending = false;
+    if (result?.status === "ok") applyCapturePauseState(result);
+    else showToast(paused ? "Could not sync the pause. Try resuming capture." : "Could not resume capture. Try again.");
+    renderPill();
   }
 
   function openRecordingEntryPopup(kind, trigger) {
@@ -1050,11 +1192,18 @@
     }
 
     function showEditor(entry) {
+      const elapsedMs = entry ? undefined : elapsedCaptureMs();
+      if (elapsedMs !== undefined) {
+        // Record the caption visible at the chosen moment even if a throttled scan is still pending.
+        captionScraper.scanMeetCaptions(elapsedMs);
+        captionScraper.flushAllPendingCaptions();
+      }
       const moment = {
         lectureId,
         slideId: entry?.slideId || activeSlideId,
         slideNumber: entry?.slideNumber || slideCount,
-        time: entry?.time ?? formatTime(seconds),
+        time: entry?.time ?? formatElapsed(elapsedMs),
+        elapsedMs,
       };
       const id = entry?.id || `${isNote ? "n" : "b"}-${crypto.randomUUID()}`;
       showPage("editor", entry ? `Edit ${label}` : heading, moment);
@@ -1081,7 +1230,8 @@
         popup.removeAttribute("aria-busy");
         cancel.disabled = submit.disabled = viewButton.disabled = textarea.readOnly = false;
         if (result?.status === "saved") {
-          showToast(`${label} saved`, "success");
+          showToast(`${isNote ? "Quick Note" : "Bookmark"} saved!`, "success");
+          void refreshLivePreview();
           if (entry) {
             showDetails({ ...entry, text });
             void refreshEntries();
@@ -1196,17 +1346,20 @@
 
   const { icon: meetPromptIcon } = meetPrompt;
 
-  async function startCaptureSession(subject, confirmedTitle) {
-    if (isCapturing || isStartingCapture) return { status: "busy" };
+  async function startCaptureSession(subject, confirmedTitle, captureWhisperMode) {
+    if (isCapturing || isStartingCapture || isFinishingCapture) return { status: "busy" };
     isStartingCapture = true;
     try {
       const captureSubject = typeof subject === "string" ? subject.trim() : "";
       const hasExtension = typeof chrome !== "undefined" && chrome.runtime?.sendMessage;
+      await captionScraper.restoreMeetCaptionSetting();
       const roomCode = isMeetRoomUrl() ? getMeetRoomCode() : "";
+      const captionsBeforeCapture = captionScraper.readMeetCaptionSetting();
       const result = await sendBgMessage({
         action: "START_CAPTURE_SESSION",
         subject: captureSubject,
         confirmedTitle,
+        captureWhisperMode,
         tabTitle: document.title,
         meetRoomCode: roomCode,
       });
@@ -1218,11 +1371,17 @@
       audioFallbackActive = Boolean(result?.audioFallbackActive);
       capturedMeetRoomCode = roomCode;
       meetPrompt.dismissMeetJoinPrompt(false);
-      seconds = 0;
+      captureStartedAt = result?.startTime ?? Date.now();
+      capturePausedAt = null;
+      capturePausedMs = 0;
+      captureEpoch = 0;
+      pauseTransitionPending = false;
       slideCount = 0;
       wordCount = 0;
       activeSlideId = null;
       activeLectureId = result?.lectureId || `lecture-dev-${Date.now()}`;
+      captionScraper.resetCaptionTracking();
+      captionScraper.beginCaptionSession(activeLectureId, roomCode, captionsBeforeCapture);
       if (!hasExtension) {
         localStorage.setItem(
           "jotdown-extension-state",
@@ -1341,10 +1500,6 @@
     if (saved?.status === "inactive") return;
     if (saved?.status !== "stopped" || !saved.lectureId) {
       showToast("Could not save the lecture.");
-      return;
-    }
-    if (saved.reviewOpened === false) {
-      showToast("Lecture saved. Open the dashboard to review it.", "success");
     }
   }
 
@@ -1353,7 +1508,7 @@
     isFinishingCapture = true;
     try {
       const finalLectureId = activeLectureId;
-      const finalDuration = formatTime(seconds);
+      const finalDuration = formatElapsed();
 
       // Flush a recently stabilized final slide (e.g. last slide before stopping or hanging up)
       if (candidateLuma && Date.now() - candidateSince >= 1000) {
@@ -1383,6 +1538,7 @@
 
       closeStopConfirmation();
       renderPill();
+      await captionScraper.restoreMeetCaptionSetting();
 
       if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
         await saveCaptureAndOpenReview(finalLectureId, finalDuration);
@@ -1400,6 +1556,23 @@
     disposeStopConfirmation = null;
   }
 
+  async function discardCapture(lectureId) {
+    if (isFinishingCapture || !isCapturing || lectureId !== activeLectureId) return;
+    isFinishingCapture = true;
+    try {
+      if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+        const result = await sendBgMessage({ action: "DISCARD_CAPTURE_SESSION", lectureId });
+        if (result?.status !== "discarded") throw new Error("Discard failed");
+      } else {
+        localStorage.removeItem("jotdown-extension-state");
+      }
+      if (activeLectureId === lectureId) cleanupSession();
+      await captionScraper.restoreMeetCaptionSetting();
+    } finally {
+      isFinishingCapture = false;
+    }
+  }
+
   async function openStopConfirmation(lectureId) {
     const canConfirm = () => isCapturing && !isFinishingCapture && lectureId && lectureId === activeLectureId;
     if (!canConfirm()) return false;
@@ -1409,10 +1582,34 @@
       if (!canConfirm() || !slot) return false;
       if (!disposeStopConfirmation) {
         const dispose = showConfirmation(slot, {
-          title: "Leave this lecture?",
-          description: "Leaving will end capture. Your saved lecture will remain available for review.",
+          title: "End this capture?",
+          showCloseButton: true,
+          description: "Save this lecture to My Library and open it for review.",
+          mascotMood: "thinking",
+          resolveAsset: resolveFeedbackAsset,
           cancelLabel: "Keep Capturing",
-          confirmLabel: "Leave & Save",
+          confirmLabel: "Save & Review",
+          alternative: {
+            label: "Discard Capture",
+            placement: "below",
+            onSelect: () => {
+              disposeStopConfirmation = null;
+              if (!canConfirm()) return;
+              const discardDialog = showConfirmation(slot, {
+                title: "Discard this lecture?",
+                description: "This permanently discards the current capture, including its slides, transcript, quick notes, and bookmarks.",
+                resolveAsset: resolveFeedbackAsset,
+                cancelLabel: "Keep Capture",
+                confirmLabel: "Discard Lecture",
+                errorMessage: "Could not discard this capture. Try again.",
+                onConfirm: () => discardCapture(lectureId),
+                onClose: () => {
+                  if (disposeStopConfirmation === discardDialog) disposeStopConfirmation = null;
+                },
+              }, true);
+              disposeStopConfirmation = discardDialog;
+            },
+          },
           onConfirm: finishCaptureAndOpenDashboard,
           onClose: () => {
             if (disposeStopConfirmation === dispose) disposeStopConfirmation = null;
@@ -1431,10 +1628,12 @@
     localAudio.stopLocalTabAudioCapture();
     detachMeetLeaveListener();
     captionScraper.stopCaptionScraper();
+    void captionScraper.restoreMeetCaptionSetting();
     stopSlideDetector();
     stopTimer();
     isCapturing = false;
     isPaused = false;
+    pauseTransitionPending = false;
     audioFallbackActive = false;
     activeLectureId = null;
     activeSlideId = null;
@@ -1481,7 +1680,7 @@
         sendResponse({ status: "permission_required" });
         return;
       }
-      startCaptureSession(message.subject, message.confirmedTitle)
+      startCaptureSession(message.subject, message.confirmedTitle, message.captureWhisperMode)
         .then(sendResponse)
         .catch(() => sendResponse({ status: "error" }));
       return true;
@@ -1506,6 +1705,9 @@
             "slideCount",
             "wordCount",
             "startTime",
+            "capturePausedAt",
+            "capturePausedMs",
+            "captureEpoch",
             "audioFallbackActive",
             "capturedMeetRoomCode",
           ],
@@ -1514,12 +1716,13 @@
             if (result.isCapturing && result.capturingTabId === myTabId && result.activeLectureId) {
               const savedRoom = result.capturedMeetRoomCode || "";
               const currentRoom = isMeetRoomUrl() ? getMeetRoomCode() : "";
+              captureStartedAt = result.startTime ?? Date.now();
+              capturePausedAt = result.isPaused ? (result.capturePausedAt ?? Date.now()) : null;
+              capturePausedMs = result.capturePausedMs ?? 0;
+              captureEpoch = result.captureEpoch ?? 0;
               if (savedRoom && currentRoom !== savedRoom) {
                 // Tab navigated out of the Meet room (e.g. meet.google.com/home) -> auto-finish & open Dashboard!
-                const elapsed = result.startTime
-                  ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
-                  : 0;
-                void saveCaptureAndOpenReview(result.activeLectureId, formatTime(elapsed));
+                void saveCaptureAndOpenReview(result.activeLectureId, formatElapsed());
                 return;
               }
               isCapturing = true;
@@ -1527,17 +1730,16 @@
               capturedMeetRoomCode = savedRoom || currentRoom;
               meetPrompt.dismissMeetJoinPrompt(false);
               activeLectureId = result.activeLectureId;
+              captionScraper.beginCaptionSession(activeLectureId, capturedMeetRoomCode);
               activeSlideId = result.activeSlideId || null;
               slideCount = result.slideCount || 0;
               wordCount = result.wordCount || 0;
-              seconds = result.startTime
-                ? Math.max(0, Math.floor((Date.now() - result.startTime) / 1000))
-                : 0;
               createHost();
               startTimer();
               renderPill();
               startCallEndWatcher();
               startSlideDetector();
+              if (!isPaused && captureEpoch > 0) captionScraper.markResumeBoundary();
               captionScraper.startCaptionScraper();
             }
           }
@@ -1563,13 +1765,20 @@
           isCapturing
         ) {
           cleanupSession();
-        } else if (isCapturing && (changes.isPaused || changes.wordCount)) {
-          if (changes.isPaused) isPaused = Boolean(changes.isPaused.newValue);
+        } else if (isCapturing && (changes.isPaused || changes.captureEpoch || changes.wordCount)) {
+          if (!pauseTransitionPending && (changes.isPaused || changes.captureEpoch)) {
+            applyCapturePauseState({
+              isPaused: Boolean(changes.isPaused ? changes.isPaused.newValue : isPaused),
+              captureEpoch: changes.captureEpoch?.newValue ?? captureEpoch,
+              capturePausedAt: changes.capturePausedAt ? changes.capturePausedAt.newValue : capturePausedAt,
+              capturePausedMs: changes.capturePausedMs?.newValue ?? capturePausedMs,
+            });
+          }
           if (changes.wordCount) wordCount = changes.wordCount.newValue || 0;
           renderPill();
         }
         if (changes.lastEntrySyncAt) void recordingEntryPopup?.refresh();
-        if (isCapturing && (changes.lastSyncAt || changes.slideCount || changes.wordCount)) {
+        if (isCapturing && (changes.lastEntrySyncAt || changes.lastSyncAt || changes.slideCount || changes.wordCount)) {
           void refreshLivePreview();
         }
       });

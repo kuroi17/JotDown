@@ -30,6 +30,8 @@ const PROFILE_DIR = path.join(ROOT, ".e2e-profile");
 
 const args = process.argv.slice(2);
 const isLiveMode = args.includes("--live");
+const isTranscriptSplitMode = args.includes("--transcript-split");
+const isCapturePauseMode = args.includes("--capture-pause");
 const argValue = (prefix, fallback) => {
   const hit = args.find((a) => a.startsWith(prefix));
   return hit ? hit.slice(prefix.length) : fallback;
@@ -336,17 +338,30 @@ async function successToast(page, message) {
   return toast;
 }
 
+async function assertBackBesidePrimary(actions, primaryLabel) {
+  const back = actions.getByRole("button", { name: "Back", exact: true });
+  const primary = actions.getByRole("button", { name: primaryLabel, exact: true });
+  const [backBounds, primaryBounds] = await Promise.all([back.boundingBox(), primary.boundingBox()]);
+  assert(backBounds && primaryBounds, `Back and ${primaryLabel} should be visible in the footer`);
+  assert(backBounds.x + backBounds.width < primaryBounds.x, `Back should be to the left of ${primaryLabel}`);
+  assert(Math.abs(backBounds.y - primaryBounds.y) <= 1, `Back and ${primaryLabel} should share a row`);
+}
+
 async function startFromMeetPrompt(meetPage, subject, duplicateTitle) {
   const prompt = meetPage.locator("#jotdown-meet-prompt");
+  const actions = prompt.locator(".meet-prompt-actions");
+  const back = actions.getByRole("button", { name: "Back", exact: true });
   await prompt.getByRole("button", { name: "Set Up Capture" }).click();
   await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
   assert(await prompt.getByRole("button", { name: "Close popup" }).isVisible());
-  await prompt.getByRole("button", { name: "Back to Capture Invitation", exact: true }).click();
+  await assertBackBesidePrimary(actions, "Review Permission");
+  await back.click();
   await prompt.getByRole("button", { name: "Set Up Capture" }).click();
   for (const text of onboardingPrivacyCopy) await prompt.getByText(text, { exact: true }).waitFor();
   assert.equal(await prompt.getByText("Meet captions are hidden during capture.", { exact: true }).count(), 0);
   await prompt.getByRole("button", { name: "Review Permission" }).click();
-  await prompt.getByRole("button", { name: "Back to Privacy Overview", exact: true }).click();
+  await assertBackBesidePrimary(actions, "Start Capture");
+  await back.click();
   await prompt.getByRole("heading", { name: "Your lecture, on your device." }).waitFor();
   await prompt.getByRole("button", { name: "Review Permission" }).click();
 
@@ -371,8 +386,8 @@ async function startFromMeetPrompt(meetPage, subject, duplicateTitle) {
   await input.fill(draftTitle);
   assert.equal(await input.evaluate((element) => getComputedStyle(element).fontWeight), "700");
   await save.click();
-  await successToast(meetPage, "Lecture title saved.");
   await remove.waitFor();
+  assert.equal(await meetPage.locator(".toast-success").count(), 0);
   assert.equal(await prompt.locator(".meet-prompt-field").getByRole("button").count(), 1);
   assert.equal(await input.inputValue(), draftTitle);
   assert.equal(await input.getAttribute("readonly"), "");
@@ -392,9 +407,9 @@ async function startFromMeetPrompt(meetPage, subject, duplicateTitle) {
   assert.equal(await input.inputValue(), draftTitle);
   await remove.click();
   await titleDelete.getByRole("button", { name: "Delete", exact: true }).click();
-  await successToast(meetPage, "Lecture title deleted.");
+  await remove.waitFor({ state: "hidden" });
   assert.equal(await input.inputValue(), "");
-  assert(await remove.isHidden());
+  assert.equal(await meetPage.locator(".toast-success").count(), 0);
   assert(await consent.isChecked(), "Clearing the Meet title should preserve consent");
   assert(await start.isEnabled(), "Subject is optional once the instructor has consented");
   if (duplicateTitle) {
@@ -423,6 +438,334 @@ async function startFromMeetPrompt(meetPage, subject, duplicateTitle) {
   await start.click();
 }
 
+async function startTimedCaptionCapture(context, meetPage, extId, lectureTitle) {
+  const [worker] = context.serviceWorkers();
+  await worker.evaluate(() => chrome.storage.local.set({ whisperMode: "off" }));
+  const dashboard = await context.newPage();
+  await dashboard.goto(`chrome-extension://${extId}/index.html`);
+  await meetPage.bringToFront();
+  await meetPage.locator("#pres-video").evaluate((video) => video.remove());
+  const prompt = meetPage.locator("#jotdown-meet-prompt");
+  await prompt.getByRole("button", { name: "Set Up Capture" }).click();
+  await prompt.getByRole("button", { name: "Review Permission" }).click();
+  const title = prompt.locator("#prompt-subject-input");
+  await title.click();
+  await title.fill(lectureTitle);
+  await prompt.getByRole("button", { name: "Save", exact: true }).click();
+  await prompt.getByRole("checkbox").check();
+  await prompt.getByRole("button", { name: "Start Capture" }).click();
+  await meetPage.waitForFunction(() => window.__simState.ccEnabled);
+  // Keep one discussion slide so advancing the clock cannot trigger a presentation transition.
+  assert(await worker.evaluate(async () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const { activeLectureId, activeSlideId } = await chrome.storage.local.get(["activeLectureId", "activeSlideId"]);
+      const lecture = activeLectureId && await JotDownDB.getLecture(activeLectureId);
+      const slide = lecture?.slides.find(({ id }) => id === activeSlideId);
+      if (slide?.imageDataUrl) return true;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return false;
+  }), "The discussion slide must be captured before testing caption timing");
+  // The detector takes its own initial frame after the immediate capture.
+  await meetPage.waitForTimeout(2200);
+
+  const toolbar = meetPage.locator("#jotdown-pill");
+  await toolbar.getByRole("button", { name: "Live Preview" }).click();
+  const preview = meetPage.getByRole("region", { name: "Live Preview" });
+  const previewTranscript = preview.locator(".transcript-list");
+  await previewTranscript.waitFor();
+  await worker.evaluate(async () => {
+    const { capturingTabId, startTime } = await chrome.storage.local.get(["capturingTabId", "startTime"]);
+    await chrome.scripting.executeScript({
+      target: { tabId: capturingTabId },
+      args: [startTime],
+      func: (start) => {
+        const now = Date.now.bind(Date);
+        Date.now = () => document.documentElement.dataset.captionTestTime === undefined
+          ? now()
+          : start + Number(document.documentElement.dataset.captionTestTime);
+      },
+    });
+  });
+
+  return { worker, dashboard, toolbar, preview, previewTranscript };
+}
+
+async function runTranscriptSplitScenario(context, meetPage, extId) {
+  const lectureTitle = "Timed transcript regression";
+  const { worker, dashboard, toolbar, preview, previewTranscript } =
+    await startTimedCaptionCapture(context, meetPage, extId, lectureTitle);
+  const speaker = "Test Instructor";
+  const before = "This paragraph begins at 04:58. These additional words arrive before the quick note.";
+  const afterNote = " These words arrive after the quick note and before the bookmark.";
+  const afterBookmark = " The remainder arrives after both saved moments.";
+  const note = "Review the point made here.";
+  const bookmark = "Return to this example.";
+  const setCaption = (time, text) => meetPage.evaluate(({ time, text, speaker }) => {
+    document.documentElement.dataset.captionTestTime = String(time);
+    const caption = document.querySelector("#captions-region .ygicle");
+    if (caption) caption.textContent = text;
+    else window.__pushCaption(speaker, text);
+  }, { time, text, speaker });
+  const saveAnnotation = async (time, type, text) => {
+    await meetPage.evaluate((value) => { document.documentElement.dataset.captionTestTime = String(value); }, time);
+    await toolbar.getByRole("button", { name: type === "Note" ? "Notes" : "Bookmark", exact: true }).click();
+    const editor = meetPage.locator("#jotdown-recording-entry-popup");
+    const timestamp = `05:${String(Math.floor(time / 1000) - 300).padStart(2, "0")}`;
+    assert.match(await editor.locator(".recording-entry-meta").textContent(), new RegExp(`${timestamp}$`));
+    await editor.getByRole("textbox", { name: type === "Note" ? "Quick note" : "Bookmark note" }).fill(text);
+    await editor.getByRole("button", { name: `Save ${type}`, exact: true }).click();
+    await editor.waitFor({ state: "hidden" });
+    return timestamp;
+  };
+  const contents = (transcript) => transcript.locator("[data-transcript-text], .annotation-previews li").evaluateAll((entries) =>
+    entries.map((entry) => entry.matches("[data-transcript-text]")
+      ? { text: entry.textContent }
+      : { text: entry.querySelector("p").textContent, time: entry.querySelector("time").textContent }));
+
+  await setCaption(298000, "This paragraph begins at 04:58.");
+  await previewTranscript.getByText("This paragraph begins at 04:58.", { exact: true }).waitFor({ timeout: 7000 }).catch(async (error) => {
+    console.error("Preview contents:", await preview.textContent());
+    console.error("Caption DOM:", await meetPage.locator("#captions-region").textContent());
+    console.error("Captured slides:", await worker.evaluate(async () => {
+      const { activeLectureId } = await chrome.storage.local.get("activeLectureId");
+      const lecture = await JotDownDB.getLecture(activeLectureId);
+      return lecture.slides.map(({ id, time, transcript }) => ({ id, time, transcript }));
+    }));
+    throw error;
+  });
+  await setCaption(304000, before);
+  await previewTranscript.getByText(before, { exact: true }).waitFor();
+  assert.deepEqual(await contents(previewTranscript), [{ text: before }]);
+  assert.equal(await previewTranscript.locator(".lp-seg-time").textContent(), "04:58");
+  assert.equal(await previewTranscript.locator(".lp-speaker").textContent(), speaker);
+
+  const noteTime = await saveAnnotation(305000, "Note", note);
+  await setCaption(306000, before + afterNote);
+  await previewTranscript.getByText(afterNote.trim(), { exact: true }).waitFor();
+  assert.deepEqual(await contents(previewTranscript), [{ text: before }, { text: note, time: noteTime }, { text: afterNote }]);
+  const bookmarkTime = await saveAnnotation(308000, "Bookmark", bookmark);
+  await setCaption(309000, before + afterNote + afterBookmark);
+  await previewTranscript.getByText(afterBookmark.trim(), { exact: true }).waitFor();
+  const live = await contents(previewTranscript);
+  assert.deepEqual(live, [
+    { text: before },
+    { text: note, time: "05:05" },
+    { text: afterNote },
+    { text: bookmark, time: bookmarkTime },
+    { text: afterBookmark },
+  ]);
+
+  await toolbar.getByRole("button", { name: "End Capture", exact: true }).click();
+  await meetPage.getByRole("dialog", { name: "End this capture?" }).getByRole("button", { name: "Save & Review" }).click();
+  await dashboard.getByRole("dialog", { name: "Lecture saved!" }).getByRole("button", { name: "Done" }).click();
+  await dashboard.getByRole("tab", { name: "Raw Transcript" }).click();
+  const review = dashboard.locator(".transcript-list");
+  await review.getByText(afterBookmark.trim(), { exact: true }).waitFor();
+  assert.deepEqual(await contents(review), live);
+  assert.equal(await review.locator(".transcript-body-line time").textContent(), "04:58");
+  assert.equal(await review.locator(".speaker-name").textContent(), speaker);
+  console.log("PASS: Live Preview and Dashboard split the 04:58 caption at the 05:05 Quick Note and the 05:08 Bookmark.");
+
+  const capture = await worker.evaluate(async () => {
+    const { lastCompletedLectureId } = await chrome.storage.local.get("lastCompletedLectureId");
+    const lecture = await JotDownDB.getLecture(lastCompletedLectureId);
+    const [slide] = lecture.slides;
+    const [caption] = slide.transcript;
+    const times = caption.captionEvents.map(({ elapsedMs }) => elapsedMs);
+    const paragraphs = slide.transcript.length;
+    const later = "The instructor then introduced a separate example.";
+    // Simulate an older transcript with paragraph timestamps and no caption events.
+    delete caption.captionEvents;
+    slide.transcript.push({ id: "legacy-next-caption", time: "05:12", speaker: caption.speaker, text: later });
+    await JotDownDB.putLecture(lecture);
+    return { times, text: caption.text, paragraphs, later };
+  });
+  assert.deepEqual(capture, {
+    times: [298000, 304000, 306000, 309000],
+    text: before + afterNote + afterBookmark,
+    paragraphs: 1,
+    later: "The instructor then introduced a separate example.",
+  });
+  await dashboard.reload();
+  await dashboard.locator(".unorganized-main").getByText(lectureTitle, { exact: true }).click();
+  await dashboard.getByRole("tab", { name: "Raw Transcript" }).click();
+  await review.getByText(capture.later, { exact: true }).waitFor();
+  assert.deepEqual(await contents(review), [
+    { text: capture.text },
+    { text: note, time: "05:05" },
+    { text: bookmark, time: "05:08" },
+    { text: capture.later },
+  ]);
+  assert.equal(await review.getByText("Saved annotations without caption timing", { exact: true }).count(), 0);
+  console.log("PASS: Legacy annotations follow their paragraph and keep their timestamps.");
+}
+
+async function runCapturePauseScenario(context, meetPage, extId) {
+  const { worker, dashboard, toolbar, previewTranscript } =
+    await startTimedCaptionCapture(context, meetPage, extId, "Pause boundary regression");
+  const capture = await worker.evaluate(async () => {
+    const { activeLectureId, activeSlideId, captureEpoch } =
+      await chrome.storage.local.get(["activeLectureId", "activeSlideId", "captureEpoch"]);
+    return { lectureId: activeLectureId, slideId: activeSlideId, captureEpoch };
+  });
+
+  // Run the production audio pipeline with a local signal in place of Chrome's tab permission prompt.
+  const audio = await context.newPage();
+  await audio.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      const output = context.createMediaStreamDestination();
+      window.testTone = context.createOscillator();
+      window.testTone.frequency.value = 440;
+      window.testTone.connect(output);
+      window.testTone.start();
+      await context.resume();
+      return output.stream;
+    };
+    window.MediaRecorder = class extends MediaRecorder {
+      constructor(...args) {
+        super(...args);
+        window.testRecorder = this;
+      }
+    };
+  });
+  await audio.goto(`chrome-extension://${extId}/offscreen.html`);
+  assert.equal(await worker.evaluate(async (capture) => (await chrome.runtime.sendMessage({
+    action: "OFFSCREEN_START_CAPTURE", streamId: "test-tone", whisperMode: "post",
+    activeSlideId: capture.slideId, ...capture,
+  }))?.ok, capture), true);
+  await meetPage.bringToFront();
+
+  const early = "These captions belong to the first two recorded minutes.";
+  const pending = "This final sentence arrived just before Pause.";
+  const pausedFirst = "Paused material on the cumulative caption must stay out.";
+  const pausedLast = "More paused material ends with a distinctive rolling anchor.";
+  const resumed = "These are the first new words after Resume.";
+  const rolled = "The remounted caption continues with fresh content.";
+  const final = "This final passage completes the second recorded period.";
+  const update = (time, text, { remount = false, pause = false } = {}) =>
+    meetPage.evaluate(({ time, text, remount, pause }) => {
+      document.documentElement.dataset.captionTestTime = String(time);
+      const caption = document.querySelector("#captions-region .ygicle");
+      if (!caption) window.__pushCaption("Test Instructor", text);
+      else {
+        caption.textContent = text;
+        if (remount) {
+          const row = caption.closest(".nMcdL");
+          row.replaceWith(row.cloneNode(true));
+        }
+      }
+      if (pause) document.querySelector("#jotdown-overlay-root").shadowRoot.getElementById("btn-pause-toggle").click();
+    }, { time, text, remount, pause });
+  const state = () => worker.evaluate(() => chrome.storage.local.get(["isPaused", "wordCount", "capturePausedMs", "captureEpoch"]));
+  const lines = (transcript) => transcript.locator("[data-transcript-text]").allTextContents();
+
+  await update(1000, early);
+  await previewTranscript.getByText(early, { exact: true }).waitFor();
+  // Keep enough real samples of the first tone while the lecture clock is fixed.
+  await audio.waitForTimeout(750);
+  await update(120000, `${early} ${pending}`, { pause: true });
+  const resume = toolbar.getByRole("button", { name: "Resume", exact: true });
+  await resume.waitFor();
+  await audio.waitForFunction(() => window.testRecorder?.state === "paused");
+  await audio.evaluate(() => { window.testTone.frequency.value = 880; });
+  await previewTranscript.getByText(`${early} ${pending}`, { exact: true }).waitFor();
+  const paused = await state();
+  assert.equal(paused.isPaused, true);
+  assert.equal(await toolbar.locator("#jotdown-timer").textContent(), "02:00");
+
+  await update(300000, `${early} ${pending} ${pausedFirst}`);
+  await update(720000, `${pausedFirst} ${pausedLast}`, { remount: true });
+  await meetPage.evaluate(() => window.__pushCaption("Another instructor", "This entire speaker turn happened during the pause."));
+  await meetPage.waitForTimeout(750);
+  assert.equal((await state()).wordCount, paused.wordCount);
+  assert.deepEqual(await lines(previewTranscript), [`${early} ${pending}`]);
+  const sendLateWhisper = () => audio.evaluate((capture) => chrome.runtime.sendMessage({
+    action: "APPLY_SLIDE_WHISPER_TRANSCRIPT", ...capture, text: "This delayed verification text was not recorded in the active session.",
+  }), capture);
+  const sendLateCaption = () => worker.evaluate(async (capture) => {
+    const { capturingTabId } = await chrome.storage.local.get("capturingTabId");
+    const [response] = await chrome.scripting.executeScript({
+      target: { tabId: capturingTabId },
+      args: [capture],
+      func: (capture) => chrome.runtime.sendMessage({
+        action: "CAPTURE_CAPTION", ...capture,
+        segment: { id: "stale-caption", time: "02:00", speaker: "Test Instructor", text: "A stale caption was delivered after the pause." },
+      }),
+    });
+    return response.result;
+  }, capture);
+  assert.equal((await sendLateWhisper()).status, "inactive-capture-result");
+  assert.equal((await sendLateCaption()).status, "ignored");
+
+  await audio.evaluate(() => { window.testTone.frequency.value = 660; });
+  await resume.click();
+  await toolbar.getByRole("button", { name: "Pause", exact: true }).waitFor();
+  await audio.waitForFunction(() => window.testRecorder?.state === "recording");
+  assert.equal((await state()).capturePausedMs, 600000);
+  assert.equal((await sendLateWhisper()).status, "inactive-capture-result");
+  assert.equal((await sendLateCaption()).status, "ignored");
+  await update(721000, `${pausedFirst} ${pausedLast} ${resumed}`);
+  await previewTranscript.getByText(resumed, { exact: true }).waitFor();
+  await update(735000, `a distinctive rolling anchor. ${resumed} ${rolled}`, { remount: true });
+  await previewTranscript.getByText(`${resumed} ${rolled}`, { exact: true }).waitFor();
+  await update(840000, `a distinctive rolling anchor. ${resumed} ${rolled} ${final}`);
+  const newTurn = "A different instructor returns with a fresh example.";
+  await meetPage.evaluate((text) => {
+    document.querySelector("#captions-region .nMcdL:last-child .ygicle").textContent = text;
+  }, newTurn);
+  const expected = [`${early} ${pending}`, `${resumed} ${rolled} ${final}`, newTurn];
+  await previewTranscript.getByText(expected[1], { exact: true }).waitFor();
+  await previewTranscript.getByText(newTurn, { exact: true }).waitFor();
+  assert.deepEqual(await lines(previewTranscript), expected);
+  assert.deepEqual(await previewTranscript.locator(".lp-seg-time").allTextContents(), ["00:01", "02:01", "04:00"]);
+
+  await worker.evaluate(() => chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }));
+  const proof = await audio.evaluate(async (slideId) => {
+    const record = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("jotdown-db", 2);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const get = request.result.transaction("slideAudio").objectStore("slideAudio").get(slideId);
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+      };
+    });
+    const context = new AudioContext();
+    const decoded = await context.decodeAudioData(await new Blob(record.chunks, { type: record.mimeType }).arrayBuffer());
+    const samples = decoded.getChannelData(0);
+    const levels = [440, 880, 660].map((frequency) => {
+      let sine = 0;
+      let cosine = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const phase = 2 * Math.PI * frequency * i / decoded.sampleRate;
+        sine += samples[i] * Math.sin(phase);
+        cosine += samples[i] * Math.cos(phase);
+      }
+      return Math.hypot(sine, cosine) / samples.length;
+    });
+    await context.close();
+    return { levels, duration: record.durationSec };
+  }, capture.slideId);
+  const [beforeTone, pausedTone, resumedTone] = proof.levels;
+  assert(beforeTone > 0.01 && resumedTone > 0.01 && pausedTone < Math.min(beforeTone, resumedTone) / 10,
+    `Recording must contain the two active tones and exclude the paused tone: ${JSON.stringify(proof)}`);
+
+  await toolbar.getByRole("button", { name: "End Capture", exact: true }).click();
+  await meetPage.getByRole("dialog", { name: "End this capture?" }).getByRole("button", { name: "Save & Review" }).click();
+  await dashboard.getByRole("dialog", { name: "Lecture saved!" }).getByRole("button", { name: "Done" }).click();
+  await dashboard.getByRole("tab", { name: "Raw Transcript" }).click();
+  const review = dashboard.locator(".transcript-list");
+  await review.getByText(expected[1], { exact: true }).waitFor();
+  assert.deepEqual(await lines(review), expected);
+  const saved = await worker.evaluate(async (id) => JotDownDB.getLecture(id), capture.lectureId);
+  assert.equal(saved.duration, "04:00");
+  assert.deepEqual(saved.slides.flatMap((slide) => slide.transcript.map(({ text }) => text)), expected);
+  console.log("PASS: Live Preview and Dashboard omit the simulated 10-minute pause, retain both active periods, and reject stale Whisper results.");
+  console.log("PASS: The recorded audio contains both active tones and excludes the tone played while paused.");
+}
+
 async function runSimulatedE2E() {
   console.log("\n=== JotDown Automated E2E Workflow (Simulated Real-Meet Chromium) ===\n");
   ensureDistBuilt();
@@ -437,7 +780,7 @@ async function runSimulatedE2E() {
   }));
 
   const context = await chromium.launchPersistentContext(tempProfile, {
-    headless: false,
+    headless: isTranscriptSplitMode || isCapturePauseMode,
     executablePath,
     viewport: { width: 1280, height: 800 },
     args: [
@@ -468,6 +811,14 @@ async function runSimulatedE2E() {
     });
 
     await meetPage.goto("https://meet.google.com/jot-test-sim", { waitUntil: "domcontentloaded" });
+    if (isTranscriptSplitMode) {
+      await runTranscriptSplitScenario(context, meetPage, extId);
+      return;
+    }
+    if (isCapturePauseMode) {
+      await runCapturePauseScenario(context, meetPage, extId);
+      return;
+    }
     await meetPage.waitForTimeout(1800);
     console.log("[2/6] Opened simulated Google Meet lecture tab (4-slide beige deck + Material icon CC off)");
 
@@ -511,9 +862,11 @@ async function runSimulatedE2E() {
     assert(dashboardBounds && continueBounds && dashboardBounds.x + dashboardBounds.width < continueBounds.x);
     assert(Math.abs(dashboardBounds.y - continueBounds.y) <= 1);
     await onboardingContinue.click();
-    await setupPopup.getByRole("button", { name: "Back to Privacy Overview", exact: true }).click();
-    await onboardingContinue.click();
     const captureSetup = setupPopup.getByRole("region", { name: "Lecture capture" });
+    const setupActions = captureSetup.locator(".setup-actions");
+    await assertBackBesidePrimary(setupActions, "Review Permission");
+    await setupActions.getByRole("button", { name: "Back", exact: true }).click();
+    await onboardingContinue.click();
     const readyBanner = captureSetup.getByRole("status").filter({ hasText: "Ready to capture" });
     assert.equal(await readyBanner.textContent(), "Ready to capture");
     const meetingAddress = captureSetup.locator(".tab-details p");
@@ -523,11 +876,13 @@ async function runSimulatedE2E() {
     const permission = setupPopup.getByRole("region", { name: "Confirm capture permission" });
     const permissionHeading = permission.getByRole("heading", { name: "Confirm capture permission" });
     const popupStart = permission.getByRole("button", { name: "Start Capture" });
-    const backToCaptureSetup = setupPopup.getByRole("button", { name: "Back to Capture Setup", exact: true });
     await reviewPermission.click();
     await permissionHeading.waitFor();
     assert.equal(await permission.locator(".capture-subject").count(), 0);
     assert(await popupStart.isDisabled());
+    const permissionActions = permission.locator(".setup-actions");
+    await assertBackBesidePrimary(permissionActions, "Start Capture");
+    const backToCaptureSetup = permissionActions.getByRole("button", { name: "Back", exact: true });
     await backToCaptureSetup.click();
     const titlePlaceholder = captureSetup.getByText("Enter lecture title…", { exact: true });
     assert.equal(await titlePlaceholder.evaluate((element) => getComputedStyle(element).fontWeight), "400");
@@ -543,9 +898,9 @@ async function runSimulatedE2E() {
     assert(await titlePlaceholder.isHidden());
     assert(await reviewPermission.isDisabled());
     await captureSetup.getByRole("button", { name: "Save", exact: true }).click();
-    await successToast(setupPopup, "Lecture title saved.");
     const savedTitle = captureSetup.locator("strong.capture-subject-name").filter({ hasText: /^Explicit popup title$/ });
     await deletePopupSubject.waitFor();
+    assert.equal(await setupPopup.locator(".toast-success").count(), 0);
     assert.equal(await captureSetup.locator(".capture-subject-actions").getByRole("button").count(), 1);
     await savedTitle.click();
     await popupSubject.fill("Unsaved popup title");
@@ -557,8 +912,8 @@ async function runSimulatedE2E() {
     await savedTitle.waitFor();
     await deletePopupSubject.click();
     await popupTitleDelete.getByRole("button", { name: "Delete", exact: true }).click();
-    await successToast(setupPopup, "Lecture title deleted.");
     await titlePlaceholder.waitFor();
+    assert.equal(await setupPopup.locator(".toast-success").count(), 0);
     assert(await deletePopupSubject.isHidden());
     await captureSetup.getByRole("button", { name: /^Edit lecture title/ }).press("Enter");
     await popupSubject.fill("Explicit popup title");
@@ -655,7 +1010,7 @@ async function runSimulatedE2E() {
     await previewButton.click();
     await preview.getByRole("heading", { name: "Slide 1 of 1" }).waitFor();
     await preview.getByText("explain inferential statistics", { exact: false }).waitFor();
-    const lectureNotes = preview.locator(".live-preview-notes p");
+    const lectureNotes = preview.locator(".lp-transcript");
     assert.doesNotMatch(await lectureNotes.textContent(), /English \(Australia\)/,
       "The Meet language selector must not appear in Live Preview");
     await lectureNotes.click();
@@ -697,7 +1052,7 @@ async function runSimulatedE2E() {
       await entryPopup.getByRole("button", { name: `Save ${kind}`, exact: true }).click();
       if (editing) await savedDetails.filter({ hasText: text }).waitFor();
       else await entryPopup.waitFor({ state: "hidden" });
-      await successToast(meetPage, `${kind} saved`);
+      await successToast(meetPage, `${kind === "Note" ? "Quick Note" : "Bookmark"} saved!`);
     };
     const confirmEntryDeletion = async (text, kind, count) => {
       await savedEntry(text).click();
@@ -724,11 +1079,15 @@ async function runSimulatedE2E() {
     const previousSlide = preview.getByRole("button", { name: "Previous", exact: true });
     const nextSlide = preview.getByRole("button", { name: "Next", exact: true });
     const slideNav = preview.getByRole("navigation", { name: "Slide navigation" });
-    const latestSlide = slideNav.getByRole("button", { name: "Jump to Latest Slide", exact: true });
+    const jumpToSlide = slideNav.getByRole("button", { name: "Jump to Slide", exact: true });
+    const slideOptions = slideNav.getByRole("listbox", { name: "Jump to Slide" });
     assert(await previousSlide.isDisabled());
     assert(await nextSlide.isDisabled());
-    assert(await latestSlide.isDisabled());
-    assert.equal(await latestSlide.locator("svg").count(), 1);
+    await jumpToSlide.click();
+    assert.equal(await slideOptions.getByRole("option", { name: "Slide 1", selected: true }).count(), 1);
+    await meetPage.keyboard.press("Escape");
+    await slideOptions.waitFor({ state: "hidden" });
+    assert(await preview.isVisible());
     await previewButton.focus();
     await meetPage.keyboard.press("Tab");
     assert(await toolbarNotes.evaluate((element) =>
@@ -740,7 +1099,9 @@ async function runSimulatedE2E() {
     assert.equal(await previousSlide.locator("svg").count(), 1);
     assert.equal(await nextSlide.locator("svg").count(), 1);
     const indicator = await preview.locator(".live-preview-slide").boundingBox();
-    assert(Math.abs(indicator.x + indicator.width / 2 - (panelBounds.x + panelBounds.width / 2)) <= 1);
+    const previousBounds = await previousSlide.boundingBox();
+    const nextBounds = await nextSlide.boundingBox();
+    assert(previousBounds.x + previousBounds.width <= indicator.x && indicator.x + indicator.width <= nextBounds.x);
     const dragResizeHandle = async (handle, dx, dy) => {
       const bounds = await preview.locator(`[data-resize="${handle}"]`).boundingBox();
       const x = bounds.x + bounds.width / 2;
@@ -850,24 +1211,30 @@ async function runSimulatedE2E() {
     await previousSlide.click();
     await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
     await preview.getByText("explain inferential statistics", { exact: false }).waitFor();
-    assert(await preview.getByText(firstQuickNote, { exact: true }).isHidden());
+    await preview.getByText(firstQuickNote, { exact: true }).waitFor();
     await nextSlide.click();
     await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
-    assert(await latestSlide.isDisabled());
+    assert(await nextSlide.isDisabled());
     await previousSlide.click();
     await preview.getByRole("heading", { name: "Slide 1 of 2" }).waitFor();
-    await latestSlide.hover();
-    await slideNav.getByText("Jump to Latest Slide", { exact: true }).waitFor();
-    await latestSlide.click();
+    await jumpToSlide.click();
+    assert.deepEqual(await slideOptions.getByRole("option").allTextContents(), ["Slide 1", "Slide 2"]);
+    assert(await slideOptions.getByRole("option", { name: "Slide 1", selected: true }).isVisible());
+    await slideOptions.getByRole("option", { name: "Slide 2", exact: true }).click();
+    await slideOptions.waitFor({ state: "hidden" });
     await preview.getByRole("heading", { name: "Slide 2 of 2" }).waitFor();
-    assert(await latestSlide.isDisabled());
+    await jumpToSlide.click();
+    assert(await slideOptions.getByRole("option", { name: "Slide 2", selected: true }).isVisible());
+    await preview.getByRole("heading", { name: "Slide 2 of 2" }).click();
+    await slideOptions.waitFor({ state: "hidden" });
+    assert(await nextSlide.isDisabled());
     await previewButton.click();
     assert(await preview.isHidden());
     const timerWhenClosed = await toolbar.locator("#jotdown-timer").textContent();
-    const leaveConfirmation = meetPage.getByRole("dialog", { name: "Leave this lecture?", exact: true });
-    await toolbar.getByRole("button", { name: "Save & Review", exact: true }).click();
-    await leaveConfirmation.getByText("Leaving will end capture. Your saved lecture will remain available for review.", { exact: true }).waitFor();
-    await leaveConfirmation.getByRole("button", { name: "Keep Capturing", exact: true }).click();
+    const endConfirmation = meetPage.getByRole("dialog", { name: "End this capture?", exact: true });
+    await toolbar.getByRole("button", { name: "End Capture", exact: true }).click();
+    await endConfirmation.getByText("Save this lecture to My Library and open it for review.", { exact: true }).waitFor();
+    await endConfirmation.getByRole("button", { name: "Keep Capturing", exact: true }).click();
 
     const bookmarkNote = "Review the normality assumption.";
     await bookmarkButton.click();
@@ -1045,9 +1412,12 @@ async function runSimulatedE2E() {
     await subjectInput.fill(editedSubject);
     await subjectInput.press("Enter");
     await activePopup.locator("strong.capture-subject-name").filter({ hasText: editedSubject }).waitFor();
-    await activePopup.getByRole("button", { name: "Save & Review", exact: true }).click();
-    await leaveConfirmation.getByRole("button", { name: "Leave & Save", exact: true }).click();
-    await successToast(dashPage, "Lecture saved!");
+    await activePopup.getByRole("button", { name: "End Capture", exact: true }).click();
+    await endConfirmation.getByRole("button", { name: "Save & Review", exact: true }).click();
+    const savedLectureNotice = dashPage.getByRole("dialog", { name: "Lecture saved!", exact: true });
+    const successMascot = savedLectureNotice.locator('.jot-mascot[data-mood="success"] [data-bubble]');
+    assert.match(await successMascot.getAttribute("src"), /\/05_Success\.bubble\.webp$/);
+    await savedLectureNotice.getByRole("button", { name: "Done", exact: true }).click();
     await activePopup.close();
     await meetPage.waitForTimeout(1500);
 
@@ -1107,9 +1477,9 @@ async function runSimulatedE2E() {
       opacity: getComputedStyle(region).opacity,
       pointerEvents: getComputedStyle(region).pointerEvents,
     }));
-    assert.deepEqual(captionVisibility, { enabled: true, opacity: "0.8", pointerEvents: "auto" });
+    assert.deepEqual(captionVisibility, { enabled: false, opacity: "0.8", pointerEvents: "auto" });
     assert(finalLecture.slides[3].transcript.some((segment) => segment.text.includes("administered a ten-item quiz")));
-    console.log("      PASS: Stop restored the original caption visibility and kept Meet captions enabled.");
+    console.log("      PASS: Stop restored the original caption visibility and turned off captions enabled by JotDown.");
     assert.equal(allSlidesAligned, true, "Every slide should have its synced caption(s)");
     assert(hasAllImages, "One or more slides missing imageDataUrl");
     assert(speakers.includes("Jhudilyn Mae Macalalad"), "Missing primary speaker");
@@ -1432,7 +1802,7 @@ async function runLiveMeetYouTubeWorkflow() {
   await meetPage.evaluate(() => {
     document.getElementById("jotdown-overlay-root").shadowRoot.getElementById("btn-stop").click();
   });
-  await meetPage.getByRole("dialog", { name: "Leave this lecture?" }).getByRole("button", { name: "Leave & Save" }).click();
+  await meetPage.getByRole("dialog", { name: "End this capture?" }).getByRole("button", { name: "Save & Review" }).click();
 
   console.log("\nLive test session completed and Review Dashboard opened! Close Chromium when done reviewing.\n");
 }

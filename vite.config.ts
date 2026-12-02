@@ -56,11 +56,13 @@ export default defineConfig({
         offscreen: path.join(projectRoot, 'offscreen.html'),
         jotMotion: path.join(projectRoot, 'src/components/jot-motion.ts'),
         feedback: path.join(projectRoot, 'src/components/feedback.ts'),
+        liveTranscript: path.join(projectRoot, 'src/pages/liveTranscript.tsx'),
       },
       output: {
         entryFileNames: (chunk) => {
           if (chunk.name === 'jotMotion') return 'assets/jot-motion.js'
           if (chunk.name === 'feedback') return 'assets/feedback.js'
+          if (chunk.name === 'liveTranscript') return 'assets/live-transcript.js'
           return 'assets/[name]-[hash].js'
         },
       },

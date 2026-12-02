@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, Trash2, VideoOff, X } from "lucide-react";
-import BackButton from "../components/BackButton";
 import DeleteConfirmation, { ConfirmationDialog } from "../components/DeleteConfirmation";
 import JotMascot, { type JotMood } from "../components/JotMascot";
 import { useToast } from "../components/useToast";
@@ -10,6 +9,8 @@ const SUBJECT_PLACEHOLDER = "Enter lecture title…";
 const MEET_REQUIRED = "Open an active Google Meet tab to start capture.";
 const CAPTURE_START_ERROR = "Could not start capture. Refresh the Meet tab and try again.";
 const NOTICE = "I’m capturing captions and shared slides with JotDown for personal study.";
+
+type CaptureWhisperMode = "auto" | "off";
 
 type CaptureState = {
   isCapturing?: boolean;
@@ -22,12 +23,13 @@ type CaptureState = {
   subject?: string;
   audioFallbackActive?: boolean;
   whisperMode?: string;
+  captureWhisperMode?: string | null;
   lastCompletedLectureId?: string | null;
 };
 
 const STATE_KEYS: (keyof CaptureState)[] = [
   "isCapturing", "isPaused", "capturingTabId", "capturedMeetRoomCode", "activeLectureId",
-  "slideCount", "wordCount", "subject", "audioFallbackActive", "whisperMode", "lastCompletedLectureId",
+  "slideCount", "wordCount", "subject", "audioFallbackActive", "whisperMode", "captureWhisperMode", "lastCompletedLectureId",
 ];
 
 type ActiveTab = { id?: number; title?: string; url?: string };
@@ -61,6 +63,8 @@ export default function Popup() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [whisperBusy, setWhisperBusy] = useState(false);
+  const [setupWhisperMode, setSetupWhisperMode] = useState<CaptureWhisperMode | null>(null);
+  const [showWhisperOffConfirmation, setShowWhisperOffConfirmation] = useState(false);
   const setToast = useToast();
   const audioAutoRequestedRef = useRef<string | null>(null);
 
@@ -86,13 +90,11 @@ export default function Popup() {
         setSubjectDraft(null);
         setSubjectConflict(null);
         setSubjectDeletion(null);
+        setSetupWhisperMode(null);
       }
       if (changes.isCapturing && !changes.isCapturing.newValue) {
         setPermissionOpen(false);
         setConsentChecked(false);
-      }
-      if (changes.lastCompletedLectureId?.newValue) {
-        setToast({ message: "Lecture saved!", tone: "success" });
       }
     };
     chrome.storage.onChanged.addListener(onStorageChange);
@@ -132,12 +134,14 @@ export default function Popup() {
       chrome.storage.onChanged.removeListener(onStorageChange);
       chrome.tabs.onUpdated.removeListener(onTabUpdated);
     };
-  }, [extension, setToast]);
+  }, [extension]);
 
   const hostname = getHostname(tab?.url);
   const isMeet = hostname === "meet.google.com";
   const tabAddress = isMeet ? tab?.url : hostname;
   const isActive = Boolean(state?.isCapturing);
+  const whisperOverride = isActive ? state?.captureWhisperMode : setupWhisperMode;
+  const whisperEnabled = (whisperOverride ?? state?.whisperMode) !== "off";
   const recordingTabId = isActive ? state?.capturingTabId : null;
   const recordingUrl = recordingTab?.id === recordingTabId ? recordingTab?.url : undefined;
   const roomCode = state?.capturedMeetRoomCode;
@@ -183,19 +187,19 @@ export default function Popup() {
       !lectureId ||
       typeof recordingTabId !== "number" ||
       Boolean(state?.audioFallbackActive) ||
-      state?.whisperMode === "off" ||
+      !whisperEnabled ||
       audioAutoRequestedRef.current === lectureId
     ) {
       return;
     }
     audioAutoRequestedRef.current = lectureId;
     chrome.runtime
-      .sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId })
+      .sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId, lectureId })
       .then((result: { status?: string } | undefined) => {
         if (result?.status !== "active") setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
       })
       .catch(() => setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect."));
-  }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, state?.whisperMode]);
+  }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, whisperEnabled]);
 
   function closeSubjectEditor() {
     setSubjectDraft(null);
@@ -214,7 +218,6 @@ export default function Popup() {
           action: isActive ? "UPDATE_ACTIVE_CAPTURE_SUBJECT" : "CHECK_CAPTURE_SUBJECT",
           subject: cleaned,
           lectureId: state?.activeLectureId,
-          tabTitle: tab?.title,
           confirmedTitle,
         });
         if (result?.status === "duplicate") {
@@ -228,7 +231,6 @@ export default function Popup() {
         setConfirmedSetupTitle(confirmedTitle);
       }
       setSubjectDraft(null);
-      setToast({ message: cleaned ? "Lecture title saved." : "Lecture title cleared.", tone: "success" });
     } catch {
       setError("Could not save the title. Try again.");
     } finally {
@@ -290,6 +292,7 @@ export default function Popup() {
         tabId: tab.id,
         subject: setupSubject.trim(),
         confirmedTitle,
+        captureWhisperMode: setupWhisperMode,
         permissionConfirmed: true,
       });
       if (response?.status === "started" || response?.status === "busy") {
@@ -319,41 +322,40 @@ export default function Popup() {
       if (result?.status !== "shown") throw new Error("Stop confirmation unavailable");
       window.close();
     } catch {
-      setError("Could not open the save confirmation. Use Save & Review in Google Meet.");
+      setError("Could not open the confirmation. Use End Capture in Google Meet.");
     } finally {
       setBusy(false);
     }
   }
 
-  const whisperEnabled = state?.whisperMode !== "off";
   const whisperActive = Boolean(state?.audioFallbackActive);
 
-  async function toggleWhisperAudio() {
+  async function setWhisperAudioEnabled(nextEnabled: boolean) {
     if (busy || whisperBusy) return;
-    const nextEnabled = !whisperEnabled;
     const nextMode = nextEnabled ? "auto" : "off";
     setError("");
+    if (!isActive) {
+      setSetupWhisperMode(nextMode);
+      return;
+    }
     if (!extension) {
-      setState((prev) => ({ ...prev, whisperMode: nextMode, audioFallbackActive: nextEnabled && isActive }));
+      setState((prev) => ({ ...prev, captureWhisperMode: nextMode, audioFallbackActive: nextEnabled }));
       return;
     }
     setWhisperBusy(true);
     try {
-      await chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode: nextMode });
-      setState((prev) => ({ ...prev, whisperMode: nextMode }));
-      if (isActive) {
-        if (nextEnabled && typeof recordingTabId === "number") {
-          audioAutoRequestedRef.current = state?.activeLectureId || null;
-          const res = await chrome.runtime.sendMessage({
-            action: "START_AUDIO_FALLBACK",
-            tabId: recordingTabId,
-            whisperMode: nextMode,
-          });
-          if (res?.status !== "active") {
-            setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
-          }
-        } else if (!nextEnabled) {
-          await chrome.runtime.sendMessage({ action: "STOP_AUDIO_FALLBACK" });
+      const lectureId = state?.activeLectureId;
+      if (nextEnabled && typeof recordingTabId === "number") audioAutoRequestedRef.current = lectureId || null;
+      const result = await chrome.runtime.sendMessage({
+        action: "SET_CAPTURE_WHISPER_MODE",
+        captureWhisperMode: nextMode,
+        lectureId,
+      });
+      if (result?.status !== "ok") throw new Error("Whisper mode update failed");
+      if (nextEnabled && typeof recordingTabId === "number") {
+        const res = await chrome.runtime.sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId, lectureId });
+        if (res?.status !== "active") {
+          setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
         }
       }
     } catch {
@@ -472,7 +474,10 @@ export default function Popup() {
         aria-label="Whisper Audio Backup"
         className={`whisper-switch${whisperEnabled ? " on" : ""}`}
         disabled={busy || whisperBusy}
-        onClick={() => void toggleWhisperAudio()}
+        onClick={() => {
+          if (whisperEnabled) setShowWhisperOffConfirmation(true);
+          else void setWhisperAudioEnabled(true);
+        }}
       >
         <span className="whisper-switch-thumb" aria-hidden="true" />
       </button>
@@ -488,14 +493,6 @@ export default function Popup() {
           <X size={19} aria-hidden="true" />
         </button>
       </header>
-
-      {!isActive && !showingOnboarding && (
-        <BackButton
-          destination={showingPermission ? "Capture Setup" : "Privacy Overview"}
-          onBack={showingPermission ? () => resetPermission(false) : backToOnboarding}
-          disabled={busy}
-        />
-      )}
 
       <div className="popup-mascot">
         <JotMascot mood={mood} />
@@ -536,7 +533,7 @@ export default function Popup() {
               <ExternalLink size={17} aria-hidden="true" /> Dashboard
             </button>
             <button type="button" className="popup-primary" onClick={requestStopCapture} disabled={busy || subjectSaving}>
-              <Square size={15} fill="currentColor" aria-hidden="true" /> Save &amp; Review
+              <Square size={15} fill="currentColor" aria-hidden="true" /> End Capture
             </button>
           </div>
         </section>
@@ -593,6 +590,9 @@ export default function Popup() {
           </div>
           {error && <p className="popup-error" role="alert">{error}</p>}
           <div className="setup-actions permission-actions">
+            <button type="button" className="popup-secondary" disabled={busy} onClick={() => resetPermission(false)}>
+              Back
+            </button>
             <button type="button" className="popup-primary" disabled={!consentChecked || busy || !isMeet || isActive} onClick={() => void startCapture()}>
               <Play size={16} fill="currentColor" aria-hidden="true" /> Start Capture
             </button>
@@ -630,6 +630,9 @@ export default function Popup() {
           {error && <p className="popup-error" role="alert">{error}</p>}
 
           <div className="setup-actions">
+            <button type="button" className="popup-secondary" disabled={busy} onClick={backToOnboarding}>
+              Back
+            </button>
             <button type="button" className="popup-primary" disabled={busy || !isMeet || subjectDraft !== null} onClick={() => resetPermission(true)}>
               Review Permission
             </button>
@@ -644,7 +647,6 @@ export default function Popup() {
             setSetupSubject("");
             setConfirmedSetupTitle(undefined);
             if (subjectDeletion.restoreFocus) closeSubjectEditor();
-            setToast({ message: "Lecture title deleted.", tone: "success" });
           }}
           onClose={() => setSubjectDeletion(null)}
         />
@@ -660,6 +662,17 @@ export default function Popup() {
             else if (subjectConflict.source === "start") void startCapture(subjectConflict.title);
             else void commitSubject(subjectConflict.title);
           }}
+        />
+      )}
+      {showWhisperOffConfirmation && (
+        <ConfirmationDialog
+          title="Turn off Whisper Audio Backup?"
+          description="This capture will rely on Google Meet captions. Speech may be missed if captions are unavailable."
+          mascotMood="thinking"
+          cancelLabel="Keep On"
+          confirmLabel="Turn Off"
+          onConfirm={() => setWhisperAudioEnabled(false)}
+          onClose={() => setShowWhisperOffConfirmation(false)}
         />
       )}
     </main>

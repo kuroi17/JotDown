@@ -5,11 +5,15 @@ import type { AnnotationKind } from "../lectureAnnotations";
 export default function AnnotationEditor({
   kind,
   text,
+  passage,
+  creating = false,
   onSave,
   onClose,
 }: {
   kind: AnnotationKind;
   text: string;
+  passage?: string;
+  creating?: boolean;
   onSave: (text: string) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -41,7 +45,10 @@ export default function AnnotationEditor({
           setSaving(false);
         }}
       >
-        <h2 id={titleId} className="dialog-title">{isNote ? "Edit quick note" : "Edit bookmark note"}</h2>
+        <h2 id={titleId} className="dialog-title">
+          {creating ? (isNote ? "Add Note" : "Add Bookmark") : (isNote ? "Edit quick note" : "Edit bookmark note")}
+        </h2>
+        {passage && <blockquote className="annotation-passage">{passage}</blockquote>}
         <textarea
           className="dialog-field"
           aria-label={isNote ? "Quick note" : "Bookmark note"}
@@ -52,10 +59,12 @@ export default function AnnotationEditor({
           readOnly={saving}
           autoFocus
         />
-        {error && <p className="bookmark-note-error" role="alert">Could not save the note. Try again.</p>}
+        {error && <p className="bookmark-note-error" role="alert">
+          {creating && !isNote ? "Could not save the bookmark. Try again." : "Could not save the note. Try again."}
+        </p>}
         <div className="modal-actions">
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" disabled={saving || !valid}>Save Note</Button>
+          <Button type="submit" disabled={saving || !valid}>{creating && !isNote ? "Save Bookmark" : "Save Note"}</Button>
         </div>
       </form>
     </Modal>

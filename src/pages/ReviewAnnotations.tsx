@@ -1,19 +1,23 @@
 import { RowActionsDropdown } from "../components/DashboardPrimitives";
-import { Bookmark, FileText } from "../components/Icons";
 import { annotationLabel, type AnnotationKind, type SavedAnnotation } from "../lectureAnnotations";
+import type { TranscriptAnnotation } from "./transcriptTiming";
 
-function AnnotationMetadata({ annotation, showSlide = false }: { annotation: SavedAnnotation; showSlide?: boolean }) {
+function AnnotationMetadata({ annotation, detail = "type" }: {
+  annotation: TranscriptAnnotation & { slideNumber?: number };
+  detail?: "type" | "slide";
+}) {
   return (
     <div className="annotation-meta">
-      <span className={`annotation-type annotation-type-${annotation.kind}`}>{annotationLabel[annotation.kind]}</span>
+      {detail === "type" && <span className={`annotation-type annotation-type-${annotation.kind}`}>{annotationLabel[annotation.kind]}</span>}
       {annotation.timestamp ? <time>{annotation.timestamp}</time> : <span>Timestamp unavailable</span>}
-      {showSlide && <span>{annotation.slideNumber == null ? "Slide unavailable" : `Slide ${annotation.slideNumber}`}</span>}
+      {detail === "slide" && <span>{annotation.slideNumber == null ? "Slide unavailable" : `Slide ${annotation.slideNumber}`}</span>}
     </div>
   );
 }
 
 export function SavedLectureAnnotations({
   annotations,
+  kind,
   availableSlides,
   targetKey,
   onGo,
@@ -21,22 +25,23 @@ export function SavedLectureAnnotations({
   onDelete,
 }: {
   annotations: SavedAnnotation[];
+  kind: AnnotationKind;
   availableSlides: ReadonlySet<string>;
   targetKey?: string;
   onGo: (annotation: SavedAnnotation) => void;
   onEdit: (annotation: SavedAnnotation) => void;
   onDelete: (annotation: SavedAnnotation) => void;
 }) {
+  const entries = annotations.filter((annotation) => annotation.kind === kind);
   return (
-    <section className="review-annotations" aria-label="Saved During Lecture">
-      <h3>Saved During Lecture</h3>
-      {annotations.length ? (
-        <ul className="saved-annotation-list" role="list">
-          {annotations.map((annotation) => (
+    <>
+      {entries.length ? (
+        <ul className="saved-annotation-list" role="list" aria-label={kind === "note" ? "Quick Notes" : "Bookmarks"}>
+          {entries.map((annotation) => (
             <li className="saved-annotation" key={annotation.key} data-search-match={targetKey === annotation.key || undefined}>
               <div className="annotation-copy">
-                <AnnotationMetadata annotation={annotation} showSlide />
                 {annotation.text.trim() && <p>{annotation.text}</p>}
+                <AnnotationMetadata annotation={annotation} detail="slide" />
               </div>
               <div className="annotation-actions">
                 <button
@@ -58,52 +63,14 @@ export function SavedLectureAnnotations({
           ))}
         </ul>
       ) : (
-        <p className="annotations-empty">No saved Quick Notes or Bookmarks for this lecture.</p>
+        <p className="annotations-empty">{kind === "note" ? "No quick notes for this lecture yet." : "No bookmarks for this lecture yet."}</p>
       )}
-    </section>
-  );
-}
-
-export function TranscriptAnnotationIndicators({
-  annotations,
-  expanded,
-  onToggle,
-}: {
-  annotations: SavedAnnotation[];
-  expanded?: AnnotationKind;
-  onToggle: (kind: AnnotationKind) => void;
-}) {
-  const notes = annotations.filter(({ kind }) => kind === "note").length;
-  return (
-    <div className="transcript-annotation-indicators">
-      {([
-        { kind: "note", count: notes, icon: FileText },
-        { kind: "bookmark", count: annotations.length - notes, icon: Bookmark },
-      ] as const).map(({ kind, count, icon: Icon }) => {
-        if (!count) return null;
-        const open = expanded === kind;
-        const label = `${open ? "Hide" : "Show"} ${count > 1 ? `${count} ` : ""}${annotationLabel[kind]}${count > 1 ? "s" : ""}`;
-        return (
-          <button
-            key={kind}
-            type="button"
-            className="transcript-annotation-toggle"
-            aria-label={label}
-            title={label}
-            aria-expanded={open}
-            onClick={() => onToggle(kind)}
-          >
-            <Icon size={13} aria-hidden="true" />
-            {count > 1 && <span>{count}</span>}
-          </button>
-        );
-      })}
-    </div>
+    </>
   );
 }
 
 export function AnnotationPreviews({ annotations, targetKey }: {
-  annotations: SavedAnnotation[];
+  annotations: TranscriptAnnotation[];
   targetKey?: string;
 }) {
   return (

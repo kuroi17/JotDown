@@ -8,6 +8,13 @@
     let localTabAudioChunks = [];
     let localTabAudioSlideId = null;
     let localTabAudioStartedAt = 0;
+    let localTabAudioPausedAt = null;
+    let localTabAudioPausedMs = 0;
+
+    function localAudioDuration() {
+      return Math.max(1, Math.round(((localTabAudioPausedAt ?? Date.now()) -
+        localTabAudioStartedAt - localTabAudioPausedMs) / 1000));
+    }
 
     function pickLocalAudioMime() {
       if (typeof MediaRecorder === "undefined") return "audio/webm";
@@ -58,6 +65,8 @@
       localTabAudioChunks = chunks;
       localTabAudioSlideId = slideId || deps.getActiveSlideId();
       localTabAudioStartedAt = Date.now();
+      localTabAudioPausedAt = null;
+      localTabAudioPausedMs = 0;
       try {
         const audioOnlyStream = new MediaStream(audioTracks);
         const recorder = mimeType
@@ -84,7 +93,7 @@
       }
       const chunksRef = localTabAudioChunks;
       const mime = recorder.mimeType || "audio/webm";
-      const dur = Math.max(1, Math.round((Date.now() - localTabAudioStartedAt) / 1000));
+      const dur = localAudioDuration();
       localTabMediaRecorder = null;
       localTabAudioChunks = [];
       recorder.onstop = () => {
@@ -105,7 +114,7 @@
       const chunksRef = localTabAudioChunks;
       const slideId = localTabAudioSlideId || deps.getActiveSlideId();
       const lectureId = deps.getActiveLectureId();
-      const dur = Math.max(1, Math.round((Date.now() - localTabAudioStartedAt) / 1000));
+      const dur = localAudioDuration();
       localTabMediaRecorder = null;
       localTabAudioChunks = [];
       localTabAudioSlideId = null;
@@ -181,8 +190,11 @@
     function setPaused(paused) {
       if (paused && localTabMediaRecorder?.state === "recording") {
         localTabMediaRecorder.pause();
+        localTabAudioPausedAt = Date.now();
       } else if (!paused && localTabMediaRecorder?.state === "paused") {
         localTabMediaRecorder.resume();
+        if (localTabAudioPausedAt !== null) localTabAudioPausedMs += Date.now() - localTabAudioPausedAt;
+        localTabAudioPausedAt = null;
       } else if (!paused && localTabAudioStream && !localTabMediaRecorder) {
         startLocalRecorderSegment(deps.getActiveSlideId());
       }

@@ -1,0 +1,67 @@
+.transcript-list {
+  --transcript-timestamp-width: 60px;
+  --transcript-column-gap: 8px;
+}
+
+.transcript-line {
+  display: grid;
+  grid-template-columns: var(--transcript-timestamp-width) minmax(0, 1fr);
+  column-gap: var(--transcript-column-gap);
+  align-items: baseline;
+}
+
+.transcript-line > time {
+  grid-column: 1;
+  justify-self: start;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.transcript-copy {
+  grid-column: 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-copy [data-transcript-text] {
+  display: block;
+  white-space: pre-line;
+}
+
+.transcript-list[data-hide-timestamps] .transcript-line {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.transcript-list[data-hide-timestamps] .transcript-copy {
+  grid-column: 1;
+}
+
+.transcript-annotation-row {
+  padding: 4px var(--transcript-row-inset, 0) 8px;
+}
+
+.transcript-list .annotation-previews {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript-list .annotation-previews li {
+  padding: 8px 10px;
+  border-inline-start: 2px solid #ded3f7;
+  border-radius: 6px;
+  background: #f7f2ff;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 72px;
+}
+
+.transcript-list .annotation-previews [data-annotation-target] {
+  border-inline-start-color: #7a55dc;
+  background: #f1eaff;
+}
+
+.transcript-list .unlinked-annotations h3 {
+  margin-block-end: 6px;
+}

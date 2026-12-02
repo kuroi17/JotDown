@@ -117,12 +117,12 @@ export default function ListenMode({ lecture, slideId, onSlideChange }: {
     if (next >= 0) setPosition({ section: next, chunk: 0 });
   }, [slideId, sections, position.section]);
   useEffect(() => {
-    const box = reader.current;
+    const box = reader.current?.closest<HTMLElement>(".review-notes-content");
     const active = current.current;
     if (!scroll || !box || !active) return;
     const bounds = box.getBoundingClientRect();
     const row = active.getBoundingClientRect();
-    if (row.top < bounds.top) box.scrollTop += row.top - bounds.top;
+    if (row.top < bounds.top || row.height >= bounds.height) box.scrollTop += row.top - bounds.top;
     else if (row.bottom > bounds.bottom) box.scrollTop += row.bottom - bounds.bottom;
   }, [position, source, scroll]);
   useEffect(() => {

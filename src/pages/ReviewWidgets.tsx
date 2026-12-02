@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
-import { ChevronDown, RotateCcw, X } from "../components/Icons";
-import { Button, ControlGroup, CustomSelect, presets } from "../components/DashboardPrimitives";
-import { defaultAppearance, type Appearance } from "../data";
+import { useEffect, useRef, type CSSProperties } from "react";
+import { ChevronDown, RotateCcw, Trash2, X } from "../components/Icons";
+import { Button, ControlGroup, CustomSelect, PersonalNotesToolbar, presets } from "../components/DashboardPrimitives";
+import { defaultAppearance, type Appearance, type Slide } from "../data";
 
 export function EditableNote({
   syncKey,
@@ -52,6 +52,35 @@ export function EditableNote({
         onChange(normalized);
       }}
     />
+  );
+}
+
+export function StudyNotesEditor({ slide, className, style, searchMatch, onChange, onSave, onClear }: {
+  slide: Slide;
+  className: string;
+  style: CSSProperties;
+  searchMatch?: boolean;
+  onChange: (html: string) => void;
+  onSave: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="review-study-notes">
+      <PersonalNotesToolbar />
+      <div className={className} style={style} data-search-match={searchMatch || undefined}>
+        <EditableNote
+          syncKey={`${slide.id}:personal`}
+          html={slide.personal}
+          placeholder="Write a summary, reflection, or question…"
+          ariaLabel="Editable study notes"
+          onChange={onChange}
+        />
+      </div>
+      <div className="notes-actions">
+        <Button onClick={onSave}>Save note</Button>
+        <Button variant="ghost" icon={Trash2} onClick={onClear}>Clear</Button>
+      </div>
+    </div>
   );
 }
 

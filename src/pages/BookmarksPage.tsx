@@ -8,7 +8,7 @@ import {
 import AnnotationEditor from "../components/AnnotationEditor";
 import { ArrowRight, Bookmark, Search, X } from "../components/Icons";
 import type { Bookmark as BookmarkType, Lecture } from "../data";
-import { bookmarkAnnotationKey, timestampSeconds } from "../lectureAnnotations";
+import { annotationReviewTarget, bookmarkAnnotationKey, timestampSeconds } from "../lectureAnnotations";
 import type { ReviewTarget } from "./ReviewPage";
 
 function bookmarkDate(bookmark: BookmarkType, lecture: Lecture) {
@@ -113,14 +113,17 @@ export function BookmarksPage({
                 onClick={() => onOpen(
                   lecture.id,
                   slide?.id,
-                  slide && { tab: "raw", annotationKey: bookmarkAnnotationKey(bookmark.id) },
+                  slide && annotationReviewTarget(bookmarkAnnotationKey(bookmark.id), bookmark.highlight),
                 )}
               >
                 <span className="bookmark-mark" aria-hidden="true"><Bookmark size={17} /></span>
                 <span className="bookmark-copy">
                   <span className="sr-only">Open bookmark </span>
                   {bookmark.note?.trim() ? (
-                    <span className="bookmark-note">{bookmark.note}</span>
+                    <>
+                      <span className="bookmark-note">{bookmark.note}</span>
+                      {bookmark.highlight && <span className="bookmark-excerpt">{bookmark.highlight.text}</span>}
+                    </>
                   ) : (
                     <>
                       <span className="bookmark-title">{bookmark.title}</span>
@@ -169,6 +172,7 @@ export function BookmarksPage({
         <AnnotationEditor
           kind="bookmark"
           text={editingBookmark.note ?? ""}
+          passage={editingBookmark.highlight?.text}
           onSave={(text) => onSaveNote(editingBookmark.id, text)}
           onClose={() => setEditingBookmark(null)}
         />

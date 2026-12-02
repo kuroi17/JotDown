@@ -272,10 +272,6 @@
     return `${label} ${text}`.replace(/\s+/g, " ").trim();
   }
 
-  function isReasonableControlSize(rect) {
-    return rect.width >= 20 && rect.width <= 480 && rect.height >= 18 && rect.height <= 96;
-  }
-
   function isExplicitTurnOnCaptionsButton(btn, doc) {
     if (btn.closest("#jotdown-overlay-root")) return false;
     const text = getVisibleElementText(btn);
@@ -322,89 +318,6 @@
     return false;
   }
 
-  function findExplicitTurnOnCaptionsControl(doc) {
-    const semanticSelector =
-      'button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="switch"]';
-
-    function pickBestMatching(selector) {
-      const candidates = Array.from(doc.querySelectorAll(selector));
-      let best = null;
-      let bestArea = Infinity;
-      for (const el of candidates) {
-        if (el.closest("#jotdown-overlay-root")) continue;
-        if (!isElementVisiblyRendered(el, doc)) continue;
-        const rect = el.getBoundingClientRect();
-        if (!isReasonableControlSize(rect)) continue;
-        if (!isExplicitTurnOnCaptionsButton(el, doc)) continue;
-        const area = rect.width * rect.height;
-        if (area < bestArea) {
-          best = el;
-          bestArea = area;
-        }
-      }
-      return best;
-    }
-
-    const semanticBest = pickBestMatching(semanticSelector);
-    if (semanticBest) return semanticBest;
-
-    const wizBest = pickBestMatching('[jsaction], [tabindex="0"]');
-    if (wizBest) {
-      const outerSemantic = wizBest.closest(semanticSelector);
-      if (outerSemantic && isElementVisiblyRendered(outerSemantic, doc) && isReasonableControlSize(outerSemantic.getBoundingClientRect())) {
-        return outerSemantic;
-      }
-      return wizBest;
-    }
-
-    try {
-      const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const t = (node.nodeValue || "").replace(/\s+/g, " ").trim().toLowerCase();
-        if (
-          t === "turn on captions" ||
-          t === "turn on live captions" ||
-          t === "show captions" ||
-          t === "enable captions" ||
-          t === "i-on ang mga caption"
-        ) {
-          const parent = node.parentElement;
-          if (!parent || parent.closest("#jotdown-overlay-root")) continue;
-          if (!isElementVisiblyRendered(parent, doc)) continue;
-
-          const semanticAncestor = parent.closest(semanticSelector);
-          if (
-            semanticAncestor &&
-            !semanticAncestor.closest("#jotdown-overlay-root") &&
-            isElementVisiblyRendered(semanticAncestor, doc) &&
-            isReasonableControlSize(semanticAncestor.getBoundingClientRect())
-          ) {
-            return semanticAncestor;
-          }
-
-          let el = parent;
-          while (el && el !== doc.body) {
-            const rect = el.getBoundingClientRect();
-            const isInteractive =
-              el.tagName === "BUTTON" ||
-              el.hasAttribute("role") ||
-              el.hasAttribute("jsaction") ||
-              el.tabIndex >= 0;
-            if (isInteractive && isElementVisiblyRendered(el, doc) && isReasonableControlSize(rect)) {
-              return el;
-            }
-            el = el.parentElement;
-          }
-          return parent;
-        }
-      }
-    } catch {
-      // Ignore TreeWalker errors
-    }
-    return null;
-  }
-
   function isMeetCaptionToggleButton(btn, doc) {
     if (btn.closest("#jotdown-overlay-root")) return false;
     const label = getAccessibleButtonLabel(btn, doc);
@@ -421,6 +334,42 @@
       return true;
     }
     return false;
+  }
+
+  function getMeetCaptionControls() {
+    const docs = getActiveDocuments();
+    let availableMenu = null;
+    const selector = 'button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"], [jsaction][tabindex="0"]';
+    for (const doc of docs) {
+      const states = new Set();
+      let action = null;
+      let menu = null;
+      for (const button of doc.querySelectorAll(selector)) {
+        if (typeof button.click !== "function" || button.matches(':disabled, [aria-disabled="true"]') ||
+            !isElementVisiblyRendered(button, doc)) continue;
+        const turnOn = isExplicitTurnOnCaptionsButton(button, doc);
+        const turnOff = isExplicitTurnOffCaptionsButton(button, doc);
+        if (turnOn && turnOff) continue;
+        const isToggle = isMeetCaptionToggleButton(button, doc);
+        if (!turnOn && !turnOff && !isToggle) continue;
+
+        const pressed = button.getAttribute("aria-pressed") ?? button.getAttribute("aria-checked");
+        const opensMenu = isToggle && (
+          button.hasAttribute("aria-expanded") ||
+          ["true", "menu", "dialog"].includes(button.getAttribute("aria-haspopup"))
+        );
+        if (opensMenu && !menu) menu = button;
+        const enabled = !opensMenu && (turnOn || turnOff) ? turnOff :
+          pressed === "true" ? true : pressed === "false" ? false : null;
+        if (enabled === null) continue;
+        states.add(enabled);
+        if (!opensMenu && (!action || turnOn || turnOff)) action = button;
+      }
+      if (states.size === 1) return { enabled: states.has(true), action, menu };
+      if (states.size > 1) return { enabled: null, action: null, menu };
+      availableMenu ??= menu;
+    }
+    return { enabled: isMeetCaptionsRegionVisible(docs) ? true : null, action: null, menu: availableMenu };
   }
 
   function dispatchRealButtonClick(btn, options = {}) {
@@ -469,18 +418,6 @@
       // Fall back directly to native click
     }
     target.click?.();
-  }
-
-  function isEditableElementFocused() {
-    const active = document.activeElement;
-    if (!active) return false;
-    const tag = active.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      Boolean(active.isContentEditable)
-    );
   }
 
   function outermostCaptionElements(elements) {
@@ -780,13 +717,11 @@
     isExcludedCaptionControl,
     getVisibleElementText,
     getButtonCombinedText,
-    isReasonableControlSize,
     isExplicitTurnOnCaptionsButton,
     isExplicitTurnOffCaptionsButton,
-    findExplicitTurnOnCaptionsControl,
     isMeetCaptionToggleButton,
+    getMeetCaptionControls,
     dispatchRealButtonClick,
-    isEditableElementFocused,
     extractCaptionEntries,
     normalizeWord,
     wordsMatch,

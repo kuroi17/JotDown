@@ -2,24 +2,36 @@ import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, CustomSelect, cx, FolderActionsDropdown, formatDate, Modal } from "../components/DashboardPrimitives";
 import {
   Archive,
+  BarChart,
+  Bookmark,
   BookOpen,
+  CalendarDays,
   Check,
+  ChevronDown,
+  Clipboard,
+  Code,
   Database,
+  Edit3,
   Eye,
+  FileText,
   Folder,
   FolderOpen,
+  Globe,
   GraduationCap,
+  Image,
   LayoutDashboard,
+  MessageSquareText,
   MonitorPlay,
   Palette,
-  Plus,
+  Rocket,
   RotateCcw,
   Search,
   Sparkles,
+  Target,
   WandSparkles,
   X,
 } from "../components/Icons";
-import { seedFolders, type Lecture, type LibraryFolder } from "../data";
+import type { Lecture, LibraryFolder } from "../data";
 
 export const folderColors = [
   { name: "JotDown Violet", value: "#6247F5" },
@@ -32,7 +44,7 @@ export const folderColors = [
   { name: "Lavender", value: "#9A83E8" },
 ];
 
-export const folderIcons = [
+const primaryFolderIcons = [
   { id: "folder", label: "Folder", icon: Folder },
   { id: "code", label: "Web", icon: MonitorPlay },
   { id: "layout", label: "Design", icon: LayoutDashboard },
@@ -40,8 +52,26 @@ export const folderIcons = [
   { id: "study", label: "Study", icon: GraduationCap },
   { id: "notes", label: "Notes", icon: BookOpen },
   { id: "archive", label: "Archive", icon: Archive },
-  { id: "spark", label: "Important", icon: Sparkles },
 ];
+
+const importantFolderIcon = { id: "spark", label: "Important", icon: Sparkles };
+
+const additionalFolderIcons = [
+  { id: "document", label: "Documents", icon: FileText },
+  { id: "bookmark", label: "Bookmarks", icon: Bookmark },
+  { id: "calendar", label: "Schedule", icon: CalendarDays },
+  { id: "checklist", label: "Checklist", icon: Clipboard },
+  { id: "discussion", label: "Discussion", icon: MessageSquareText },
+  { id: "writing", label: "Writing", icon: Edit3 },
+  { id: "programming", label: "Programming", icon: Code },
+  { id: "charts", label: "Data and Charts", icon: BarChart },
+  { id: "languages", label: "Languages", icon: Globe },
+  { id: "goals", label: "Goals", icon: Target },
+  { id: "projects", label: "Projects", icon: Rocket },
+  { id: "media", label: "Media", icon: Image },
+];
+
+export const folderIcons = [...primaryFolderIcons, importantFolderIcon, ...additionalFolderIcons];
 
 export function FolderGlyph({ name, size = 20 }: { name: string; size?: number }) {
   const Icon = folderIcons.find((item) => item.id === name)?.icon || Folder;
@@ -136,8 +166,8 @@ export function FolderCard({
         disabled={preview}
         aria-label={`Open ${folder.name || "folder"} folder`}
       >
-        <span className="folder-tab">
-          <FolderGlyph name={folder.icon} size={17} />
+        <span className="folder-tab" aria-hidden="true">
+          {!preview && <FolderGlyph name={folder.icon} size={17} />}
         </span>
         <span className="folder-papers" aria-hidden="true">
           <i />
@@ -188,22 +218,38 @@ export function FolderEditorModal({
   onClose: () => void;
   onSave: (folder: LibraryFolder) => void;
 }) {
-  const defaults = seedFolders.find((item) => item.id === folder.id);
+  const iconPickerId = useId();
+  const [iconsExpanded, setIconsExpanded] = useState(() =>
+    additionalFolderIcons.some((option) => option.id === folder.icon),
+  );
+  const renderIconOption = ({ id, label, icon: Icon }: (typeof folderIcons)[number]) => (
+    <button
+      key={id}
+      type="button"
+      onClick={() => onChange({ ...folder, icon: id })}
+      title={label}
+      aria-label={label}
+      aria-pressed={folder.icon === id}
+    >
+      <Icon size={18} aria-hidden="true" />
+    </button>
+  );
+
   return (
-    <Modal onClose={onClose} width="800px">
+    <Modal onClose={onClose} width="1000px">
       <div className="folder-editor">
         <div className="folder-editor-head">
-          <span className="modal-icon">
-            {mode === "create" ? <Plus size={23} /> : <WandSparkles size={23} />}
-          </span>
-          <div>
-            <h2>{mode === "create" ? "Create New Folder" : "Customize Appearance"}</h2>
-            <p>
-              {mode === "create"
-                ? "Create a flexible collection for any subject, exam, or research topic."
-                : "Make this folder easy to recognize without changing its lecture contents."}
-            </p>
-          </div>
+          {mode === "create" ? (
+            <h2>Create New Folder</h2>
+          ) : (
+            <>
+              <span className="modal-icon"><WandSparkles size={23} /></span>
+              <div>
+                <h2>Customize Appearance</h2>
+                <p>Make this folder easy to recognize without changing its lecture contents.</p>
+              </div>
+            </>
+          )}
         </div>
         <div className="folder-editor-grid">
           <div className="folder-form">
@@ -255,22 +301,38 @@ export function FolderEditorModal({
             <fieldset>
               <legend>Folder Icon</legend>
               <div className="folder-icon-picker">
-                {folderIcons.map((option) => (
+                {primaryFolderIcons.map(renderIconOption)}
+                <div className="folder-icon-trigger-group">
+                  {renderIconOption(importantFolderIcon)}
                   <button
-                    key={option.id}
-                    className={folder.icon === option.id ? "active" : ""}
-                    onClick={() => onChange({ ...folder, icon: option.id })}
-                    title={option.label}
-                    aria-label={option.label}
+                    type="button"
+                    className="folder-icon-toggle"
+                    aria-controls={iconPickerId}
+                    aria-expanded={iconsExpanded}
+                    onClick={() => setIconsExpanded((expanded) => !expanded)}
                   >
-                    <option.icon size={18} />
+                    {iconsExpanded ? "Show Less" : "See More"}
+                    <ChevronDown size={14} aria-hidden="true" />
                   </button>
-                ))}
+                </div>
+              </div>
+              <div
+                id={iconPickerId}
+                className={cx("folder-icon-disclosure", iconsExpanded && "is-expanded")}
+                inert={!iconsExpanded}
+                role="group"
+                aria-label="Additional folder icons"
+              >
+                <div className="folder-icon-disclosure-content">
+                  <div className="folder-icon-picker folder-icon-grid">
+                    {additionalFolderIcons.map(renderIconOption)}
+                  </div>
+                </div>
               </div>
             </fieldset>
           </div>
           <div className="folder-live-preview">
-            <p className="preview-label">Live folder preview</p>
+            <p className="folder-preview-label">Live folder preview</p>
             <FolderCard
               folder={folder}
               lectures={[{ id: "p1" } as Lecture, { id: "p2" } as Lecture, { id: "p3" } as Lecture]}
@@ -286,13 +348,7 @@ export function FolderEditorModal({
             <Button
               variant="ghost"
               icon={RotateCcw}
-              onClick={() =>
-                onChange(
-                  defaults
-                    ? { ...folder, ...defaults }
-                    : { ...folder, color: folderColors[0].value, icon: "folder", description: "" },
-                )
-              }
+              onClick={() => onChange({ ...folder, color: folderColors[0].value, icon: "folder", description: "" })}
             >
               Restore Default Appearance
             </Button>

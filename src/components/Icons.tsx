@@ -3,6 +3,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   BackpackIcon,
+  BarChartIcon,
   BellIcon,
   BlendingModeIcon,
   BookmarkFilledIcon,
@@ -11,6 +12,7 @@ import {
   ChatBubbleIcon,
   CheckCircledIcon,
   CheckIcon,
+  ClipboardIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -29,7 +31,9 @@ import {
   FontBoldIcon,
   FontItalicIcon,
   GearIcon,
+  GlobeIcon,
   HamburgerMenuIcon,
+  ImageIcon,
   InfoCircledIcon,
   LayersIcon,
   Link2Icon,
@@ -47,7 +51,9 @@ import {
   QuestionMarkCircledIcon,
   ReaderIcon,
   ResetIcon,
+  RocketIcon,
   SquareIcon,
+  TargetIcon,
   TrashIcon,
   UploadIcon,
 } from "@radix-ui/react-icons";
@@ -171,5 +177,12 @@ export const Copy = rIcon(CopyIcon);
 export const Printer = rIcon(DownloadIcon);
 export const CloudOff = rIcon(Cross2Icon);
 export const Highlighter = rIcon(Pencil2Icon);
+export const BarChart = rIcon(BarChartIcon);
+export const Clipboard = rIcon(ClipboardIcon);
+export const Code = rIcon(CodeIcon);
+export const Globe = rIcon(GlobeIcon);
+export const Image = rIcon(ImageIcon);
+export const Rocket = rIcon(RocketIcon);
+export const Target = rIcon(TargetIcon);
 export const Folder = rIcon(FolderIconSvg);
 export const FolderOpen = rIcon(FolderIconSvg);
