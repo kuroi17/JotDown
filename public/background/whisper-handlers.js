@@ -242,6 +242,13 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
     return { matched: true, async: true };
   }
 
+  if (message.action === "STOP_AUDIO_FALLBACK") {
+    stopOffscreenDocument()
+      .then(() => sendResponse({ status: "stopped" }))
+      .catch(() => sendResponse({ status: "error" }));
+    return { matched: true, async: true };
+  }
+
   if (message.action === "PAUSE_CAPTURE") {
     chrome.runtime.sendMessage({ action: "OFFSCREEN_PAUSE" }).catch(() => {});
     sendResponse({ status: "paused" });

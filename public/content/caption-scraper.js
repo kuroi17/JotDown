@@ -36,9 +36,13 @@
     let captionScanInterval = null;
     let captionScanThrottleTimer = null;
     let captionHintTimeout = null;
+    let captionToastTimeout = null;
     let captionRetryTimers = [];
+    let captionLanguageTimers = [];
     let captionMountObserver = null;
     let hasDetectedCaptions = false;
+    let hasAutoSelectedLanguage = false;
+    let captionsHidden = true;
     const captionStyles = new Map();
     let captionSeq = 0;
     const captionNodeState = new WeakMap();
@@ -46,6 +50,13 @@
     let lastCommittedKey = "";
     let lastCaptionHotkeyAt = 0;
     let pendingSlideHold = false;
+
+    function clearCaptionLanguageTimers() {
+      for (const id of captionLanguageTimers) {
+        window.clearTimeout(id);
+      }
+      captionLanguageTimers = [];
+    }
 
     function clearCaptionRetryTimers() {
       for (const id of captionRetryTimers) {
@@ -57,6 +68,182 @@
           captionMountObserver.disconnect();
         } catch {}
         captionMountObserver = null;
+      }
+    }
+
+    function findFilipinoOption(doc) {
+      const options = doc.querySelectorAll(
+        '[role="option"], [role="menuitemradio"], [role="menuitem"], li',
+      );
+      let fallback = null;
+      for (const opt of options) {
+        if (opt.closest("#jotdown-overlay-root")) continue;
+        const style = doc.defaultView?.getComputedStyle?.(opt);
+        if (style && (style.display === "none" || style.visibility === "hidden")) continue;
+        const txt = (opt.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (!txt || txt.length > 48) continue;
+        if (txt === "filipino (philippines)" || txt.startsWith("filipino (philippines)")) {
+          return opt;
+        }
+        if (!fallback && (txt === "filipino" || txt.startsWith("filipino ("))) {
+          fallback = opt;
+        }
+      }
+      return fallback;
+    }
+
+    function findCaptionLanguageTrigger(doc) {
+      const scopes = Array.from(
+        doc.querySelectorAll(
+          MEET_CAPTION_REGIONS + ", " + MEET_CAPTION_CONTAINERS + ", .gPfPb",
+        ),
+      );
+      const seen = new Set();
+      const candidates = [];
+      for (const scope of scopes) {
+        if (scope.closest("#jotdown-overlay-root")) continue;
+        for (const el of scope.querySelectorAll(
+          'select, [role="combobox"], button[aria-haspopup="listbox"], button[aria-haspopup="menu"], button[aria-label*="language" i], [role="button"][aria-label*="language" i]',
+        )) {
+          if (el.closest("#jotdown-overlay-root") || seen.has(el)) continue;
+          seen.add(el);
+          candidates.push(el);
+        }
+      }
+      for (const el of doc.querySelectorAll(
+        'select[aria-label*="language" i], [role="combobox"][aria-label*="language" i], button[aria-label*="caption language" i], button[aria-label*="spoken language" i]',
+      )) {
+        if (el.closest("#jotdown-overlay-root") || seen.has(el)) continue;
+        seen.add(el);
+        candidates.push(el);
+      }
+
+      for (const el of candidates) {
+        const style = doc.defaultView?.getComputedStyle?.(el);
+        if (style && style.display === "none") continue;
+        const label = (
+          (el.getAttribute("aria-label") || "") +
+          " " +
+          (el.textContent || "")
+        )
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
+        if (label.includes("translate") && !label.includes("spoken")) continue;
+        return el;
+      }
+      return null;
+    }
+
+    async function ensureFilipinoCaptionLanguage() {
+      if (!isMeetPage() || !deps.isCapturing() || hasAutoSelectedLanguage) return false;
+      const docs = getActiveDocuments();
+
+      for (const doc of docs) {
+        // Case 1: Language option already rendered in an open listbox
+        const existingOpt = findFilipinoOption(doc);
+        if (existingOpt) {
+          if (existingOpt.getAttribute("aria-selected") !== "true") {
+            existingOpt.click();
+          }
+          hasAutoSelectedLanguage = true;
+          return true;
+        }
+
+        const trigger = findCaptionLanguageTrigger(doc);
+        if (!trigger) continue;
+
+        if (trigger.tagName === "SELECT") {
+          const opts = Array.from(trigger.options || []);
+          const current = opts[trigger.selectedIndex];
+          if (current && /\bfilipino\b/i.test(current.text || "")) {
+            hasAutoSelectedLanguage = true;
+            return true;
+          }
+          const target =
+            opts.find((o) => /filipino\s*\(philippines\)/i.test(o.text || "")) ||
+            opts.find((o) => /\bfilipino\b/i.test(o.text || ""));
+          if (target) {
+            trigger.value = target.value;
+            trigger.dispatchEvent(new Event("change", { bubbles: true }));
+            hasAutoSelectedLanguage = true;
+            return true;
+          }
+          continue;
+        }
+
+        const currentText = (
+          (trigger.textContent || "") +
+          " " +
+          (trigger.getAttribute("aria-label") || "")
+        ).toLowerCase();
+        if (/\bfilipino\b|\btagalog\b/.test(currentText)) {
+          hasAutoSelectedLanguage = true;
+          return true;
+        }
+
+        // Open the language picker combobox and select Filipino (Philippines)
+        try {
+          trigger.click();
+        } catch {
+          continue;
+        }
+
+        const selected = await new Promise((resolve) => {
+          let attempts = 0;
+          const poll = () => {
+            if (!deps.isCapturing()) {
+              resolve(false);
+              return;
+            }
+            const opt = findFilipinoOption(doc);
+            if (opt) {
+              opt.click();
+              resolve(true);
+              return;
+            }
+            attempts++;
+            if (attempts >= 8) {
+              resolve(false);
+              return;
+            }
+            const tid = window.setTimeout(poll, 70);
+            captionLanguageTimers.push(tid);
+          };
+          const tid = window.setTimeout(poll, 70);
+          captionLanguageTimers.push(tid);
+        });
+
+        if (selected) {
+          hasAutoSelectedLanguage = true;
+          return true;
+        }
+
+        // Close the menu cleanly if Filipino wasn't found so no stray popup remains
+        try {
+          (doc.activeElement || doc.body || doc.documentElement).dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              code: "Escape",
+              keyCode: 27,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        } catch {}
+      }
+      return false;
+    }
+
+    function scheduleFilipinoLanguageSelect() {
+      if (!isMeetPage() || !deps.isCapturing() || hasAutoSelectedLanguage) return;
+      clearCaptionLanguageTimers();
+      for (const delay of [650, 2400]) {
+        const tid = window.setTimeout(() => {
+          if (!deps.isCapturing() || hasAutoSelectedLanguage) return;
+          void ensureFilipinoCaptionLanguage();
+        }, delay);
+        captionLanguageTimers.push(tid);
       }
     }
 
@@ -145,6 +332,7 @@
       function tryHotkeyFallback() {
         if (!stillAllowed()) return false;
         if (Date.now() - lastCaptionHotkeyAt < 8000) return false;
+        if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
         const docs = getActiveDocuments();
         if (isCaptionConfirmedOn(docs)) return true;
         if (isEditableElementFocused()) return false;
@@ -275,9 +463,12 @@
       }
 
       const initialDocs = getActiveDocuments();
-      if (isCaptionConfirmedOn(initialDocs)) return;
+      if (isCaptionConfirmedOn(initialDocs)) {
+        scheduleFilipinoLanguageSelect();
+        return;
+      }
 
-      // Layer 1 (t = 0ms): Instant zero-UI-flash 'c' shortcut when not typing in an input
+      // Layer 1 (t = 0ms): Instant zero-UI-flash 'c' shortcut when Meet has focus and user isn't typing
       const firedShortcut = tryHotkeyFallback();
 
       // Layer 2 (t = 280ms if shortcut was attempted, else immediate): Exact live-verified 2026 Meet UI click flow
@@ -286,9 +477,12 @@
           if (!stillAllowed()) return;
           if (isCaptionConfirmedOn(getActiveDocuments())) {
             clearCaptionRetryTimers();
+            scheduleFilipinoLanguageSelect();
             return;
           }
-          void runMeetUiClickFlow();
+          void runMeetUiClickFlow().then((ok) => {
+            if (ok) scheduleFilipinoLanguageSelect();
+          });
         },
         firedShortcut ? 280 : 0,
       );
@@ -299,9 +493,12 @@
         if (!stillAllowed()) return;
         if (isCaptionConfirmedOn(getActiveDocuments())) {
           clearCaptionRetryTimers();
+          scheduleFilipinoLanguageSelect();
           return;
         }
-        void runMeetUiClickFlow();
+        void runMeetUiClickFlow().then((ok) => {
+          if (ok) scheduleFilipinoLanguageSelect();
+        });
       }, 2800);
       captionRetryTimers.push(t2);
     }
@@ -678,9 +875,21 @@
     function startCaptionScraper() {
       stopCaptionScraper();
       hasDetectedCaptions = false;
+      hasAutoSelectedLanguage = false;
+      captionsHidden = true;
 
       maskMeetCaptions(document);
       ensureMeetCaptionsEnabled();
+      if (isMeetPage()) {
+        captionToastTimeout = window.setTimeout(() => {
+          captionToastTimeout = null;
+          if (deps.isCapturing() && captionsHidden) {
+            deps.showToast(
+              "Meet captions are hidden by JotDown. Click CC on the pill to show or hide.",
+            );
+          }
+        }, 450);
+      }
 
       captionObserver = new MutationObserver(() => {
         if (deps.isCapturing()) {
@@ -747,7 +956,7 @@
     }
 
     function maskMeetCaptions(doc) {
-      if (!isMeetPage()) return;
+      if (!isMeetPage() || !captionsHidden) return;
       for (const [region, properties] of captionStyles) {
         if (!region.isConnected) restoreCaptionRegion(region, properties);
       }
@@ -791,9 +1000,26 @@
       }
     }
 
+    function setCaptionsHidden(nextHidden) {
+      captionsHidden = Boolean(nextHidden);
+      if (captionsHidden) {
+        for (const doc of getActiveDocuments()) {
+          maskMeetCaptions(doc);
+        }
+      } else {
+        restoreCaptionVisibility();
+      }
+      return captionsHidden;
+    }
+
     function stopCaptionScraper() {
       flushAllPendingCaptions();
       clearCaptionRetryTimers();
+      clearCaptionLanguageTimers();
+      if (captionToastTimeout !== null) {
+        window.clearTimeout(captionToastTimeout);
+        captionToastTimeout = null;
+      }
       if (captionScanThrottleTimer !== null) {
         window.clearTimeout(captionScanThrottleTimer);
         captionScanThrottleTimer = null;
@@ -842,6 +1068,9 @@
 
     return {
       ensureMeetCaptionsEnabled,
+      ensureFilipinoCaptionLanguage,
+      setCaptionsHidden,
+      areCaptionsHidden: () => captionsHidden,
       advanceCaptionSlideBoundary,
       flushAllPendingCaptions,
       setSlideTransitionHold,

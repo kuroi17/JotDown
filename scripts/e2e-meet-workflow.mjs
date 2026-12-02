@@ -640,8 +640,16 @@ async function runSimulatedE2E() {
     assert.equal(await previewButton.getAttribute("aria-expanded"), "false");
     assert.deepEqual(
       await toolbar.locator(".btn-group button").evaluateAll((buttons) => buttons.map((button) => button.id)),
-      ["btn-live-preview", "btn-quick-note", "btn-bookmark", "btn-pause-toggle", "btn-stop"],
+      ["btn-live-preview", "btn-quick-note", "btn-bookmark", "btn-captions-toggle", "btn-pause-toggle", "btn-stop"],
     );
+    const captionsToggle = toolbar.getByRole("button", { name: "Show Meet Captions" });
+    assert.equal(await captionsToggle.getAttribute("aria-pressed"), "false");
+    await captionsToggle.click();
+    assert.equal(await meetPage.locator("#captions-region").evaluate((el) => getComputedStyle(el).opacity), "0.8");
+    const hideCaptionsToggle = toolbar.getByRole("button", { name: "Hide Meet Captions" });
+    assert.equal(await hideCaptionsToggle.getAttribute("aria-pressed"), "true");
+    await hideCaptionsToggle.click();
+    assert.equal(await meetPage.locator("#captions-region").evaluate((el) => getComputedStyle(el).opacity), "0");
     await previewButton.hover();
     assert(await toolbar.getByText("Live Preview", { exact: true }).isVisible(), "Preview tooltip should appear on hover");
     await previewButton.click();

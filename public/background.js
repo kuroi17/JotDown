@@ -22,6 +22,18 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+function isEmptySetupSlide(slide, bookmarkedSlideIds) {
+  if (!slide || !slide.isSetupPlaceholder) return false;
+  const hasCaptions =
+    Array.isArray(slide.transcript) && slide.transcript.length > 0;
+  const hasQuickNotes = getSlideQuickNotes(slide).length > 0;
+  const hasPersonal = Boolean(slide.personal && slide.personal.trim());
+  const hasBookmark = Boolean(
+    bookmarkedSlideIds && bookmarkedSlideIds.has(slide.id),
+  );
+  return !hasCaptions && !hasQuickNotes && !hasPersonal && !hasBookmark;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "START_CAPTURE_FROM_POPUP") {
     const popupUrl = chrome.runtime.getURL("popup.html");
@@ -409,7 +421,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "CAPTURE_SLIDE") {
-    const { lectureId, imageDataUrl, time, title } = message;
+    const {
+      lectureId,
+      imageDataUrl,
+      time,
+      title,
+      isPresentation = false,
+      isSetupPlaceholder = false,
+    } = message;
     if (!lectureId) {
       sendResponse({ status: "ignored" });
       return false;
@@ -422,9 +441,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await chrome.storage.local.get("activeLectureId");
       const isActiveLecture = activeLectureId === lectureId;
 
+      const lectureBookmarks = await JotDownDB.getLectureBookmarks(lectureId).catch(
+        () => [],
+      );
+      const bookmarkedSlideIds = new Set(
+        lectureBookmarks.map((b) => b.slideId).filter(Boolean),
+      );
+
       // If an early caption created a placeholder Slide 1 without an image, OR if a second 00:00 snapshot
-      // races right after initial Slide 1 (before any captions arrived), update Slide 1 in place.
+      // races right after initial Slide 1 (before any captions arrived), OR if the first real presentation
+      // slide arrives while only empty pre-presentation setup slide(s) exist, update Slide 1 in place.
       const firstSlide = lecture.slides[0];
+      const onlyEmptySetupSlides =
+        lecture.slides.length > 0 &&
+        Boolean(isPresentation) &&
+        lecture.slides.every((s) => isEmptySetupSlide(s, bookmarkedSlideIds));
       const isInitialDuplicateRace =
         lecture.slides.length === 1 &&
         firstSlide &&
@@ -434,10 +465,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             parseTimeToSec(time) <= 2 &&
             (!firstSlide.transcript || firstSlide.transcript.length === 0)));
 
-      if (isInitialDuplicateRace) {
+      if (onlyEmptySetupSlides || isInitialDuplicateRace) {
+        if (onlyEmptySetupSlides && lecture.slides.length > 1) {
+          lecture.slides = [firstSlide];
+          lecture.slideCount = 1;
+        }
         firstSlide.imageDataUrl = imageDataUrl;
         if (time) firstSlide.time = time;
         if (title) firstSlide.title = title;
+        if (isPresentation) {
+          delete firstSlide.isSetupPlaceholder;
+        }
         await JotDownDB.putLecture(lecture);
         await chrome.storage.local.set({
           ...(isActiveLecture
@@ -477,6 +515,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         personal: "",
         theme: "violet",
         imageDataUrl: imageDataUrl || undefined,
+        ...(isSetupPlaceholder ? { isSetupPlaceholder: true } : {}),
       };
 
       lecture.slides.push(newSlide);
@@ -941,6 +980,33 @@ async function finalizeCapture({
     const finalId = state.activeLectureId;
     const lecture = finalId ? await JotDownDB.getLecture(finalId) : null;
     if (lecture) {
+      // Trim only empty leading pre-presentation setup slides when real lecture slides follow.
+      if (Array.isArray(lecture.slides) && lecture.slides.length > 1) {
+        const lectureBookmarks = await JotDownDB.getLectureBookmarks(
+          finalId,
+        ).catch(() => []);
+        const bookmarkedSlideIds = new Set(
+          lectureBookmarks.map((b) => b.slideId).filter(Boolean),
+        );
+        let leadingEmptyCount = 0;
+        while (
+          leadingEmptyCount < lecture.slides.length - 1 &&
+          isEmptySetupSlide(lecture.slides[leadingEmptyCount], bookmarkedSlideIds)
+        ) {
+          leadingEmptyCount++;
+        }
+        if (leadingEmptyCount > 0) {
+          lecture.slides = lecture.slides.slice(leadingEmptyCount);
+          lecture.slides.forEach((slide, idx) => {
+            const nextNum = idx + 1;
+            const prevDefaultTitle = `Slide ${slide.number}`;
+            slide.number = nextNum;
+            if (!slide.title || slide.title === prevDefaultTitle) {
+              slide.title = `Slide ${nextNum}`;
+            }
+          });
+        }
+      }
       const elapsed =
         duration ||
         (state.startTime

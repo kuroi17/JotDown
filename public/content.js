@@ -11,6 +11,7 @@
     computeGrayscaleLuma,
     isSlideChanged,
     isCandidateStable,
+    isNearBlackFrame,
     encodeCanvasSnapshot,
     loadImageFromDataUrl,
     locatePresentationVideo,
@@ -78,6 +79,8 @@
 
   const recordingIcons = {
     preview: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+    captionsHidden: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M13 15h4M7 11h2M13 11h4"/><path d="M3 3l18 18"/>',
+    captionsVisible: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M13 15h4M7 11h2M13 11h4"/>',
     pause: '<path d="M9 5v14M15 5v14"/>',
     resume: '<path d="m8 5 11 7-11 7z"/>',
     notes: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h3"/>',
@@ -170,7 +173,7 @@
     return null;
   }
 
-  async function commitSlide(imageDataUrl, luma) {
+  async function commitSlide(imageDataUrl, luma, meta = {}) {
     const lectureId = activeLectureId;
     if (!lectureId) return;
 
@@ -191,6 +194,8 @@
       lectureId,
       imageDataUrl,
       time: formatTime(seconds),
+      isPresentation: Boolean(meta.isPresentation),
+      isSetupPlaceholder: Boolean(meta.isSetupPlaceholder),
     });
 
     if (activeLectureId !== lectureId) return;
@@ -219,7 +224,13 @@
     try {
       const frame = await sampleCurrentFrame({ allowFallback: true });
       if (frame && frame.luma) {
-        await commitSlide(frame.getDataUrl(), frame.luma);
+        if (frame.isPresentation && isNearBlackFrame(frame.luma)) {
+          return;
+        }
+        await commitSlide(frame.getDataUrl(), frame.luma, {
+          isPresentation: frame.isPresentation,
+          isSetupPlaceholder: isMeetPage() && !frame.isPresentation,
+        });
       }
     } finally {
       isSamplingFrame = false;
@@ -238,8 +249,19 @@
         const frame = await sampleCurrentFrame({ video, allowFallback: false });
         if (!frame) return;
 
+        // Skip pure-black loading/pre-play video frames so they never clutter the slide deck
+        if (isNearBlackFrame(frame.luma)) {
+          candidateLuma = null;
+          candidateSince = 0;
+          captionScraper.setSlideTransitionHold(false);
+          return;
+        }
+
         if (!committedLuma) {
-          await commitSlide(frame.getDataUrl(), frame.luma);
+          await commitSlide(frame.getDataUrl(), frame.luma, {
+            isPresentation: true,
+            isSetupPlaceholder: false,
+          });
           return;
         }
 
@@ -265,7 +287,10 @@
           if (now - lastSlideCommitTime < MIN_SLIDE_INTERVAL_MS && committedLuma) {
             return;
           }
-          await commitSlide(frame.getDataUrl(), frame.luma);
+          await commitSlide(frame.getDataUrl(), frame.luma, {
+            isPresentation: true,
+            isSetupPlaceholder: false,
+          });
         }
       } else {
         // DISCUSSION / MEETING MODE: No presentation video shared (camera grid / verbal lecture)
@@ -273,7 +298,10 @@
         if (!committedLuma) {
           const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
           if (frame && frame.luma) {
-            await commitSlide(frame.getDataUrl(), frame.luma);
+            await commitSlide(frame.getDataUrl(), frame.luma, {
+              isPresentation: false,
+              isSetupPlaceholder: isMeetPage(),
+            });
           }
           return;
         }
@@ -284,7 +312,10 @@
         if (now - lastSlideCommitTime >= DISCUSSION_CHAPTER_INTERVAL_MS && slideWordCount >= 180) {
           const frame = await sampleCurrentFrame({ video: null, allowFallback: true });
           if (frame && frame.luma) {
-            await commitSlide(frame.getDataUrl(), frame.luma);
+            await commitSlide(frame.getDataUrl(), frame.luma, {
+              isPresentation: false,
+              isSetupPlaceholder: false,
+            });
           }
         }
       }
@@ -678,6 +709,8 @@
     const slideLabel = `${slideCount} ${slideCount === 1 ? "Slide" : "Slides"}`;
     const wordLabel = `${wordCount.toLocaleString()} ${wordCount === 1 ? "Word" : "Words"}`;
     const pauseLabel = isPaused ? "Resume" : "Pause";
+    const captionsHidden = captionScraper.areCaptionsHidden();
+    const captionsLabel = captionsHidden ? "Show Meet Captions" : "Hide Meet Captions";
     const existingPill = shadowRoot.getElementById("jotdown-pill");
 
     if (existingPill) {
@@ -686,6 +719,7 @@
       const slidesEl = shadowRoot.getElementById("jotdown-slides");
       const wordsEl = shadowRoot.getElementById("jotdown-words");
       const timerEl = shadowRoot.getElementById("jotdown-timer");
+      const captionsBtn = shadowRoot.getElementById("btn-captions-toggle");
       const pauseBtn = shadowRoot.getElementById("btn-pause-toggle");
       const notesBtn = shadowRoot.getElementById("btn-quick-note");
       const bookmarkBtn = shadowRoot.getElementById("btn-bookmark");
@@ -695,6 +729,15 @@
       if (slidesEl) slidesEl.textContent = slideLabel;
       if (wordsEl) wordsEl.textContent = wordLabel;
       if (timerEl) timerEl.textContent = formatTime(seconds);
+      if (captionsBtn && captionsBtn.getAttribute("aria-label") !== captionsLabel) {
+        captionsBtn.setAttribute("aria-label", captionsLabel);
+        captionsBtn.setAttribute("aria-pressed", String(!captionsHidden));
+        captionsBtn.innerHTML = meetPromptIcon(
+          recordingIcons[captionsHidden ? "captionsHidden" : "captionsVisible"],
+          16,
+        );
+        captionsBtn.nextElementSibling.textContent = captionsLabel;
+      }
       if (pauseBtn && pauseBtn.getAttribute("aria-label") !== pauseLabel) {
         pauseBtn.setAttribute("aria-label", pauseLabel);
         pauseBtn.innerHTML = meetPromptIcon(recordingIcons[isPaused ? "resume" : "pause"], 16);
@@ -726,6 +769,7 @@
           ${recordingAction("btn-live-preview", "Live Preview", "preview", 'aria-expanded="false" aria-controls="jotdown-live-preview"')}
           ${recordingAction("btn-quick-note", "Notes", "notes", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${!activeSlideId ? "disabled" : ""}`)}
           ${recordingAction("btn-bookmark", "Bookmark", "bookmark", `aria-expanded="false" aria-haspopup="dialog" aria-controls="jotdown-recording-entry-popup" ${isPaused || slideCount === 0 ? "disabled" : ""}`)}
+          ${isMeetPage() ? recordingAction("btn-captions-toggle", captionsLabel, captionsHidden ? "captionsHidden" : "captionsVisible", `aria-pressed="${String(!captionsHidden)}"`) : ""}
           ${recordingAction("btn-pause-toggle", pauseLabel, isPaused ? "resume" : "pause")}
           ${recordingAction("btn-stop", "Save & Review", "stop")}
         </div>
@@ -816,6 +860,15 @@
     }
 
     shadowRoot.getElementById("btn-live-preview").onclick = toggleLivePreview;
+    const captionsToggleBtn = shadowRoot.getElementById("btn-captions-toggle");
+    if (captionsToggleBtn) {
+      captionsToggleBtn.onclick = (e) => {
+        e.stopPropagation();
+        const nextHidden = !captionScraper.areCaptionsHidden();
+        captionScraper.setCaptionsHidden(nextHidden);
+        renderPill();
+      };
+    }
     shadowRoot.getElementById("jotdown-preview-previous").onclick = () => {
       if (livePreviewSlide) navigateLivePreview(livePreviewSlide.index - 1);
     };
@@ -1149,14 +1202,9 @@
       startTimer();
       renderPill();
       startCallEndWatcher();
-      // If tabCapture wasn't available (e.g. centered Meet modal start) and Whisper isn't disabled, prompt 1-click tab audio capture
-      if (!audioFallbackActive && result?.whisperMode !== "off" && hasExtension && isMeetPage()) {
-        void localAudio.startLocalTabAudioCapture().then((started) => {
-          if (!started && !audioFallbackActive && isCapturing && activeLectureId === result?.lectureId) {
-            showToast("Tab audio is unavailable. Open the JotDown popup to reconnect.");
-          }
-        });
-      }
+      // Centered Meet modal avoids calling getDisplayMedia() so Chrome never shows the
+      // "Allow meet.google.com to see this tab" dialog or "Sharing this tab..." banner.
+      // Starting from (or opening) the JotDown toolbar icon attaches silent chrome.tabCapture Whisper audio automatically.
       // Start the live detectors after the first slide attempt, even if that frame was unavailable.
       const lectureId = activeLectureId;
       captureImmediateFirstSlide().catch(() => {}).then(() => {

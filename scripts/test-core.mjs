@@ -104,7 +104,7 @@ const constantsMatch = contentSrc.match(
   /const DIFF_GRID_W = \d+;[\s\S]*?const STABLE_CHANGED_RATIO = [0-9.]+;/,
 );
 const funcsMatch = contentSrc.match(
-  /function compareLumaFrames\(a, b\) \{[\s\S]*?function isCandidateStable\(a, b\) \{[\s\S]*?\n  \}/,
+  /function compareLumaFrames\(a, b\) \{[\s\S]*?function isNearBlackFrame\(luma\) \{[\s\S]*?\n  \}/,
 );
 assert(
   constantsMatch && funcsMatch,
@@ -114,8 +114,55 @@ const diffApi = new Function(
   constantsMatch[0] +
     "\n" +
     funcsMatch[0] +
-    "\nreturn { DIFF_GRID_W, DIFF_GRID_H, compareLumaFrames, isSlideChanged, isCandidateStable };",
+    "\nreturn { DIFF_GRID_W, DIFF_GRID_H, compareLumaFrames, isSlideChanged, isCandidateStable, isNearBlackFrame };",
 )();
+
+test("isNearBlackFrame skips blank black loading frames while preserving dark-theme slides", () => {
+  const size = diffApi.DIFF_GRID_W * diffApi.DIFF_GRID_H;
+  const blackLoading = new Uint8Array(size).fill(2);
+  for (let i = size - 20; i < size; i++) blackLoading[i] = 45; // tiny dim player bar
+  assert.equal(diffApi.isNearBlackFrame(blackLoading), true);
+
+  // Dark-theme slide (navy slate bg luma ~24 + white title text blocks) must NEVER be skipped
+  const darkSlide = new Uint8Array(size).fill(24);
+  for (let i = 400; i < 480; i++) darkSlide[i] = 220;
+  assert.equal(diffApi.isNearBlackFrame(darkSlide), false);
+
+  const whiteSlide = new Uint8Array(size).fill(240);
+  assert.equal(diffApi.isNearBlackFrame(whiteSlide), false);
+});
+
+test("isEmptySetupSlide only prunes empty pre-presentation setup slides and preserves all real slides", () => {
+  const setupMatch = bgSrc.match(
+    /function isEmptySetupSlide\(slide, bookmarkedSlideIds\) \{[\s\S]*?\n\}/,
+  );
+  const quickMatch = bgSrc.match(
+    /function getSlideQuickNotes\(slide\) \{[\s\S]*?\n\}/,
+  );
+  assert(setupMatch && quickMatch, "Could not locate isEmptySetupSlide in background.js");
+  const isEmptySetupSlide = new Function(
+    quickMatch[0] + "\n" + setupMatch[0] + "\nreturn isEmptySetupSlide;",
+  )();
+
+  assert.equal(
+    isEmptySetupSlide({ id: "s1", isSetupPlaceholder: true, transcript: [], personal: "" }, new Set()),
+    true,
+  );
+  // Real presentation slide with 0 captions MUST be kept
+  assert.equal(
+    isEmptySetupSlide({ id: "s2", transcript: [], personal: "" }, new Set()),
+    false,
+  );
+  // Setup placeholder with captions, quickNotes, or bookmark MUST be kept
+  assert.equal(
+    isEmptySetupSlide({ id: "s1", isSetupPlaceholder: true, transcript: [{ id: "t1", text: "Hello" }] }, new Set()),
+    false,
+  );
+  assert.equal(
+    isEmptySetupSlide({ id: "s1", isSetupPlaceholder: true, transcript: [] }, new Set(["s1"])),
+    false,
+  );
+});
 
 test("64x36 mean-centered diff ignores uniform WebRTC brightness/exposure shifts", () => {
   const size = diffApi.DIFF_GRID_W * diffApi.DIFF_GRID_H;
@@ -271,6 +318,13 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     false,
     "isTaglishTranscript must not flag pure English",
   );
+  assert(
+    workerSrc.includes("travel\\s+secret") &&
+      workerSrc.includes("(?:sub)+topics?") &&
+      workerSrc.includes("plainWordCount <= 5") &&
+      workerSrc.includes("tokens.length >= 1"),
+    "polishWorker must fix JS ASR mishearings, block Subsubtopic outline loops, and enforce short-line grounding",
+  );
   const polisherSrc = fs.readFileSync(
     path.join(ROOT, "src/ai/localPolisher.ts"),
     "utf8",
@@ -376,8 +430,10 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     "utf8",
   );
   assert(
-    popupSrc.includes("START_AUDIO_FALLBACK"),
-    "Popup.tsx must auto-attach Whisper tab audio when opened during an active Workflow 1 recording",
+    popupSrc.includes("START_AUDIO_FALLBACK") &&
+      popupSrc.includes("STOP_AUDIO_FALLBACK") &&
+      popupSrc.includes("Whisper Audio Backup"),
+    "Popup.tsx must expose default-ON Whisper Audio Backup switch and auto-attach silent tab audio",
   );
 });
 
@@ -444,12 +500,15 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
       contentSrc.includes("DISMISS_MEET_PROMPT") &&
       contentSrc.includes("maskMeetCaptions(document)") &&
       contentSrc.includes("ensureMeetCaptionsEnabled()") &&
+      contentSrc.includes("ensureFilipinoCaptionLanguage") &&
+      contentSrc.includes("setCaptionsHidden") &&
+      contentSrc.includes("btn-captions-toggle") &&
       contentSrc.includes("restoreCaptionVisibility()") &&
       contentSrc.includes("Enter lecture title…") &&
       !contentSrc.includes("prompt-btn-dashboard") &&
       !contentSrc.includes("jotdown-caption-hint") &&
-      contentSrc.includes("startLocalTabAudioCapture"),
-    "Content script must enable and hide captions during capture, restore visibility, and attach tab audio automatically",
+      !contentSrc.includes("void localAudio.startLocalTabAudioCapture()"),
+    "Content script must enable Filipino captions, expose CC show/hide toggle, restore visibility, and avoid modal getDisplayMedia banner",
   );
   assert(
     bgSrc.includes("MEET_CALL_STATUS") &&

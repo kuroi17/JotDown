@@ -72,6 +72,21 @@
     return meanDelta <= STABLE_MEAN_DELTA && changedRatio <= STABLE_CHANGED_RATIO;
   }
 
+  function isNearBlackFrame(luma) {
+    if (!luma || !luma.length) return false;
+    let sum = 0;
+    let brightCount = 0;
+    for (let i = 0; i < luma.length; i++) {
+      const v = luma[i];
+      sum += v;
+      if (v >= 60) brightCount++;
+    }
+    const mean = sum / luma.length;
+    const brightRatio = brightCount / luma.length;
+    // Skip near-pure-black loading/player screens while preserving dark-theme slides with readable text.
+    return mean < 14 && brightRatio < 0.015;
+  }
+
   function encodeCanvasSnapshot(source, sw, sh) {
     if (!snapCtx || !sw || !sh) return null;
     try {
@@ -202,6 +217,7 @@
     compareLumaFrames,
     isSlideChanged,
     isCandidateStable,
+    isNearBlackFrame,
     encodeCanvasSnapshot,
     loadImageFromDataUrl,
     locatePresentationVideo,

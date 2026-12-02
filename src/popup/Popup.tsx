@@ -60,6 +60,7 @@ export default function Popup() {
   const subjectInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [whisperBusy, setWhisperBusy] = useState(false);
   const setToast = useToast();
   const audioAutoRequestedRef = useRef<string | null>(null);
 
@@ -324,6 +325,44 @@ export default function Popup() {
     }
   }
 
+  const whisperEnabled = state?.whisperMode !== "off";
+  const whisperActive = Boolean(state?.audioFallbackActive);
+
+  async function toggleWhisperAudio() {
+    if (busy || whisperBusy) return;
+    const nextEnabled = !whisperEnabled;
+    const nextMode = nextEnabled ? "auto" : "off";
+    setError("");
+    if (!extension) {
+      setState((prev) => ({ ...prev, whisperMode: nextMode, audioFallbackActive: nextEnabled && isActive }));
+      return;
+    }
+    setWhisperBusy(true);
+    try {
+      await chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode: nextMode });
+      setState((prev) => ({ ...prev, whisperMode: nextMode }));
+      if (isActive) {
+        if (nextEnabled && typeof recordingTabId === "number") {
+          audioAutoRequestedRef.current = state?.activeLectureId || null;
+          const res = await chrome.runtime.sendMessage({
+            action: "START_AUDIO_FALLBACK",
+            tabId: recordingTabId,
+            whisperMode: nextMode,
+          });
+          if (res?.status !== "active") {
+            setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
+          }
+        } else if (!nextEnabled) {
+          await chrome.runtime.sendMessage({ action: "STOP_AUDIO_FALLBACK" });
+        }
+      }
+    } catch {
+      setError("Could not update Whisper audio setting.");
+    } finally {
+      setWhisperBusy(false);
+    }
+  }
+
   async function openDashboard() {
     if (!extension) {
       window.open("/index.html", "_blank");
@@ -412,6 +451,34 @@ export default function Popup() {
     </div>
   );
 
+  const whisperRow = (
+    <div className="whisper-toggle-row">
+      <div className="whisper-toggle-copy">
+        <span className="whisper-toggle-title">Whisper Audio Backup</span>
+        <span className="whisper-toggle-status">
+          {whisperEnabled
+            ? isActive
+              ? whisperActive
+                ? "Active · Silent tab audio"
+                : "Enabled · Connecting…"
+              : "On by default"
+            : "Off · Meet captions only"}
+        </span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={whisperEnabled}
+        aria-label="Whisper Audio Backup"
+        className={`whisper-switch${whisperEnabled ? " on" : ""}`}
+        disabled={busy || whisperBusy}
+        onClick={() => void toggleWhisperAudio()}
+      >
+        <span className="whisper-switch-thumb" aria-hidden="true" />
+      </button>
+    </div>
+  );
+
   return (
     <main className="popup" data-view={isActive ? "recording" : showingOnboarding ? "onboarding" : showingPermission ? "permission" : "capture"}>
       <header className="popup-header">
@@ -447,6 +514,7 @@ export default function Popup() {
               <div><strong>Google Meet</strong><p title={recordingAddress}>{recordingAddress}</p></div>
             </div>
             {subjectField}
+            {whisperRow}
           </div>
 
           <dl className="recording-metrics">
@@ -556,6 +624,7 @@ export default function Popup() {
               </div>
             </div>
             {subjectField}
+            {isMeet && whisperRow}
           </div>
 
           {error && <p className="popup-error" role="alert">{error}</p>}

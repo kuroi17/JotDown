@@ -251,6 +251,14 @@ function cleanAsrTranscript(raw: string): string {
     [/\banalized\b/gi, "analyze"],
     [/\bauto\s+matically\b/gi, "automatically"],
     [/\binferencial\b/gi, "inferential"],
+    // JavaScript / Programming Taglish ASR corrections
+    [/\b(?:travel\s+secret|world\s+travel\s+script|drop\s+the\s+script|javascription(?:s)?)\b/gi, "JavaScript"],
+    [/\bsquartion\b/gi, "coercion"],
+    [/\bprevick\b/gi, "predict"],
+    [/\bsintaksis\b/gi, "syntax"],
+    [/\bsupercipate\b/gi, "participate"],
+    [/\bconditional\s+looks\b/gi, "conditional loops"],
+    [/\bfunctions\s+and\s+aries\b/gi, "functions and arrays"],
     [/\b(?:um|uh|ah|erm)\b[,.]?\s*/gi, " "],
     [/\b(?:okay\s+so|so\s+okay|so\s+with\s+that)\b[,.]?\s*/gi, " "],
   ];
@@ -402,6 +410,7 @@ function buildMessages(
         "- Translate Tagalog/Taglish phrases into clear English while keeping ONLY facts stated in the transcript.\n" +
         "- Never invent topics, years, or acronym expansions.\n" +
         "- Write plain math like y = 40 + 5x (no LaTeX backslashes).\n" +
+        "- Use flat bullets only (never write Subtopic, Subsubtopic, or Objective headings).\n" +
         "- Output ONLY:\n" +
         "### Concise Heading\n" +
         "One clear summary sentence.\n" +
@@ -586,11 +595,12 @@ function verifyAndCleanModelOutput(
   for (const line of lines) {
     const lowerLine = line.toLowerCase();
 
-    // 1. Skip orphan label headers, echoed user context, or leaked prompt template placeholders
+    // 1. Skip orphan label headers, outline-loop headings (Subtopic/Subsubtopic/Objective), echoed context, or leaked placeholders
     if (
-      /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points?|the\s*key\s*points?|takeaway(?:\s+sentence)?|factual\s+bullet\s+points?|bullet\s+points?|topic\s+title|topic\s+summary|introduction|overview|action\s*(?:items|steps)|focus\s*areas|purpose|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes|concise\s+heading)\s*:?\s*$/i.test(
+      /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points?|the\s*key\s*points?|takeaway(?:\s+sentence)?|factual\s+bullet\s+points?|bullet\s+points?|topic\s+title|topic\s+summary|introduction|overview|action\s*(?:items|steps)|focus\s*areas|purpose|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes|concise\s+heading|(?:learning\s+)?objectives?|(?:topic\s+)?(?:sub)+topics?)\s*:?\s*$/i.test(
         line,
       ) ||
+      /^(?:#{1,4}\s*)?(?:topic\s+)?(?:sub){2,}topics?\b/i.test(line) ||
       /^(?:#{1,4}\s*)?slide\s+\d+\s*[|:—–-]/i.test(line) ||
       /^one\s+clear\s+summary\s+sentence\.?$/i.test(line) ||
       /<\s*(?:short\s+topic\s+title|topic\s+title|title|1\s+concise[^<>]*|key\s+point|concise\s+fact)\s*>/i.test(
@@ -637,7 +647,10 @@ function verifyAndCleanModelOutput(
 
     // Strip redundant template label prefixes on body paragraphs
     const cleanedBodyLine = line
-      .replace(/^(?:summary|takeaway(?:\s+sentence)?|topic\s+summary|introduction)\s*:\s*/i, "")
+      .replace(
+        /^(?:summary|takeaway(?:\s+sentence)?|topic\s+summary|introduction|(?:learning\s+)?objectives?|(?:topic\s+)?(?:sub)+topics?)\s*:\s*/i,
+        "",
+      )
       .trim();
     if (!cleanedBodyLine) continue;
 
@@ -650,6 +663,13 @@ function verifyAndCleanModelOutput(
       .replace(/\s+/g, " ")
       .trim();
     if (!dedupSignature || dedupSignature.length < 6 || seenLineKeys.has(dedupSignature)) {
+      continue;
+    }
+
+    // Reject bare title-case fragment lines from outline loops (e.g., "Arrays as Objects", "Using Variables")
+    const isBulletLine = /^[-*•]\s+/.test(cleanedBodyLine);
+    const plainWordCount = dedupSignature.split(/\s+/).filter(Boolean).length;
+    if (!isBulletLine && plainWordCount <= 5 && !/[.!?]$/.test(cleanedBodyLine)) {
       continue;
     }
 
@@ -666,10 +686,10 @@ function verifyAndCleanModelOutput(
       }
     }
 
-    // 5. Lexical Grounding Check: Taglish->English translation naturally changes Tagalog words to English,
-    // so require at least 1 grounded anchor on Taglish transcripts while keeping stricter overlap on English.
+    // 5. Lexical Grounding Check: enforce grounding even on short 1-2 token lines so small models
+    // cannot slip in fabricated fragments, while keeping Taglish->English translation permissive.
     const tokens = dedupSignature.split(/\s+/).filter((w) => w.length >= 4 && !ALLOWED_META_WORDS.has(w));
-    if (tokens.length >= 3) {
+    if (tokens.length >= 1) {
       let matched = 0;
       for (const t of tokens) {
         if (sourceWords.has(t) || sourceStems.has(t.slice(0, 4)) || sourceCorpus.includes(t.slice(0, 5))) {
@@ -677,7 +697,7 @@ function verifyAndCleanModelOutput(
         }
       }
       const overlapRatio = matched / tokens.length;
-      if (taglish ? matched === 0 : overlapRatio < 0.25) {
+      if (tokens.length < 3 ? matched === 0 : taglish ? matched === 0 : overlapRatio < 0.25) {
         // Line is ungrounded fabrication -> discard
         continue;
       }
@@ -686,6 +706,7 @@ function verifyAndCleanModelOutput(
     seenLineKeys.add(dedupSignature);
     validLines.push(cleanedBodyLine);
     groundedBodyCount++;
+    if (validLines.length >= 5) break;
   }
 
   if (groundedBodyCount === 0) {

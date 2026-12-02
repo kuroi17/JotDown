@@ -134,7 +134,8 @@
         }
 
         .icon-button:hover:not(:disabled),
-        .icon-button[aria-expanded="true"] {
+        .icon-button[aria-expanded="true"],
+        .icon-button[aria-pressed="true"] {
           background: #e1d5fa;
         }
 
