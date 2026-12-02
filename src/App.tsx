@@ -603,13 +603,6 @@ function App() {
             </div>
           ))}
         </nav>
-        <div className="sidebar-workspace">
-          <span className="sidebar-workspace-avatar" aria-hidden="true">JD</span>
-          <div>
-            <strong>Student Workspace</strong>
-            <small>Student profile</small>
-          </div>
-        </div>
       </aside>
 
       <main className={page === "shared" ? "main-shell shared-shell" : "main-shell"}>

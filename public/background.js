@@ -410,6 +410,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             })
             .filter(Boolean)
             .join("\n\n"),
+          segments: (slide.transcript || [])
+            .filter((segment) => Boolean(segment.correctedText || segment.text))
+            .map((segment) => ({
+              id: segment.id,
+              time: segment.time || "00:00",
+              speaker: (segment.speaker && segment.speaker.trim()) || "Speaker",
+              text: segment.correctedText || segment.text,
+            })),
           polished:
             slide.polished !== slide.originalPolished ? slide.polished : "",
         },

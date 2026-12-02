@@ -338,6 +338,54 @@
           overflow-wrap: anywhere;
         }
 
+        .live-preview-notes .lp-speaker {
+          display: inline-flex;
+          align-items: center;
+          margin: 6px 0 4px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: var(--toolbar-lavender);
+          color: var(--toolbar-ink);
+          font-size: 11px;
+          font-weight: 700;
+          line-height: 1.3;
+        }
+
+        .live-preview-notes .lp-speaker:first-child {
+          margin-top: 0;
+        }
+
+        .live-preview-notes .lp-seg-row {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          margin-bottom: 6px;
+        }
+
+        .live-preview-notes .lp-seg-row:last-child {
+          margin-bottom: 0;
+        }
+
+        .live-preview-notes .lp-seg-time {
+          flex: none;
+          min-width: 38px;
+          margin-top: 2px;
+          padding: 1px 6px;
+          border-radius: 6px;
+          background: #f4f0fb;
+          color: #6b4cb8;
+          font-size: 11px;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+          text-align: center;
+        }
+
+        .live-preview-notes .lp-seg-text {
+          flex: 1;
+          min-width: 0;
+          color: #362a52;
+        }
+
         .live-preview-resize {
           position: absolute;
           touch-action: none;

@@ -682,14 +682,46 @@
       image.removeAttribute("src");
     }
 
-    let text = slide?.captions || "";
-    if (slide?.polished) {
-      const template = document.createElement("template");
-      template.innerHTML = slide.polished.replace(/<\/(?:h[1-6]|p|li)>|<br\s*\/?>/gi, "$&\n");
-      text = template.content.textContent.trim() || text;
+    const segments = Array.isArray(slide?.segments) ? slide.segments : [];
+    if (segments.length > 0) {
+      const sig = segments.map((s) => `${s.id}:${s.time}:${s.speaker}:${s.text}`).join("|");
+      if (notes.dataset.segSig !== sig) {
+        notes.dataset.segSig = sig;
+        const frag = document.createDocumentFragment();
+        let lastSpeaker = "";
+        for (const seg of segments) {
+          const speaker = (seg.speaker && seg.speaker.trim()) || "Speaker";
+          if (speaker !== lastSpeaker) {
+            lastSpeaker = speaker;
+            const badge = document.createElement("span");
+            badge.className = "lp-speaker";
+            badge.textContent = speaker;
+            frag.appendChild(badge);
+          }
+          const row = document.createElement("span");
+          row.className = "lp-seg-row";
+          const timeEl = document.createElement("time");
+          timeEl.className = "lp-seg-time";
+          timeEl.textContent = seg.time || "00:00";
+          const textEl = document.createElement("span");
+          textEl.className = "lp-seg-text";
+          textEl.textContent = seg.text;
+          row.append(timeEl, textEl);
+          frag.appendChild(row);
+        }
+        notes.replaceChildren(frag);
+      }
+    } else {
+      delete notes.dataset.segSig;
+      let text = slide?.captions || "";
+      if (slide?.polished) {
+        const template = document.createElement("template");
+        template.innerHTML = slide.polished.replace(/<\/(?:h[1-6]|p|li)>|<br\s*\/?>/gi, "$&\n");
+        text = template.content.textContent.trim() || text;
+      }
+      const nextNotes = text || (slide ? "No notes for this slide yet." : "No slide captured yet.");
+      if (notes.textContent !== nextNotes) notes.textContent = nextNotes;
     }
-    const nextNotes = text || (slide ? "No notes for this slide yet." : "No slide captured yet.");
-    if (notes.textContent !== nextNotes) notes.textContent = nextNotes;
   }
 
   function renderPill() {

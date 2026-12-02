@@ -410,6 +410,7 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
     "src/pages/ReviewPage.tsx",
     "src/pages/lectureExport.ts",
     "src/pages/LibraryPage.tsx",
+    "src/pages/SettingsPages.tsx",
   ]);
   assert(
     /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(
@@ -419,11 +420,13 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
       appSrc.includes("saveWhisperComparison") &&
       appSrc.includes("Retry Local Transcription") &&
       !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
+      !appSrc.includes("Student profile") &&
+      appSrc.includes("Whisper Audio Backup") &&
       appSrc.includes("document.title = safePdfTitle") &&
       appSrc.includes("formatSlideHeading") &&
       appSrc.includes("★ Bookmarked") &&
       appSrc.includes("getSlideQuickNotes"),
-    "Lecture Review must compare audio with captions, offer a retry, apply Appearance to the raw transcript, and use unified lecture exports",
+    "Lecture Review and Settings must compare audio, expose Whisper toggle, omit dead-end profile badge, and use unified lecture exports",
   );
   const popupSrc = fs.readFileSync(
     path.join(ROOT, "src/popup/Popup.tsx"),
