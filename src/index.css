@@ -425,6 +425,90 @@
   max-width: none;
   padding: clamp(12px, 2vw, 24px);
 }
+.shared-shell:has(.shared-space[data-mode="send"]) {
+  height: 100dvh;
+  min-height: 0;
+  overflow: clip;
+}
+.shared-shell:has(.shared-space[data-mode="send"]) .shared-page-wrap {
+  min-height: 0;
+}
+.shared-send-workspace {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.shared-send-form {
+  display: grid;
+  gap: 13px;
+  padding: clamp(16px, 1.6vw, 24px);
+}
+.shared-send-form .shared-send-description {
+  font-size: 15px;
+}
+.shared-send-form .shared-send-field {
+  min-height: 46px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  font-size: 16px;
+}
+.shared-send-form .shared-send-note {
+  min-height: 68px;
+}
+.shared-send-form button {
+  min-height: 46px;
+  padding-block: 6px;
+}
+@media (max-height: 700px) {
+  .shared-send-form {
+    gap: 6px;
+    padding: 12px;
+  }
+  .shared-send-form .shared-send-description {
+    font-size: 12px;
+  }
+  .shared-send-form .shared-send-field,
+  .shared-send-form button {
+    min-height: 34px;
+    padding-block: 4px;
+  }
+  .shared-send-form .shared-send-field {
+    margin-top: 4px;
+    font-size: 14px;
+  }
+  .shared-send-form .shared-send-note {
+    min-height: 44px;
+  }
+  .shared-send-form fieldset > label {
+    padding-block: 5px;
+  }
+}
+@media (min-width: 960px) {
+  .shared-send-workspace {
+    grid-template-columns: minmax(0, 1.95fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: clip;
+  }
+  .shared-send-form-column {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .shared-send-requests-column,
+  .shared-send-requests {
+    min-height: 0;
+    max-height: 100%;
+  }
+  .shared-send-requests {
+    display: flex;
+    flex-direction: column;
+  }
+  .shared-send-requests > :not(ul) {
+    flex-shrink: 0;
+  }
+  .shared-send-requests > ul {
+    min-height: 0;
+  }
+}
 .review-page > .back-button,
 .library-page > .back-button {
   margin-block-end: 12px;
