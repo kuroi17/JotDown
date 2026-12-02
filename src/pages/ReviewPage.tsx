@@ -1,3 +1,4 @@
+import { Headphones } from "lucide-react";
 import ListenMode from "../components/ListenMode";
 import BackButton from "../components/BackButton";
 import AnnotationEditor from "../components/AnnotationEditor";
@@ -105,7 +106,7 @@ export function ReviewPage({
     lecture.slides.findIndex((slide) => slide.id === initialSlideId),
   );
   const [index, setIndex] = useState(startIndex);
-  const [tab, setTab] = useState<ReviewTarget["tab"]>("raw");
+  const [tab, setTab] = useState<ReviewTarget["tab"] | "listen">("raw");
   const [saved, setSaved] = useState(true);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceDraft, setAppearanceDraft] = useState(appearance);
@@ -759,10 +760,7 @@ export function ReviewPage({
             <div>
               <h2>{slide.title || `Slide ${slide.number}`}</h2>
             </div>
-            <div className="listen-header-actions">
-              <ListenMode lecture={lecture} slideId={slide.id} />
-              <Badge tone="neutral"><Clock3 size={13} /> {slide.time}</Badge>
-            </div>
+            <Badge tone="neutral"><Clock3 size={13} /> {slide.time}</Badge>
           </div>
           <SlideArtwork slide={slide} />
           <div className="slide-controls">
@@ -821,21 +819,24 @@ export function ReviewPage({
               Appearance
             </Button>
           </div>
-          <div className="tabs" role="tablist">
-            <button className={tab === "raw" ? "active" : ""} onClick={() => setTab("raw")}>
+          <div className="tabs lecture-notes-tabs" role="tablist" aria-label="Lecture Notes">
+            <button role="tab" aria-selected={tab === "raw"} className={tab === "raw" ? "active" : ""} onClick={() => setTab("raw")}>
               <MessageSquareText size={15} /> Raw Transcript
             </button>
             <button
-              className={tab === "polished" ? "active" : ""}
+              role="tab" aria-selected={tab === "polished"} className={tab === "polished" ? "active" : ""}
               onClick={() => setTab("polished")}
             >
               <Sparkles size={15} /> AI Polished
             </button>
             <button
-              className={tab === "personal" ? "active" : ""}
+              role="tab" aria-selected={tab === "personal"} className={tab === "personal" ? "active" : ""}
               onClick={() => setTab("personal")}
             >
               <Edit3 size={15} /> My Notes
+            </button>
+            <button role="tab" aria-selected={tab === "listen"} className={tab === "listen" ? "active" : ""} onClick={() => setTab("listen")}>
+              <Headphones size={15} /> Listen Mode
             </button>
           </div>
           {tab === "personal" && savedAnnotationsSection}
@@ -873,7 +874,7 @@ export function ReviewPage({
               </div>
             </section>
           )}
-          {tab !== "personal" && (
+          {(tab === "raw" || tab === "polished") && (
             <div
               className={surfaceClass}
               style={noteStyle}
@@ -990,6 +991,7 @@ export function ReviewPage({
               )}
             </div>
           )}
+          {tab === "listen" && <ListenMode key={lecture.id} lecture={lecture} slideId={slide.id} />}
           {whisperStatus && (
             <div className="ai-polish-progress" role="status" aria-live="polite">
               <div className="ai-polish-progress-head">
