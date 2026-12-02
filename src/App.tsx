@@ -692,7 +692,7 @@ function App() {
               onRemove={setBookmarkToDelete}
             />
           </div>
-          <div hidden={page !== "shared"} className={page === "shared" ? "flex flex-1" : undefined}>
+          <div hidden={page !== "shared"} className={page === "shared" ? "flex min-h-0 flex-1" : undefined}>
             <SharedSpace
               lectures={activeLectures}
               folders={folders}

@@ -39,3 +39,4 @@
 }
 
 .jot-mascot[data-mood="error"] .jot-mascot-halo { opacity: 0.45; }
+.lecture-requests-empty .jot-mascot { --jot-size: 144px; }
