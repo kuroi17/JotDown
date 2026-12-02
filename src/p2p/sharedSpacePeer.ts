@@ -819,25 +819,27 @@ export class SharedSpacePeerManager {
 
   public cancelLectureRequest(peerId: string, requestId: string) {
     const conn = this.connections.get(peerId);
-    if (!conn?.open) return;
+    if (!conn?.open) return false;
     const payload: WireMessage = { type: "CANCEL_REQUEST", requestId };
     conn.send(payload);
+    return true;
   }
 
   public nudgeLectureRequest(peerId: string, requestId: string) {
     const conn = this.connections.get(peerId);
-    if (!conn?.open) return;
+    if (!conn?.open) return false;
     const payload: WireMessage = {
       type: "NUDGE_REQUEST",
       requestId,
       fromName: this.localName,
     };
     conn.send(payload);
+    return true;
   }
 
   public declineLectureRequest(peerId: string, requestId: string, lectureTitle: string) {
     const conn = this.connections.get(peerId);
-    if (!conn?.open) return;
+    if (!conn?.open) return false;
     const payload: WireMessage = {
       type: "DECLINE_REQUEST",
       requestId,
@@ -845,6 +847,7 @@ export class SharedSpacePeerManager {
       fromName: this.localName,
     };
     conn.send(payload);
+    return true;
   }
 
   public async sendLecture(
