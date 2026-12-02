@@ -8,9 +8,7 @@
     return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
   }
 
-  function meetPromptBackButton(destination) {
-    return `<button id="prompt-btn-back" class="back-button" type="button">Back to ${destination}</button>`;
-  }
+  const MEET_PROMPT_BACK_BUTTON = `<button id="prompt-btn-back" class="meet-prompt-secondary meet-prompt-back" type="button">Back</button>`;
 
   function meetPromptMascot(step) {
     const idle = step === "onboarding";
@@ -190,7 +188,6 @@
         const storage = meetPromptIcon('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>');
         card.innerHTML = `
           <div class="meet-prompt-panel">
-            ${meetPromptBackButton("Capture Invitation")}
             ${meetPromptMascot(meetPromptStep)}
             <h2 id="meet-prompt-heading" class="meet-prompt-title">Your lecture, on your device.</h2>
             <div class="meet-prompt-info-cards">
@@ -208,6 +205,7 @@
               </section>
             </div>
             <div class="meet-prompt-actions">
+              ${MEET_PROMPT_BACK_BUTTON}
               <button id="prompt-btn-continue" class="meet-prompt-primary" type="button">Review Permission</button>
             </div>
           </div>
@@ -238,7 +236,6 @@
       const copy = meetPromptIcon('<rect width="13" height="14" x="8" y="8" rx="2"/><path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>');
       card.innerHTML = `
         <div class="meet-prompt-panel">
-          ${meetPromptBackButton("Privacy Overview")}
           ${meetPromptMascot("permission")}
           <div class="meet-prompt-field">
             <div>
@@ -262,6 +259,7 @@
           </div>
           <p class="meet-prompt-error" role="alert" hidden></p>
           <div class="meet-prompt-actions">
+            ${MEET_PROMPT_BACK_BUTTON}
             <button id="prompt-btn-start-direct" class="meet-prompt-primary" type="button" disabled>Start Capture</button>
           </div>
         </div>
@@ -321,7 +319,6 @@
           meetPromptSubject = draft;
           confirmedMeetTitle = confirmedTitle;
           setSubjectEditing(false, focusSubject);
-          showToast(draft ? "Lecture title saved." : "Lecture title cleared.", "success");
         };
         if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
           keepTitle();
@@ -330,7 +327,7 @@
         const controls = [subjectInput, saveButton, cancelButton];
         for (const control of controls) control.disabled = true;
         error.hidden = true;
-        const result = await sendBgMessage({ action: "CHECK_CAPTURE_SUBJECT", subject: draft, tabTitle: document.title });
+        const result = await sendBgMessage({ action: "CHECK_CAPTURE_SUBJECT", subject: draft });
         if (!subjectInput.isConnected) return;
         for (const control of controls) control.disabled = false;
         if (result?.status === "duplicate") {
@@ -359,7 +356,6 @@
               disposeSubjectConfirmation = null;
               if (confirmed) {
                 setSubjectEditing(false, focusSubject);
-                showToast("Lecture title deleted.", "success");
               } else {
                 deleteButton.focus({ preventScroll: true });
               }

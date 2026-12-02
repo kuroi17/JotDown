@@ -31,12 +31,12 @@
   text-align: center;
 }
 
-.delete-confirmation .jot-mascot {
+.feedback-dialog .jot-mascot {
   --jot-size: clamp(86px, 31vh, 192px);
   cursor: inherit;
 }
 
-.delete-confirmation .jot-mascot-halo {
+.feedback-dialog .jot-mascot-halo {
   width: 116%;
   height: 116%;
 }
@@ -66,6 +66,30 @@
   margin-top: 18px;
 }
 
+.feedback-notice {
+  width: min(340px, calc(100% - 32px));
+}
+
+.feedback-notice .feedback-dialog-actions {
+  grid-template-columns: 1fr;
+}
+
+.feedback-dialog-summary {
+  display: grid;
+  gap: 4px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #e9e2fa;
+  border-radius: 12px;
+  background: #f4efff;
+  overflow-wrap: anywhere;
+}
+
+.feedback-dialog-summary span {
+  color: #554977;
+  font-size: 13px;
+}
+
 .feedback-dialog button {
   min-height: 42px;
   padding: 6px 10px;
@@ -92,6 +116,21 @@
 .feedback-dialog button:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.feedback-dialog .feedback-dialog-close {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #554977;
 }
 
 .feedback-dialog .feedback-confirm,

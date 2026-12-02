@@ -1,7 +1,7 @@
 .listen-inline {
   --accent: #6648f6; --ink: #27264c; --sub: #73758c; --edge: #e7e6ef;
-  min-width: 0; min-height: 0; width: 100%; height: clamp(430px,65dvh,780px);
-  display: flex; flex: 1 0 auto; flex-direction: column; color: var(--ink); container-type: inline-size;
+  min-width: 0; width: 100%; height: max(260px, 100%);
+  display: flex; flex: none; flex-direction: column; color: var(--ink); container-type: size;
 }
 .lecture-notes-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .notes-panel .lecture-notes-tabs button { flex: 1 0 auto; padding-inline: 7px; white-space: nowrap; }
@@ -39,7 +39,7 @@
 .listen-inline button:disabled { opacity: .45; }
 .listen-options {
   position: absolute; z-index: 2; right: 0; bottom: calc(100% + 6px); width: min(300px,100%);
-  max-height: min(330px,60dvh); overflow-y: auto; display: grid; gap: 14px; padding: 16px;
+  max-height: min(330px, 60dvh, calc(100cqh - 58px)); overflow-y: auto; display: grid; gap: 14px; padding: 16px;
   border: 1px solid var(--edge); border-radius: 12px; background: white; box-shadow: 0 8px 28px #24214426;
 }
 .listen-options fieldset { padding: 0; border: none; }

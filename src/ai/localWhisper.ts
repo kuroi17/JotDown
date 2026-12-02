@@ -57,7 +57,7 @@ export async function saveWhisperComparison(
 }
 
 let whisperWorker: Worker | null = null;
-let activeReject: ((err: Error) => void) | null = null;
+let activeRequest = false;
 let reqSeq = 0;
 
 function getWhisperWorker(): Worker {
@@ -65,17 +65,6 @@ function getWhisperWorker(): Worker {
     whisperWorker = new Worker(new URL("./whisperWorker.ts", import.meta.url), { type: "module" });
   }
   return whisperWorker;
-}
-
-export function cancelLocalWhisper(): void {
-  if (whisperWorker) {
-    whisperWorker.terminate();
-    whisperWorker = null;
-  }
-  if (activeReject) {
-    activeReject(new Error("WHISPER_CANCELLED"));
-    activeReject = null;
-  }
 }
 
 async function decodeBlobsTo16kMono(chunks: Blob[], mimeType: string): Promise<Float32Array> {
@@ -107,17 +96,26 @@ export async function transcribeSamplesLocally(
   samples: Float32Array,
   slideNumber = 0,
   onProgress?: (p: WhisperProgress) => void,
+  signal?: AbortSignal,
 ): Promise<WhisperResult> {
+  signal?.throwIfAborted();
+  if (activeRequest) throw new Error("Whisper transcription is already running.");
   const w = getWhisperWorker();
   const requestId = `wh-${Date.now()}-${++reqSeq}`;
 
   return new Promise<WhisperResult>((resolve, reject) => {
-    activeReject = reject;
-
     const cleanup = () => {
       w.removeEventListener("message", onMessage);
       w.removeEventListener("error", onError);
-      if (activeReject === reject) activeReject = null;
+      signal?.removeEventListener("abort", onAbort);
+      activeRequest = false;
+    };
+
+    const onAbort = () => {
+      cleanup();
+      w.terminate();
+      whisperWorker = null;
+      reject(signal?.reason);
     };
 
     const onMessage = (event: MessageEvent<any>) => {
@@ -142,22 +140,31 @@ export async function transcribeSamplesLocally(
 
     const onError = (err: ErrorEvent) => {
       cleanup();
+      w.terminate();
+      whisperWorker = null;
       reject(new Error(err.message || "Whisper worker error."));
     };
 
     w.addEventListener("message", onMessage);
     w.addEventListener("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    activeRequest = true;
 
     // Transfer the Float32Array buffer zero-copy to the worker
-    w.postMessage(
-      {
-        type: "TRANSCRIBE_AUDIO",
-        requestId,
-        samples,
-        slideNumber,
-      },
-      [samples.buffer],
-    );
+    try {
+      w.postMessage(
+        {
+          type: "TRANSCRIBE_AUDIO",
+          requestId,
+          samples,
+          slideNumber,
+        },
+        [samples.buffer],
+      );
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 }
 
@@ -165,8 +172,10 @@ export async function transcribeSlideAudioLocally(
   slideId: string,
   slideNumber: number,
   onProgress?: (p: WhisperProgress) => void,
+  signal?: AbortSignal,
 ): Promise<WhisperResult> {
   const record = await getSlideAudio(slideId);
+  signal?.throwIfAborted();
   if (!record || !Array.isArray(record.chunks) || record.chunks.length === 0) {
     throw new Error("No recorded audio clip found for this slide.");
   }
@@ -180,5 +189,5 @@ export async function transcribeSlideAudioLocally(
   });
 
   const samples = await decodeBlobsTo16kMono(record.chunks, record.mimeType);
-  return transcribeSamplesLocally(samples, slideNumber, onProgress);
+  return transcribeSamplesLocally(samples, slideNumber, onProgress, signal);
 }

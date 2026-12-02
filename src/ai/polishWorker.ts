@@ -42,6 +42,8 @@ type PolishRequest =
 let loadedModelId: LocalAiModelId | null = null;
 let loadedDevice: "webgpu" | "wasm" = "wasm";
 let forceWasm = false;
+let receivedPolishRequest = false;
+let loadingRequestId = "prewarm";
 let generatorPromise: Promise<any> | null = null;
 
 function isWebGpuRuntimeError(message: string): boolean {
@@ -94,22 +96,20 @@ async function getGenerator(
   }
   const mustSwitchToWasm = forceWasm && loadedDevice === "webgpu";
   if (generatorPromise && loadedModelId === modelId && !mustSwitchToWasm) {
+    if (requestId !== "prewarm") loadingRequestId = requestId;
     return generatorPromise;
   }
 
   generatorPromise = null;
   loadedModelId = modelId;
+  loadingRequestId = requestId;
   const repoId = MODEL_REPOS[modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
-  await requestPersistentStorage();
-  const preferredDevice = forceWasm ? "wasm" : await detectDevice();
-  const cachedLocally = await isModelCached(repoId);
-
-  const loadWith = async (device: "webgpu" | "wasm", dtype: "q4" | "q8") => {
+  const loadWith = async (device: "webgpu" | "wasm", dtype: "q4" | "q8", cachedLocally: boolean) => {
     loadedDevice = device;
-    if (requestId !== "prewarm") {
+    if (loadingRequestId !== "prewarm") {
       self.postMessage({
         type: "PROGRESS",
-        requestId,
+        requestId: loadingRequestId,
         stage: "loading",
         modelId,
         device,
@@ -124,12 +124,12 @@ async function getGenerator(
       device,
       dtype,
       progress_callback: (info: any) => {
-        if (requestId === "prewarm") return;
+        if (loadingRequestId === "prewarm") return;
         if (info?.status === "progress" && typeof info.progress === "number") {
           const pct = Math.round(info.progress);
           self.postMessage({
             type: "PROGRESS",
-            requestId,
+            requestId: loadingRequestId,
             stage: "loading",
             modelId,
             device,
@@ -142,7 +142,7 @@ async function getGenerator(
         } else if (info?.status === "ready") {
           self.postMessage({
             type: "PROGRESS",
-            requestId,
+            requestId: loadingRequestId,
             stage: "ready",
             modelId,
             device,
@@ -155,18 +155,21 @@ async function getGenerator(
   };
 
   generatorPromise = (async () => {
+    await requestPersistentStorage();
+    const preferredDevice = forceWasm ? "wasm" : await detectDevice();
+    const cachedLocally = await isModelCached(repoId);
     try {
-      return await loadWith(preferredDevice, "q4");
+      return await loadWith(preferredDevice, "q4", cachedLocally);
     } catch {
       // Fallback: if WebGPU failed, retry cleanly on WASM CPU
       if (preferredDevice === "webgpu") {
         try {
-          return await loadWith("wasm", "q4");
+          return await loadWith("wasm", "q4", cachedLocally);
         } catch {
-          return await loadWith("wasm", "q8");
+          return await loadWith("wasm", "q8", cachedLocally);
         }
       }
-      return await loadWith("wasm", "q8");
+      return await loadWith("wasm", "q8", cachedLocally);
     }
   })().catch((err) => {
     generatorPromise = null;
@@ -757,13 +760,14 @@ self.onmessage = async (event: MessageEvent<PolishRequest>) => {
 
   if (req.type === "PREWARM_MODEL") {
     const repoId = MODEL_REPOS[req.modelId] || MODEL_REPOS["Qwen2.5-0.5B-Instruct"];
-    if (await isModelCached(repoId)) {
+    if (!receivedPolishRequest && await isModelCached(repoId) && !receivedPolishRequest) {
       getGenerator(req.modelId, "prewarm").catch(() => {});
     }
     return;
   }
 
   if (req.type !== "POLISH_SLIDE") return;
+  receivedPolishRequest = true;
 
   try {
     const cleanedTranscript = cleanAsrTranscript(req.rawTranscript);

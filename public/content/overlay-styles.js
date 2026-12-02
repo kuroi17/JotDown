@@ -176,20 +176,21 @@
         }
 
         .toolbar-action:hover .toolbar-tooltip,
-        .icon-button:focus-visible + .toolbar-tooltip,
-        .live-preview-latest:focus-visible + .toolbar-tooltip {
+        .icon-button:focus-visible + .toolbar-tooltip {
           visibility: visible;
         }
 
         .live-preview {
-          --preview-top: 68px;
+          --preview-default-top: 68px;
+          --preview-top: var(--preview-default-top);
           position: fixed;
           top: var(--preview-top);
           right: 12px;
           width: var(--preview-width, 326px);
           height: var(--preview-height, 480px);
-          max-width: calc(100vw - 24px);
-          max-height: max(0px, calc(100dvh - var(--preview-top) - 86px));
+          max-width: 100vw;
+          max-height: 100dvh;
+          container-type: inline-size;
           z-index: 2147483645;
           pointer-events: auto;
           display: flex;
@@ -220,7 +221,12 @@
           display: flex;
           align-items: center;
           gap: 6px;
+          cursor: grab;
+          touch-action: none;
+          user-select: none;
         }
+
+        .live-preview[data-dragging] .live-preview-header { cursor: grabbing; }
 
         .live-preview-header h2 {
           margin-inline-end: auto;
@@ -234,7 +240,6 @@
           overflow: hidden;
           text-overflow: ellipsis;
           text-align: center;
-          white-space: nowrap;
           font-variant-numeric: tabular-nums;
         }
 
@@ -245,7 +250,8 @@
           gap: 6px;
         }
 
-        .live-preview-nav button {
+        .live-preview-nav > button,
+        .live-preview-nav-end > button {
           display: inline-flex;
           align-items: center;
           gap: 4px;
@@ -260,12 +266,90 @@
 
         .live-preview-nav-end {
           display: flex;
+          align-items: center;
           justify-self: end;
           gap: 4px;
         }
 
-        .live-preview-nav .live-preview-latest { padding-inline: 5px; }
-        .live-preview-nav .toolbar-tooltip { z-index: 1; }
+        .live-preview-jump .custom-select { position: relative; }
+
+        .live-preview-jump .custom-select-trigger {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          min-height: 28px;
+          gap: 5px;
+          padding: 4px 7px;
+          border: 1px solid var(--toolbar-line);
+          border-radius: 8px;
+          background: white;
+          color: var(--toolbar-ink);
+          font-size: 11px;
+          font-weight: 650;
+          white-space: nowrap;
+        }
+
+        .live-preview-jump .custom-select-trigger:hover:not(:disabled) {
+          background: #faf9ff;
+          border-color: #cfc8f3;
+        }
+
+        .live-preview-jump .custom-select-trigger[aria-expanded="true"] {
+          border-color: #7054f0;
+          box-shadow: 0 0 0 2px #7054f033;
+        }
+
+        .live-preview-jump .custom-select-trigger svg {
+          flex: none;
+          color: #7054f0;
+        }
+
+        .live-preview-jump .custom-select-trigger[aria-expanded="true"] svg {
+          transform: rotate(180deg);
+        }
+
+        .live-preview-jump .custom-select-list {
+          position: absolute;
+          top: calc(100% + 4px);
+          inset-inline-end: 0;
+          z-index: 1;
+          min-width: 100%;
+          max-height: clamp(0px, calc(var(--preview-height, 480px) - 84px), 148px);
+          overflow: auto;
+          overscroll-behavior: contain;
+          padding-block: 3px;
+          border: 1px solid #e8e4f8;
+          border-radius: 10px;
+          background: white;
+          box-shadow: 0 5px 16px #29145524;
+        }
+
+        .live-preview-jump .custom-select-option {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          width: 100%;
+          padding: 6px 8px;
+          background: white;
+          color: var(--toolbar-ink);
+          font-size: 11px;
+          text-align: start;
+          white-space: nowrap;
+        }
+
+        .live-preview-jump .custom-select-option:hover { background: #faf9ff; }
+
+        .live-preview-jump .custom-select-option[aria-selected="true"] {
+          background: #f0edff;
+          color: #5f45db;
+          font-weight: 650;
+        }
+
+        @container (max-width: 285px) {
+          .live-preview-nav > button span,
+          .live-preview-nav-end > button span { display: none; }
+        }
 
         .live-preview-close {
           display: grid;
@@ -283,7 +367,8 @@
           outline-offset: -2px;
         }
 
-        .live-preview-nav button:hover:not(:disabled) {
+        .live-preview-nav > button:hover:not(:disabled),
+        .live-preview-nav-end > button:hover:not(:disabled) {
           background: #e1d5fa;
         }
 
@@ -330,7 +415,7 @@
           font-weight: 700;
         }
 
-        .live-preview-notes p {
+        .live-preview-notes .lp-transcript {
           color: #544571;
           font-size: 13px;
           line-height: 1.55;
@@ -351,23 +436,19 @@
           line-height: 1.3;
         }
 
-        .live-preview-notes .lp-speaker:first-child {
+        .live-preview-notes .lp-transcript-segment:first-child .lp-speaker {
           margin-top: 0;
         }
 
         .live-preview-notes .lp-seg-row {
-          display: flex;
-          align-items: flex-start;
-          gap: 8px;
           margin-bottom: 6px;
         }
 
-        .live-preview-notes .lp-seg-row:last-child {
+        .live-preview-notes .lp-transcript-segment:last-child .lp-seg-row {
           margin-bottom: 0;
         }
 
         .live-preview-notes .lp-seg-time {
-          flex: none;
           min-width: 38px;
           margin-top: 2px;
           padding: 1px 6px;
@@ -381,10 +462,26 @@
         }
 
         .live-preview-notes .lp-seg-text {
-          flex: 1;
-          min-width: 0;
           color: #362a52;
         }
+
+        .lp-transcript .unlinked-annotations h3 {
+          margin-top: 10px;
+          font-size: 12px;
+          font-weight: 700;
+        }
+
+        .lp-transcript .annotation-meta {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: baseline;
+          gap: 4px 10px;
+          color: #5d408e;
+          font-size: 11px;
+        }
+
+        .lp-transcript .annotation-type { font-weight: 700; }
+        .lp-transcript .annotation-previews p { margin-top: 3px; }
 
         .live-preview-resize {
           position: absolute;
@@ -554,7 +651,7 @@
 
         @media (max-width: 440px) {
           .pill-container { border-radius: 20px; }
-          .live-preview { --preview-top: 96px; }
+          .live-preview { --preview-default-top: 96px; }
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -925,10 +1022,6 @@
           margin-top: calc(var(--meet-prompt-permission-gap) + 5px);
         }
 
-        .meet-prompt-card:not([data-step="invitation"]) .meet-prompt-actions > .meet-prompt-primary {
-          grid-column: 2;
-        }
-
         .meet-prompt-primary,
         .meet-prompt-secondary,
         .meet-prompt-dashboard {
@@ -946,12 +1039,26 @@
           line-height: 1.2;
         }
 
-        .meet-prompt-primary { background: linear-gradient(155deg, #7724db, #5615bf); color: #fff; }
-        .meet-prompt-primary:hover:not(:disabled) { background: #5314b7; }
+        #modal-slot > .feedback-dialog {
+          --font-body: "Segoe UI", system-ui, sans-serif;
+          border-color: var(--toolbar-line);
+          outline: none;
+        }
+
+        .meet-prompt-primary,
+        #modal-slot > .feedback-dialog:not(.delete-confirmation) .feedback-confirm {
+          border-color: transparent;
+          background: linear-gradient(155deg, #7724db, #5615bf);
+          color: #fff;
+        }
+        .meet-prompt-primary:hover:not(:disabled),
+        #modal-slot > .feedback-dialog:not(.delete-confirmation) .feedback-confirm:hover:not(:disabled) { background: #5314b7; }
         .meet-prompt-primary:disabled { background: #9b72d8; color: #fff; opacity: 1; }
 
         .meet-prompt-secondary { border-color: #c9c7de; background: transparent; color: #474866; }
         .meet-prompt-secondary:hover:not(:disabled) { background: #efebf8; }
+        .meet-prompt-back { border-color: #dacbf7; background: #fff; }
+        .meet-prompt-back:hover:not(:disabled) { background: #f4edff; }
 
         .meet-prompt-dashboard {
           width: 100%;

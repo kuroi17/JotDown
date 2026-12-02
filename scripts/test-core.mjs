@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { Script } from "node:vm";
 
 const ROOT = process.cwd();
 const readJoin = (files) =>
@@ -197,7 +197,7 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
     ...BG_SCRIPT_FILES,
     "public/db.js",
   ]) {
-    execSync(`node --check "${path.join(ROOT, f)}"`, { stdio: "pipe" });
+    new Script(fs.readFileSync(path.join(ROOT, f), "utf8"), { filename: f });
   }
   const distDir = path.join(ROOT, "dist");
   assert(fs.existsSync(distDir), "dist/ folder missing — run npm run build");
@@ -215,6 +215,7 @@ test("Extension scripts pass Node syntax check & dist/ build contains all MV3 bu
     "content/local-audio.js",
     "content/meet-prompt.js",
     "assets/feedback.js",
+    "assets/live-transcript.js",
     "db.js",
     "index.html",
     "popup.html",
@@ -408,15 +409,14 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   const appSrc = readJoin([
     "src/App.tsx",
     "src/pages/ReviewPage.tsx",
+    "src/pages/useLecturePolishing.ts",
     "src/pages/lectureExport.ts",
     "src/pages/LibraryPage.tsx",
     "src/pages/SettingsPages.tsx",
   ]);
   assert(
-    /autoFinishedRef\.current\.add\(lecture\.id\);\s*let cancelled = false;/.test(
-      appSrc,
-    ) &&
-      appSrc.includes("if (!cancelled) onAutoFinishConsumed();") &&
+    appSrc.includes("useLecturePolishing({") &&
+      appSrc.includes("if (automatic) latest.current.onAutoFinishConsumed();") &&
       appSrc.includes("saveWhisperComparison") &&
       appSrc.includes("Retry Local Transcription") &&
       !appSrc.includes('style={tab === "raw" ? undefined : noteStyle}') &&
@@ -434,7 +434,7 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
   );
   assert(
     popupSrc.includes("START_AUDIO_FALLBACK") &&
-      popupSrc.includes("STOP_AUDIO_FALLBACK") &&
+      popupSrc.includes("SET_CAPTURE_WHISPER_MODE") &&
       popupSrc.includes("Whisper Audio Backup"),
     "Popup.tsx must expose default-ON Whisper Audio Backup switch and auto-attach silent tab audio",
   );
@@ -453,6 +453,12 @@ test("Whisper comparison requires matching context and preserves original captio
   assert.deepEqual(compare([original], spoken), [
     { ...original, correctedText: spoken },
   ]);
+  const timed = { ...original, captionEvents: [{ elapsedMs: 3000, from: 0, text }] };
+  assert.deepEqual(compare([timed], spoken), [{
+    ...timed,
+    correctedText: spoken,
+    captionCorrections: [{ offset: text.indexOf("estimatte"), originalLength: 9, correctedLength: 8 }],
+  }]);
   assert.deepEqual(
     compare([original], "We are going to explain the population mean."),
     [original],
@@ -469,7 +475,7 @@ test("Whisper comparison requires matching context and preserves original captio
   assert.equal(original.text, text);
 });
 
-test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across manifest, background, and content", () => {
+test("Meet caption state and activation prompt wired across manifest, background, and content", () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(ROOT, "public/manifest.json"), "utf8"),
   );
@@ -479,14 +485,16 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
     "manifest web_accessible_resources must expose jot/* and logo.png",
   );
   assert(
-    contentSrc.includes("getCaptionIconToken") &&
-      contentSrc.includes("tryHotkeyFallback"),
-    "content.js missing 3-layer auto-caption engine",
+    contentSrc.includes("beginCaptionSession") &&
+      contentSrc.includes("restoreMeetCaptionSetting") &&
+      !contentSrc.includes('code: "KeyC"'),
+    "Capture must track caption changes and restore them without a shortcut",
   );
   assert(
     contentSrc.includes("isMeetCaptionToggleButton") &&
       contentSrc.includes("isExplicitTurnOnCaptionsButton") &&
-      contentSrc.includes("findExplicitTurnOnCaptionsControl") &&
+      contentSrc.includes("isExplicitTurnOffCaptionsButton") &&
+      contentSrc.includes("getMeetCaptionControls") &&
       contentSrc.includes('jsname="RrG0hf"') &&
       contentSrc.includes(".gPfPb"),
     "content.js missing live-verified 2026 Meet sub-bar auto-caption engine",
@@ -517,7 +525,8 @@ test("3-layer auto-captions & Anti-Forgot Meet activation prompt wired across ma
     bgSrc.includes("MEET_CALL_STATUS") &&
       bgSrc.includes("extractMeetRoomCodeFromUrl") &&
       bgSrc.includes("SAVE_LOCAL_SLIDE_AUDIO") &&
-      bgSrc.includes('const header = [speaker, segment.time].filter(Boolean).join(" • ");') &&
+      bgSrc.includes("segments: transcript") &&
+      contentSrc.includes("assets/live-transcript.js") &&
       contentSrc.includes("IGNORED_CAPTION_TEXT_RE") &&
       contentSrc.includes("setSlideTransitionHold") &&
       contentSrc.includes("CAPTION_SEGMENT_ROTATE_MS") &&

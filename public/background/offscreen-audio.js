@@ -75,8 +75,8 @@ async function primeCaptureAudio(tabId, whisperMode) {
   return Boolean(result?.ok);
 }
 
-async function sendConfirmedCapture(tabId, subject, confirmedTitle) {
-  const message = { action: "START_CONFIRMED_CAPTURE", subject, confirmedTitle, permissionConfirmed: true };
+async function sendConfirmedCapture(tabId, subject, confirmedTitle, captureWhisperMode) {
+  const message = { action: "START_CONFIRMED_CAPTURE", subject, confirmedTitle, captureWhisperMode, permissionConfirmed: true };
   try {
     const result = await chrome.tabs.sendMessage(tabId, message);
     if (result) return result;
@@ -89,9 +89,11 @@ async function sendConfirmedCapture(tabId, subject, confirmedTitle) {
 
 let captureStartPending = false;
 
-async function startCaptureFromPopup(tabId, subject, confirmedTitle) {
+async function startCaptureFromPopup(tabId, subject, confirmedTitle, captureWhisperMode) {
   try {
-    const { isCapturing, whisperMode = "auto" } = await chrome.storage.local.get(["isCapturing", "whisperMode"]);
+    const stored = await chrome.storage.local.get(["isCapturing", "whisperMode"]);
+    const { isCapturing } = stored;
+    const whisperMode = captureWhisperMode ?? stored.whisperMode ?? DEFAULT_STATE.whisperMode;
     if (isCapturing) return { status: "busy" };
 
     const tab = await chrome.tabs.get(tabId);
@@ -100,7 +102,7 @@ async function startCaptureFromPopup(tabId, subject, confirmedTitle) {
     }
 
     await chrome.storage.session.remove("failedCaptureTabId").catch(() => {});
-    const title = cleanLectureTitle(tab.title, typeof subject === "string" ? subject : "");
+    const title = typeof subject === "string" ? subject.trim() : "";
     const conflict = await findCaptureTitleConflict(title, confirmedTitle);
     if (conflict) return conflict;
     if (whisperMode !== "off") {
@@ -108,7 +110,7 @@ async function startCaptureFromPopup(tabId, subject, confirmedTitle) {
       await primeCaptureAudio(tabId, whisperMode).catch(() => {});
     }
 
-    const result = await sendConfirmedCapture(tabId, subject, confirmedTitle);
+    const result = await sendConfirmedCapture(tabId, subject, confirmedTitle, captureWhisperMode);
     if (result?.status === "duplicate") {
       await stopOffscreenDocument().catch(() => {});
       return result;

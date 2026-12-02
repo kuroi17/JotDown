@@ -193,8 +193,8 @@ button:focus-visible, input:focus-visible {
 .setup-actions { display: grid; gap: 10px; grid-template-columns: 1fr 1.3fr; }
 .onboarding-actions { grid-template-columns: 1fr 1fr; margin-top: var(--popup-gap); }
 .permission-actions { grid-template-columns: 1fr 1.76fr; }
-.permission-actions > .popup-primary,
-.popup-capture .setup-actions > .popup-primary { grid-column: 2; }
+.setup-actions > .popup-secondary { border-color: #dacbf7; }
+.setup-actions > .popup-secondary:hover:not(:disabled) { background: #f4edff; }
 .popup-text-button {
   display: inline-flex;
   align-items: center;

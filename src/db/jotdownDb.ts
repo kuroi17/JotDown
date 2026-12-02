@@ -1,10 +1,13 @@
 import {
   defaultAppearance,
-  seedFolders,
+  getSlideQuickNotes,
+  subjects,
   type Appearance,
   type Bookmark,
   type Lecture,
   type LibraryFolder,
+  type QuickNote,
+  type Slide,
 } from "../data";
 
 export const DB_NAME = "jotdown-db";
@@ -34,6 +37,7 @@ export type JotDownSnapshot = {
 
 const STORES = ["lectures", "bookmarks", "folders", "meta", "slideAudio"] as const;
 type StoreName = (typeof STORES)[number];
+const discardedCapturePrefix = "discardedCapture:";
 
 const bundledLectureIds = new Set([
   "lecture-client-server",
@@ -49,6 +53,24 @@ const bundledLectureIds = new Set([
   "sample-usability-testing",
   "sample-sql-joins",
 ]);
+
+const bundledFolderIcons = new Map([
+  ["it314", "code"],
+  ["it321", "layout"],
+  ["cs311", "database"],
+]);
+
+function isBundledFolder(folder: LibraryFolder): boolean {
+  const icon = bundledFolderIcons.get(folder.id);
+  const subject = subjects.find(({ id }) => id === folder.id);
+  return Boolean(icon && subject && folder.icon === icon && folder.name === subject.code &&
+    folder.description === subject.name && folder.color === subject.color);
+}
+
+function unfileMissingFolder(lecture: Lecture, folderIds: ReadonlySet<string>): Lecture {
+  if (lecture.folderId === null || (lecture.folderId && folderIds.has(lecture.folderId))) return lecture;
+  return { ...lecture, folderId: null };
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -163,12 +185,20 @@ export function normalizeAppearance(raw?: Partial<Appearance>): Appearance {
   return merged;
 }
 
-async function upsertStore<T>(storeName: StoreName, items: T[]): Promise<void> {
+async function getDiscardedCaptureIds(tx: IDBTransaction): Promise<Set<string>> {
+  const range = IDBKeyRange.bound(discardedCapturePrefix, `${discardedCapturePrefix}\uffff`);
+  const keys = await reqToPromise(tx.objectStore("meta").getAllKeys(range));
+  return new Set(keys.map((key) => String(key).slice(discardedCapturePrefix.length)));
+}
+
+// Upsert without clearing recordings written by the background service worker.
+export async function syncLectures(lectures: Lecture[]): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction(storeName, "readwrite");
-  const store = tx.objectStore(storeName);
-  for (const item of items) {
-    store.put(item);
+  const tx = db.transaction(["lectures", "meta"], "readwrite");
+  const store = tx.objectStore("lectures");
+  const discarded = await getDiscardedCaptureIds(tx);
+  for (const lecture of lectures) {
+    if (!discarded.has(lecture.id)) store.put(lecture);
   }
   await txDone(tx);
 }
@@ -176,14 +206,79 @@ async function upsertStore<T>(storeName: StoreName, items: T[]): Promise<void> {
 // --- Lectures ---
 export const getAllLectures = () => getAllFromStore<Lecture>("lectures");
 export const getLecture = (id: string) => getByKey<Lecture>("lectures", id);
-export const putLecture = (lecture: Lecture) => putOne("lectures", lecture);
+export const putLecture = (lecture: Lecture) => syncLectures([lecture]);
 export const deleteLecture = (id: string) => deleteOne("lectures", id);
-// Non-destructive upsert: never calls store.clear(), so background-captured recordings are never wiped
-export const syncLectures = (lectures: Lecture[]) => upsertStore("lectures", lectures);
+
+async function saveSlideText(
+  lectureId: string,
+  slideId: string,
+  fields: Partial<Pick<Slide, "polished" | "personal">>,
+): Promise<boolean> {
+  if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+    const result = await chrome.runtime.sendMessage({
+      action: "UPDATE_SLIDE_FIELDS", lectureId, slideId, fields,
+    });
+    return result?.status === "saved";
+  }
+  const db = await openDb();
+  const tx = db.transaction("lectures", "readwrite");
+  const store = tx.objectStore("lectures");
+  const lecture = await reqToPromise<Lecture | undefined>(store.get(lectureId));
+  const slide = lecture?.slides.find(({ id }) => id === slideId);
+  if (lecture && slide && !lecture.deleted) {
+    Object.assign(slide, fields);
+    store.put(lecture);
+  }
+  await txDone(tx);
+  if (!slide || lecture?.deleted) return false;
+  broadcastSync("slide-fields-updated");
+  return true;
+}
+
+export async function saveSlidePolish(lectureId: string, slideId: string, polished: string): Promise<void> {
+  if (!await saveSlideText(lectureId, slideId, { polished })) {
+    throw new Error("Could not save the polished slide.");
+  }
+}
+
+export const saveSlideStudyNote = (lectureId: string, slideId: string, personal: string) =>
+  saveSlideText(lectureId, slideId, { personal });
+
+export async function saveSlideQuickNote(lectureId: string, slideId: string, note: QuickNote): Promise<boolean> {
+  if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+    const { id: noteId, ...fields } = note;
+    const result = await chrome.runtime.sendMessage({
+      action: "UPDATE_SLIDE_QUICK_NOTE", lectureId, slideId, noteId, create: true, ...fields,
+    });
+    return result?.status === "saved";
+  }
+  const db = await openDb();
+  const tx = db.transaction("lectures", "readwrite");
+  const store = tx.objectStore("lectures");
+  const lecture = await reqToPromise<Lecture | undefined>(store.get(lectureId));
+  const slide = !lecture?.deleted && lecture?.slides.find(({ id }) => id === slideId);
+  if (lecture && slide) {
+    const notes = getSlideQuickNotes(slide);
+    if (!notes.some(({ id }) => id === note.id)) {
+      slide.quickNotes = [note, ...notes];
+      delete slide.quickNote;
+      store.put(lecture);
+    }
+  }
+  await txDone(tx);
+  if (slide) broadcastSync("slide-quick-notes-updated");
+  return Boolean(slide);
+}
 
 // --- Bookmarks ---
 export const getAllBookmarks = () => getAllFromStore<Bookmark>("bookmarks");
-export const putBookmark = (bookmark: Bookmark) => putOne("bookmarks", bookmark);
+export async function putBookmark(bookmark: Bookmark): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(["bookmarks", "meta"], "readwrite");
+  const discarded = await reqToPromise(tx.objectStore("meta").getKey(`${discardedCapturePrefix}${bookmark.lectureId}`));
+  if (!discarded) tx.objectStore("bookmarks").put(bookmark);
+  await txDone(tx);
+}
 export const deleteBookmark = (id: string) => deleteOne("bookmarks", id);
 
 export async function updateBookmarkNote(id: string, note: string): Promise<boolean> {
@@ -226,7 +321,12 @@ export async function saveSlideAudioBlob(
 ): Promise<void> {
   if (!slideId || !lectureId || !blob || blob.size === 0) return;
   const db = await openDb();
-  const tx = db.transaction("slideAudio", "readwrite");
+  const tx = db.transaction(["slideAudio", "meta"], "readwrite");
+  const discarded = await reqToPromise(tx.objectStore("meta").getKey(`${discardedCapturePrefix}${lectureId}`));
+  if (discarded) {
+    await txDone(tx);
+    return;
+  }
   const store = tx.objectStore("slideAudio");
   const existing = (await reqToPromise(store.get(slideId))) as SlideAudioRecord | undefined;
   const chunks = existing ? [...existing.chunks, blob] : [blob];
@@ -512,13 +612,16 @@ export function sanitizeLectureTranscripts(lecture: Lecture): {
     let slideChanged = false;
     const nextTranscript: typeof slide.transcript = [];
     for (const seg of slide.transcript) {
-      const collapsed = collapseTranscriptStutterLoops(seg.text || "");
+      // Caption events are edits against the stored text. Capture already cleans these
+      // revisions before timing them, so legacy cleanup must leave their text intact.
+      const hasCaptionEvents = Boolean(seg.captionEvents?.length);
+      const collapsed = hasCaptionEvents ? seg.text : collapseTranscriptStutterLoops(seg.text || "");
       const rawWords = collapsed.split(/\s+/).filter(Boolean);
       const cleanWords =
-        rawWords.length >= 30
+        !hasCaptionEvents && rawWords.length >= 30
           ? sanitizeSlideWords(rawWords, priorNgrams, ngramSize)
           : rawWords;
-      const cleanText = cleanWords
+      const cleanText = hasCaptionEvents ? seg.text : cleanWords
         .join(" ")
         .replace(/^[\s.,;:!?–—-]+/, "")
         .trim();
@@ -531,6 +634,8 @@ export function sanitizeLectureTranscripts(lecture: Lecture): {
         const prevSeg = nextTranscript[nextTranscript.length - 1];
         if (
           prevSeg &&
+          !hasCaptionEvents &&
+          !prevSeg.captionEvents?.length &&
           prevSeg.speaker === seg.speaker &&
           (prevSeg.text === cleanText ||
             prevSeg.text.endsWith(cleanText) ||
@@ -571,6 +676,18 @@ function normalizeWhisperMode(raw?: unknown): WhisperMode {
   return "auto";
 }
 
+async function repairStoredTranscript(lectureId: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("lectures", "readwrite");
+  const store = tx.objectStore("lectures");
+  const latest = await reqToPromise<Lecture | undefined>(store.get(lectureId));
+  if (latest) {
+    const { lecture, changed } = sanitizeLectureTranscripts(latest);
+    if (changed) store.put(lecture);
+  }
+  await txDone(tx);
+}
+
 // --- Snapshot Read & Atomic Seed / Migration ---
 export async function readFullSnapshot(options?: {
   skipWriteBackLectureId?: string | null;
@@ -590,7 +707,8 @@ export async function readFullSnapshot(options?: {
     // Never write back the active live-capturing lecture from the Dashboard:
     // background.js owns all writes to it via enqueueDbWrite (prevents overwriting incoming captions/slides).
     if (changed && item.id !== skipId) {
-      putLecture(cleaned).catch(() => {});
+      // Repair the current record so a snapshot cannot undo newer Study Notes edits.
+      repairStoredTranscript(item.id).catch(() => {});
     }
     return cleaned;
   });
@@ -598,7 +716,7 @@ export async function readFullSnapshot(options?: {
   return {
     lectures,
     bookmarks,
-    folders,
+    folders: folders.filter((folder) => !isBundledFolder(folder)),
     appearance: normalizeAppearance(rawAppearance),
     aiModel: rawAiModel === "SmolLM2-360M-Instruct" ? rawAiModel : "Qwen2.5-0.5B-Instruct",
     whisperMode: normalizeWhisperMode(rawWhisperMode),
@@ -613,16 +731,19 @@ export async function importBackupJson(data: {
   aiModel?: LocalAiModelId;
   whisperMode?: WhisperMode;
 }): Promise<JotDownSnapshot> {
-  const nextFolders = data.folders?.length ? data.folders : seedFolders;
+  const nextFolders = (data.folders ?? []).filter((folder) => !isBundledFolder(folder));
+  const folderIds = new Set(nextFolders.map(({ id }) => id));
   const nextAppearance = normalizeAppearance(data.appearance);
   const nextAiModel: LocalAiModelId =
     data.aiModel === "SmolLM2-360M-Instruct" ? data.aiModel : "Qwen2.5-0.5B-Instruct";
   const nextWhisperMode: WhisperMode = normalizeWhisperMode(data.whisperMode);
-  const lectures = data.lectures.filter(({ id }) => !bundledLectureIds.has(id));
-  const bookmarks = data.bookmarks.filter(({ lectureId }) => !bundledLectureIds.has(lectureId));
-
   const db = await openDb();
   const tx = db.transaction(["lectures", "bookmarks", "folders", "meta"], "readwrite");
+  const discarded = await getDiscardedCaptureIds(tx);
+  const lectures = data.lectures
+    .filter(({ id }) => !bundledLectureIds.has(id) && !discarded.has(id))
+    .map((lecture) => unfileMissingFolder(lecture, folderIds));
+  const bookmarks = data.bookmarks.filter(({ lectureId }) => !bundledLectureIds.has(lectureId) && !discarded.has(lectureId));
 
   const lectureStore = tx.objectStore("lectures");
   lectureStore.clear();
@@ -691,8 +812,39 @@ async function removeBundledLectures() {
   await txDone(tx);
 }
 
+async function removeBundledFolders() {
+  const db = await openDb();
+  const tx = db.transaction(["folders", "lectures"], "readwrite");
+  const folders = tx.objectStore("folders");
+  const candidates = await Promise.all([...bundledFolderIcons.keys()].map((id) =>
+    reqToPromise<LibraryFolder | undefined>(folders.get(id)),
+  ));
+  const removedFolderIds = new Set<string>();
+  for (const folder of candidates) {
+    if (folder && isBundledFolder(folder)) {
+      folders.delete(folder.id);
+      removedFolderIds.add(folder.id);
+    }
+  }
+
+  if (removedFolderIds.size) {
+    const request = tx.objectStore("lectures").openCursor();
+    let cursor = await reqToPromise(request);
+    while (cursor) {
+      const lecture = cursor.value as Lecture;
+      if (lecture.folderId && removedFolderIds.has(lecture.folderId)) {
+        cursor.update({ ...lecture, folderId: null });
+      }
+      cursor.continue();
+      cursor = await reqToPromise(request);
+    }
+  }
+  await txDone(tx);
+}
+
 export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotDownSnapshot> {
   await removeBundledLectures();
+  await removeBundledFolders();
   const alreadySeeded = await getMeta<boolean>("seeded");
   if (alreadySeeded) {
     return readFullSnapshot();
@@ -708,31 +860,34 @@ export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotD
         folders?: LibraryFolder[];
         appearance?: Partial<Appearance>;
       };
-      const hasFolderModel = Array.isArray(parsed.folders);
-      const savedFolders = parsed.folders?.length ? parsed.folders : seedFolders;
+      const savedFolders = Array.isArray(parsed.folders)
+        ? parsed.folders.filter((folder) => !isBundledFolder(folder))
+        : [];
       const db = await openDb();
       const tx = db.transaction(["lectures", "bookmarks", "folders", "meta"], "readwrite");
       const lectureStore = tx.objectStore("lectures");
       const bookmarkStore = tx.objectStore("bookmarks");
-      const [existingLectureKeys, existingBookmarkKeys] = await Promise.all([
+      const folderStore = tx.objectStore("folders");
+      const [existingLectureKeys, existingBookmarkKeys, existingFolderKeys] = await Promise.all([
         reqToPromise(lectureStore.getAllKeys()),
         reqToPromise(bookmarkStore.getAllKeys()),
+        reqToPromise(folderStore.getAllKeys()),
       ]);
       const existingLectureIds = new Set(existingLectureKeys);
       const existingBookmarkIds = new Set(existingBookmarkKeys);
+      const folderIds = new Set([
+        ...existingFolderKeys.filter((key) => typeof key === "string"),
+        ...savedFolders.map(({ id }) => id),
+      ]);
       for (const lecture of parsed.lectures || []) {
         if (bundledLectureIds.has(lecture.id) || existingLectureIds.has(lecture.id)) continue;
-        lectureStore.put({
-          ...lecture,
-          folderId: hasFolderModel ? (lecture.folderId ?? null) : lecture.subjectId,
-        });
+        lectureStore.put(unfileMissingFolder(lecture, folderIds));
       }
       for (const bookmark of parsed.bookmarks || []) {
         if (!bundledLectureIds.has(bookmark.lectureId) && !existingBookmarkIds.has(bookmark.id)) {
           bookmarkStore.put(bookmark);
         }
       }
-      const folderStore = tx.objectStore("folders");
       for (const folder of savedFolders) folderStore.put(folder);
       const metaStore = tx.objectStore("meta");
       metaStore.put({ key: "appearance", value: normalizeAppearance(parsed.appearance) });
@@ -749,9 +904,8 @@ export async function loadOrSeedDatabase(legacyStorageKey: string): Promise<JotD
     // Fall back to clean seed below if legacy storage is malformed
   }
 
-  // Initialize preferences and folders alongside any captures already saved by the extension.
+  // Initialize preferences alongside any captures already saved by the extension.
   await Promise.all([
-    upsertStore("folders", seedFolders),
     setMeta("appearance", defaultAppearance),
     setMeta("aiModel", "Qwen2.5-0.5B-Instruct"),
     setMeta("whisperMode", "auto"),

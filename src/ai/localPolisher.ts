@@ -100,7 +100,8 @@ export function extractCarryOverSummary(markdown: string): string {
 }
 
 let worker: Worker | null = null;
-let activeReject: ((err: Error) => void) | null = null;
+let activeCancel: (() => void) | null = null;
+let workerModel: LocalAiModelId | null = null;
 let reqCounter = 0;
 let preferWasmAfterGpuLoss = false;
 
@@ -112,19 +113,23 @@ function resetWorker(): void {
   if (worker) {
     worker.terminate();
     worker = null;
+    workerModel = null;
   }
 }
 
-function getWorker(): Worker {
+function getWorker(modelId: LocalAiModelId): Worker {
+  if (workerModel !== modelId) resetWorker();
   if (!worker) {
     worker = new Worker(new URL("./polishWorker.ts", import.meta.url), { type: "module" });
+    workerModel = modelId;
   }
   return worker;
 }
 
 export function prewarmLocalAiIfCached(modelId: LocalAiModelId): void {
+  if (activeCancel) return;
   try {
-    const w = getWorker();
+    const w = getWorker(modelId);
     w.postMessage({ type: "PREWARM_MODEL", modelId });
   } catch {
     // Ignore if worker unavailable
@@ -132,12 +137,8 @@ export function prewarmLocalAiIfCached(modelId: LocalAiModelId): void {
 }
 
 export function cancelLocalPolish(): void {
-  resetWorker();
-  if (activeReject) {
-    const reject = activeReject;
-    activeReject = null;
-    reject(new Error("POLISH_CANCELLED"));
-  }
+  if (activeCancel) activeCancel();
+  else resetWorker();
 }
 
 function runPolishOnce(
@@ -151,16 +152,25 @@ function runPolishOnce(
   },
   forceDevice: "wasm" | undefined,
   onProgress?: (progress: PolishProgress) => void,
+  signal?: AbortSignal,
 ): Promise<PolishResult> {
   return new Promise((resolve, reject) => {
-    const w = getWorker();
+    signal?.throwIfAborted();
+    if (activeCancel) throw new Error("Local AI polishing is already running.");
+    const w = getWorker(params.modelId);
     const requestId = `polish-${Date.now()}-${++reqCounter}`;
-    activeReject = reject;
 
     const cleanup = () => {
       w.removeEventListener("message", handleMessage);
       w.removeEventListener("error", handleError);
-      if (activeReject === reject) activeReject = null;
+      signal?.removeEventListener("abort", cancel);
+      if (activeCancel === cancel) activeCancel = null;
+    };
+
+    const cancel = () => {
+      cleanup();
+      resetWorker();
+      reject(signal?.reason ?? new Error("POLISH_CANCELLED"));
     };
 
     const handleMessage = (event: MessageEvent<any>) => {
@@ -197,18 +207,24 @@ function runPolishOnce(
 
     w.addEventListener("message", handleMessage);
     w.addEventListener("error", handleError);
-
-    w.postMessage({
-      type: "POLISH_SLIDE",
-      requestId,
-      modelId: params.modelId,
-      slideNumber: params.slideNumber,
-      slideTitle: params.slideTitle,
-      lectureTitle: params.lectureTitle,
-      rawTranscript: params.rawTranscript,
-      previousSummary: params.previousSummary,
-      forceDevice,
-    });
+    signal?.addEventListener("abort", cancel, { once: true });
+    activeCancel = cancel;
+    try {
+      w.postMessage({
+        type: "POLISH_SLIDE",
+        requestId,
+        modelId: params.modelId,
+        slideNumber: params.slideNumber,
+        slideTitle: params.slideTitle,
+        lectureTitle: params.lectureTitle,
+        rawTranscript: params.rawTranscript,
+        previousSummary: params.previousSummary,
+        forceDevice,
+      });
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 }
 
@@ -222,20 +238,23 @@ export async function polishSlideLocally(
     previousSummary?: string;
   },
   onProgress?: (progress: PolishProgress) => void,
+  signal?: AbortSignal,
 ): Promise<PolishResult> {
   try {
     return await runPolishOnce(
       params,
       preferWasmAfterGpuLoss ? "wasm" : undefined,
       onProgress,
+      signal,
     );
   } catch (err) {
+    signal?.throwIfAborted();
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === "POLISH_CANCELLED") throw err;
     if (!preferWasmAfterGpuLoss && isWebGpuCrash(msg)) {
       preferWasmAfterGpuLoss = true;
       resetWorker();
-      return runPolishOnce(params, "wasm", onProgress);
+      return runPolishOnce(params, "wasm", onProgress, signal);
     }
     throw err;
   }

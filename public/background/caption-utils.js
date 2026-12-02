@@ -12,8 +12,13 @@ const DEFAULT_STATE = {
   wordCount: 0,
   subject: "",
   whisperMode: "auto",
+  captureWhisperMode: null,
   audioFallbackActive: false,
 };
+
+function getCaptureWhisperOverride(mode) {
+  return mode === "auto" || mode === "off" ? mode : null;
+}
 
 const CONTENT_SCRIPT_FILES = [
   "content/overlay-styles.js",
@@ -143,6 +148,11 @@ function enqueueDbWrite(task) {
   return next;
 }
 
+function acceptsCaptureWrite(state, { lectureId, captureEpoch }) {
+  return state.isCapturing && !state.isPaused && state.activeLectureId === lectureId &&
+    (state.captureEpoch ?? 0) === captureEpoch;
+}
+
 function cleanLectureTitle(rawTitle, subject) {
   const label = (subject || "").trim();
   if (label) return label;
@@ -159,7 +169,7 @@ function cleanLectureTitle(rawTitle, subject) {
 }
 
 async function findCaptureTitleConflict(title, confirmedTitle, lectureId) {
-  if (confirmedTitle === title || !(await JotDownDB.hasLectureTitle(title, lectureId))) return null;
+  if (!title || confirmedTitle === title || !(await JotDownDB.hasLectureTitle(title, lectureId))) return null;
   return { status: "duplicate", title };
 }
 
@@ -186,13 +196,16 @@ function parseTimeToSec(timeStr) {
   return parts[0] || 0;
 }
 
-function findAnnotationTranscript(slide, timestamp) {
+function findAnnotationTranscript(slide, timestamp, transcriptId) {
+  const transcript = slide.transcript || [];
+  const linked = transcriptId && transcript.find((line) => line.id === transcriptId);
+  if (linked) return linked;
   const validTimestamp = (value) => typeof value === "string" && /^\d+(?::[0-5]?\d){1,2}$/.test(value);
   if (!validTimestamp(timestamp)) return;
   const time = parseTimeToSec(timestamp);
   let latest;
   let latestTime = -1;
-  for (const line of slide.transcript || []) {
+  for (const line of transcript) {
     if (!validTimestamp(line.time)) continue;
     const lineTime = parseTimeToSec(line.time);
     if (lineTime >= latestTime && lineTime <= time) {
@@ -283,6 +296,7 @@ function compareMeetCaptions(rawCaptions, whisperText) {
   return rawCaptions.map((caption, row) => {
     const tokens = captionRows[row];
     let corrected = caption.text;
+    const captionCorrections = [];
     for (let i = tokens.length - 3; i >= 2; i--) {
       const original = tokens[i];
       const context = captionContext(tokens, i);
@@ -291,9 +305,19 @@ function compareMeetCaptions(rawCaptions, whisperText) {
       // Leave capitalized names and acronyms as captured.
       if (original.word !== original.key || candidate.word !== candidate.key) continue;
       corrected = corrected.slice(0, original.offset) + candidate.word + corrected.slice(original.offset + original.word.length);
+      if (caption.captionEvents?.length) {
+        captionCorrections.push({
+          offset: original.offset,
+          originalLength: original.word.length,
+          correctedLength: candidate.word.length,
+        });
+      }
     }
-    const { correctedText: _oldCorrection, ...raw } = caption;
-    return corrected === raw.text ? raw : { ...raw, correctedText: corrected };
+    const { correctedText: _oldCorrection, captionCorrections: _oldOffsets, ...raw } = caption;
+    if (corrected === raw.text) return raw;
+    return captionCorrections.length
+      ? { ...raw, correctedText: corrected, captionCorrections }
+      : { ...raw, correctedText: corrected };
   });
 }
 
@@ -365,8 +389,8 @@ function extractMeetRoomCodeFromUrl(urlStr) {
   }
 }
 
-function formatDurationFromStart(startTime) {
-  const totalSec = startTime ? Math.max(0, Math.floor((Date.now() - startTime) / 1000)) : 0;
+function formatDurationFromStart(startTime, now = Date.now()) {
+  const totalSec = startTime ? Math.max(0, Math.floor((now - startTime) / 1000)) : 0;
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
   const secs = totalSec % 60;

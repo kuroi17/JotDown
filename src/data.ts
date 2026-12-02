@@ -6,6 +6,9 @@ export type Subject = {
   soft: string;
 };
 
+export type CaptionEvent = { elapsedMs: number; from: number; text: string };
+export type CaptionCorrection = { offset: number; originalLength: number; correctedLength: number };
+
 export type Transcript = {
   id: string;
   time: string;
@@ -13,10 +16,33 @@ export type Transcript = {
   avatarUrl?: string | null;
   text: string;
   correctedText?: string;
+  captionEvents?: CaptionEvent[];
+  captionCorrections?: CaptionCorrection[];
   source?: "meet" | "whisper-verified" | "whisper-fallback";
 };
 
-export type QuickNote = { id: string; text: string; time: string; transcriptId?: string; createdAt?: number };
+export type HighlightedPassage = {
+  surface: "raw" | "polished";
+  text: string;
+  parts: {
+    offset: number;
+    text: string;
+    before: string;
+    after: string;
+    transcriptId?: string;
+    original?: boolean;
+  }[];
+};
+
+export type QuickNote = {
+  id: string;
+  text: string;
+  time: string;
+  transcriptId?: string;
+  createdAt?: number;
+  elapsedMs?: number;
+  highlight?: HighlightedPassage;
+};
 
 export type Slide = {
   id: string;
@@ -77,12 +103,14 @@ export type Bookmark = {
   slideNumber?: number;
   source?: "capture" | "review";
   createdAt?: number;
+  elapsedMs?: number;
+  highlight?: HighlightedPassage;
   category?: string; // Retained in legacy records and backups.
 };
 
 export function isReviewBookmark(bookmark: Bookmark) {
-  return bookmark.source === "review" ||
-    (bookmark.source === undefined && /^b-\d{13}$/.test(bookmark.id));
+  return !bookmark.highlight && (bookmark.source === "review" ||
+    (bookmark.source === undefined && /^b-\d{13}$/.test(bookmark.id)));
 }
 
 export type Appearance = {
@@ -129,37 +157,4 @@ export const subjects: Subject[] = [
     soft: "#EAF3FF",
   },
   { id: "cs311", code: "CS 311", name: "Database Management", color: "#D88934", soft: "#FFF3E4" },
-];
-
-export const seedFolders: LibraryFolder[] = [
-  {
-    id: "it314",
-    name: "IT 314",
-    description: "Web Systems & Technologies",
-    color: "#6247F5",
-    icon: "code",
-    createdAt: "2026-08-18",
-    updatedAt: "2026-11-19",
-    order: 0,
-  },
-  {
-    id: "it321",
-    name: "IT 321",
-    description: "Human–Computer Interaction",
-    color: "#2775E7",
-    icon: "layout",
-    createdAt: "2026-08-18",
-    updatedAt: "2026-11-14",
-    order: 1,
-  },
-  {
-    id: "cs311",
-    name: "CS 311",
-    description: "Database Management",
-    color: "#D88934",
-    icon: "database",
-    createdAt: "2026-08-18",
-    updatedAt: "2026-11-10",
-    order: 2,
-  },
 ];

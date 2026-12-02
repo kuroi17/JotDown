@@ -472,7 +472,7 @@ export function SettingsPage({
                 <div className="settings-control-row">
                   <div>
                     <strong id={whisperLabel}>Whisper Audio Backup</strong>
-                    <p id={whisperDescription}>On by default for higher Taglish and lecture accuracy.</p>
+                    <p id={whisperDescription}>Sets the default for new captures.</p>
                   </div>
                   <button
                     type="button"

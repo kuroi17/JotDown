@@ -245,7 +245,7 @@ export function LibraryPage({
       icon: "folder",
       createdAt: now,
       updatedAt: now,
-      order: folders.length,
+      order: (orderedFolders[orderedFolders.length - 1]?.order ?? -1) + 1,
     });
     setEditor("create");
   };
@@ -636,15 +636,8 @@ export function LibraryPage({
         {notesResults}
         {searchEmpty}
         {showFolders && (
-          <section className="library-folder-results">
-            <div className="collection-heading">
-              <div>
-                <h2>{searching ? "Matching folders" : "Folder Collection"}</h2>
-                {!searching && (
-                  <p>{folders.length} personalized folders · {active.length} lectures saved locally</p>
-                )}
-              </div>
-            </div>
+          <section className="library-folder-results" aria-label={searching ? "Matching folders" : "Folders"}>
+            {searching && <h2 className="collection-heading">Matching folders</h2>}
             <div className="folder-grid">
               {visibleFolders.map((folder) => (
                 <FolderCard

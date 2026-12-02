@@ -4,17 +4,22 @@ import mascotStyles from "./jot-mascot.css?inline";
 import feedbackStyles from "./feedback.css?inline";
 
 type AssetResolver = (path: string) => string;
+type FeedbackMascotMood = "delete" | "thinking" | "success";
 
 export type ConfirmationOptions = {
   title: string;
-  description: string;
+  summary?: { title: string; detail: string };
+  description?: string | readonly string[];
   onConfirm?: () => void | Promise<void>;
   onClose?: (confirmed: boolean) => void;
   resolveAsset?: AssetResolver;
+  mascotMood?: FeedbackMascotMood;
+  acknowledgeOnly?: boolean;
+  showCloseButton?: boolean;
   confirmLabel?: string;
   cancelLabel?: string;
   errorMessage?: string;
-  alternative?: { label: string; onSelect: () => void };
+  alternative?: { label: string; onSelect: () => void; placement?: "below" };
 };
 
 export type Toast = {
@@ -25,8 +30,13 @@ export type Toast = {
 };
 
 const dialogs = new WeakMap<Node, HTMLDialogElement>();
+const notices = new WeakMap<Node, HTMLDialogElement>();
 const toasts = new WeakMap<Node, () => void>();
 const resolveFromExtensionRoot: AssetResolver = (path) => `/${path}`;
+const closeIcon = `
+  <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+    <path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  </svg>`;
 
 export function installFeedbackStyles(container: HTMLElement) {
   const root = container.getRootNode() as Document | ShadowRoot;
@@ -38,7 +48,7 @@ export function installFeedbackStyles(container: HTMLElement) {
   (shadow ? root : root.head).append(style);
 }
 
-function mountJot(container: HTMLElement, mood: "delete" | "success", resolveAsset = resolveFromExtensionRoot) {
+function mountJot(container: HTMLElement, mood: FeedbackMascotMood, resolveAsset = resolveFromExtensionRoot) {
   const mascot = document.createElement("span");
   mascot.className = "jot-mascot";
   mascot.dataset.mood = mood;
@@ -48,7 +58,7 @@ function mountJot(container: HTMLElement, mood: "delete" | "success", resolveAss
     <span class="jot-mascot-body">
       <span class="jot-mascot-halo"></span>
       <img data-bubble alt="" draggable="false">
-      ${mood === "delete" ? '<img data-eyes alt="" draggable="false">' : ""}
+      ${"lid" in jotMoods[mood] ? '<img data-eyes alt="" draggable="false">' : ""}
     </span>`;
   const shadow = mascot.querySelector<HTMLImageElement>(".jot-mascot-shadow")!;
   const body = mascot.querySelector<HTMLElement>(".jot-mascot-body")!;
@@ -63,37 +73,61 @@ function mountJot(container: HTMLElement, mood: "delete" | "success", resolveAss
 
 export function showConfirmation(container: HTMLElement, options: ConfirmationOptions, destructive = false) {
   const root = container.getRootNode();
-  if (!container.isConnected || dialogs.has(root)) return;
+  const acknowledgeOnly = options.acknowledgeOnly === true;
+  const openDialogs = acknowledgeOnly ? notices : dialogs;
+  if (!container.isConnected || openDialogs.has(root)) return;
   installFeedbackStyles(container);
 
+  const prefix = acknowledgeOnly ? "jotdown-notice" : "jotdown-confirm";
   const dialog = document.createElement("dialog");
   dialog.className = destructive ? "feedback-dialog delete-confirmation" : "feedback-dialog";
-  dialog.setAttribute("aria-labelledby", "jotdown-confirm-heading");
-  dialog.setAttribute("aria-describedby", "jotdown-confirm-description");
+  if (acknowledgeOnly) dialog.classList.add("feedback-notice");
+  dialog.setAttribute("aria-labelledby", `${prefix}-heading`);
+  const paragraphs = typeof options.description === "string"
+    ? [options.description].filter(Boolean)
+    : options.description ?? [];
+  const describedBy = [options.summary && `${prefix}-summary`, paragraphs.length > 0 && `${prefix}-description`].filter(Boolean);
+  if (describedBy.length) dialog.setAttribute("aria-describedby", describedBy.join(" "));
   dialog.innerHTML = `
     <form class="feedback-dialog-body">
-      <h2 id="jotdown-confirm-heading"></h2>
-      <p id="jotdown-confirm-description"></p>
+      ${options.showCloseButton ? `<button type="button" class="feedback-dialog-close" aria-label="Close dialog">${closeIcon}</button>` : ""}
+      <h2 id="${prefix}-heading"></h2>
+      ${options.summary ? `<div id="${prefix}-summary" class="feedback-dialog-summary"><strong></strong><span></span></div>` : ""}
+      ${paragraphs.length ? `<div id="${prefix}-description"></div>` : ""}
       <p role="alert" hidden></p>
       <div class="feedback-dialog-actions">
-        <button type="button" autofocus>Cancel</button>
+        <button type="button">Cancel</button>
         <button type="submit" class="feedback-confirm">Confirm</button>
       </div>
     </form>`;
 
   const form = dialog.querySelector("form")!;
-  const cancel = form.querySelector<HTMLButtonElement>("button[type=button]")!;
+  const closeButton = form.querySelector<HTMLButtonElement>(".feedback-dialog-close");
+  const cancel = form.querySelector<HTMLButtonElement>(".feedback-dialog-actions button[type=button]")!;
   const confirm = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
   const alert = form.querySelector<HTMLElement>("[role=alert]")!;
+  const focusButton = acknowledgeOnly ? confirm : cancel;
   form.querySelector("h2")!.textContent = options.title;
-  form.querySelector("#jotdown-confirm-description")!.textContent = options.description;
+  if (options.summary) {
+    const summary = form.querySelector(`#${prefix}-summary`)!;
+    summary.querySelector("strong")!.textContent = options.summary.title;
+    summary.querySelector("span")!.textContent = options.summary.detail;
+  }
+  const description = form.querySelector(`#${prefix}-description`);
+  for (const text of paragraphs) {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = text;
+    description?.append(paragraph);
+  }
+  cancel.hidden = acknowledgeOnly;
+  focusButton.autofocus = true;
   cancel.textContent = options.cancelLabel ?? "Cancel";
   confirm.textContent = options.confirmLabel ?? (destructive ? "Delete" : "Confirm");
 
   let pending = false;
   let alternative: HTMLButtonElement | undefined;
   if (options.alternative) {
-    const { label, onSelect } = options.alternative;
+    const { label, onSelect, placement } = options.alternative;
     alternative = document.createElement("button");
     alternative.type = "button";
     alternative.className = "feedback-dialog-alternative";
@@ -103,12 +137,13 @@ export function showConfirmation(container: HTMLElement, options: ConfirmationOp
       dispose();
       onSelect();
     };
-    form.insertBefore(alternative, form.querySelector(".feedback-dialog-actions"));
+    if (placement === "below") form.append(alternative);
+    else form.insertBefore(alternative, form.querySelector(".feedback-dialog-actions"));
   }
 
   function dispose() {
-    if (dialogs.get(root) !== dialog) return;
-    dialogs.delete(root);
+    if (openDialogs.get(root) !== dialog) return;
+    openDialogs.delete(root);
     animation?.dispose();
     dialog.close();
     dialog.remove();
@@ -124,6 +159,7 @@ export function showConfirmation(container: HTMLElement, options: ConfirmationOp
   }
 
   cancel.onclick = tryCancel;
+  if (closeButton) closeButton.onclick = tryCancel;
   dialog.oncancel = (event) => {
     event.preventDefault();
     tryCancel();
@@ -139,6 +175,7 @@ export function showConfirmation(container: HTMLElement, options: ConfirmationOp
     if (pending || !dialog.open) return;
     pending = true;
     cancel.disabled = confirm.disabled = true;
+    if (closeButton) closeButton.disabled = true;
     if (alternative) alternative.disabled = true;
     form.setAttribute("aria-busy", "true");
     alert.hidden = true;
@@ -148,12 +185,13 @@ export function showConfirmation(container: HTMLElement, options: ConfirmationOp
     } catch {
       if (!dialog.open) return;
       cancel.disabled = confirm.disabled = false;
+      if (closeButton) closeButton.disabled = false;
       if (alternative) alternative.disabled = false;
       pending = false;
       form.removeAttribute("aria-busy");
       alert.textContent = options.errorMessage ?? "Could not complete this action. Try again.";
       alert.hidden = false;
-      cancel.focus();
+      focusButton.focus();
       return;
     }
     close(true);
@@ -161,8 +199,9 @@ export function showConfirmation(container: HTMLElement, options: ConfirmationOp
 
   container.append(dialog);
   dialog.showModal();
-  dialogs.set(root, dialog);
-  const animation = destructive ? mountJot(form, "delete", options.resolveAsset) : undefined;
+  openDialogs.set(root, dialog);
+  const mascotMood = destructive ? "delete" : options.mascotMood;
+  const animation = mascotMood ? mountJot(form, mascotMood, options.resolveAsset) : undefined;
   return dispose;
 }
 
@@ -181,9 +220,7 @@ export function showToast(
   toast.innerHTML = `
     <span class="toast-message"></span>
     <button type="button" class="toast-close" aria-label="Dismiss notification">
-      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-        <path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-      </svg>
+      ${closeIcon}
     </button>`;
   toast.querySelector(".toast-message")!.textContent = options.message;
   const close = toast.querySelector<HTMLButtonElement>(".toast-close")!;

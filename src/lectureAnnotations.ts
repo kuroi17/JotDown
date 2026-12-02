@@ -1,4 +1,4 @@
-import { getSlideQuickNotes, type Bookmark, type Lecture, type Slide, type Transcript } from "./data";
+import { getSlideQuickNotes, type Bookmark, type HighlightedPassage, type Lecture, type Slide, type Transcript } from "./data";
 
 type AnnotationMoment = {
   key: string;
@@ -8,6 +8,15 @@ type AnnotationMoment = {
   slideNumber?: number;
   transcriptId?: string;
   createdAt?: number;
+  elapsedMs?: number;
+  highlight?: HighlightedPassage;
+};
+
+export type HighlightSelection = {
+  highlight: HighlightedPassage;
+  timestamp: string;
+  elapsedMs?: number;
+  transcriptId?: string;
 };
 
 export type SavedAnnotation = AnnotationMoment & (
@@ -45,6 +54,16 @@ export function bookmarkAnnotationKey(id: string) {
   return `bookmark:${id}`;
 }
 
+export function annotationReviewTarget(key: string, highlight?: HighlightedPassage) {
+  if (highlight?.surface === "polished") return { tab: "polished" as const, annotationKey: key };
+  const original = highlight?.parts.find((part) => part.original);
+  return {
+    tab: "raw" as const,
+    annotationKey: key,
+    ...(original && { showOriginal: true, transcriptId: original.transcriptId }),
+  };
+}
+
 export function lectureAnnotations(lecture: Lecture, bookmarks: Bookmark[]): SavedAnnotation[] {
   const slides = new Map(lecture.slides.map((slide) => [slide.id, slide]));
   const entries: SavedAnnotation[] = lecture.slides.flatMap((slide) =>
@@ -58,6 +77,8 @@ export function lectureAnnotations(lecture: Lecture, bookmarks: Bookmark[]): Sav
       slideNumber: slide.number,
       transcriptId: note.transcriptId,
       createdAt: note.createdAt,
+      elapsedMs: note.elapsedMs,
+      highlight: note.highlight,
       slide,
     })),
   );
@@ -72,6 +93,8 @@ export function lectureAnnotations(lecture: Lecture, bookmarks: Bookmark[]): Sav
       slideNumber: slides.get(bookmark.slideId)?.number ?? bookmark.slideNumber,
       transcriptId: bookmark.transcriptId,
       createdAt: bookmark.createdAt,
+      elapsedMs: bookmark.elapsedMs,
+      highlight: bookmark.highlight,
       bookmark,
     });
   }

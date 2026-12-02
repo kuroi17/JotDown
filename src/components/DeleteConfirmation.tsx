@@ -16,7 +16,7 @@ export function ConfirmationDialog(props: ConfirmationProps & { destructive?: bo
       onConfirm: () => current.current.onConfirm?.(),
       onClose: (confirmed) => current.current.onClose?.(confirmed),
       alternative: alternative && {
-        label: alternative.label,
+        ...alternative,
         onSelect: () => current.current.alternative?.onSelect(),
       },
     }, destructive);

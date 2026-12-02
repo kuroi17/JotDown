@@ -72,11 +72,37 @@ const JotDownDB = (() => {
     return result;
   }
 
-  async function putLecture(lecture) {
+  async function putLecture(lecture, { uniqueTitle = false } = {}) {
     const db = await open();
     const tx = db.transaction("lectures", "readwrite");
-    tx.objectStore("lectures").put(lecture);
+    const store = tx.objectStore("lectures");
+    if (uniqueTitle) {
+      const title = await getAvailableLectureTitle(store, lecture.title, lecture.id);
+      lecture = { ...lecture, title };
+    }
+    store.put(lecture);
     await txDone(tx);
+    return lecture.title;
+  }
+
+  async function getAvailableLectureTitle(store, baseTitle, lectureId) {
+    const titles = new Set();
+    const request = store.openCursor();
+    let cursor = await reqToPromise(request);
+    while (cursor) {
+      const lecture = cursor.value;
+      if (lecture.id !== lectureId && typeof lecture.title === "string") {
+        titles.add(lecture.title.trim().toLowerCase());
+      }
+      cursor.continue();
+      cursor = await reqToPromise(request);
+    }
+
+    let title = baseTitle;
+    for (let number = 2; titles.has(title.toLowerCase()); number++) {
+      title = `${baseTitle} (${number})`;
+    }
+    return title;
   }
 
   function hasMatchingLectureTitle(store, title, lectureId) {
@@ -113,6 +139,26 @@ const JotDownDB = (() => {
     const bookmarks = await reqToPromise(tx.objectStore("bookmarks").getAll());
     await txDone(tx);
     return bookmarks.filter((bookmark) => bookmark.lectureId === lectureId);
+  }
+
+  async function discardCapture(lectureId) {
+    const db = await open();
+    const tx = db.transaction(["lectures", "bookmarks", "slideAudio", "meta"], "readwrite");
+    const bookmarks = tx.objectStore("bookmarks");
+    const audio = tx.objectStore("slideAudio");
+    const [savedBookmarks, audioKeys] = await Promise.all([
+      reqToPromise(bookmarks.getAll()),
+      reqToPromise(audio.index("lectureId").getAllKeys(lectureId)),
+    ]);
+
+    tx.objectStore("lectures").delete(lectureId);
+    for (const bookmark of savedBookmarks) {
+      if (bookmark.lectureId === lectureId) bookmarks.delete(bookmark.id);
+    }
+    for (const key of audioKeys) audio.delete(key);
+    // A stale dashboard snapshot or pending audio write must not restore this capture.
+    tx.objectStore("meta").put({ key: `discardedCapture:${lectureId}`, value: true });
+    await txDone(tx);
   }
 
   async function saveBookmarkNote(bookmark, createIfMissing) {
@@ -177,6 +223,7 @@ const JotDownDB = (() => {
     open,
     getLecture,
     putLecture,
+    discardCapture,
     hasLectureTitle,
     getLectureBookmarks,
     saveBookmarkNote,

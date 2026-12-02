@@ -42,29 +42,34 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
       return { matched: true, async: false };
     }
     enqueueDbWrite(async () => {
+      const lecture = await JotDownDB.getLecture(lectureId);
+      if (!lecture) return { status: "not-found" };
       const resp = await fetch(dataUrl);
       const blob = await resp.blob();
       if (!blob || blob.size === 0) return { status: "empty" };
       const resolvedMime = mimeType || blob.type || "audio/webm";
       const resolvedDur = Number(durationSec) || 0;
       await JotDownDB.saveSlideAudioBlob(slideId, lectureId, blob, resolvedMime, resolvedDur);
-      const st = await chrome.storage.local.get(["whisperMode", "aiModel", "isCapturing", "activeLectureId"]);
+      const st = await chrome.storage.local.get([
+        "isCapturing", "isPaused", "activeLectureId", "captureEpoch", "captureWhisperMode", "whisperMode", "aiModel",
+      ]);
       await chrome.storage.local.set({ lastSyncAt: Date.now() });
       JotDownDB.broadcastSync("slide-audio-saved");
 
       // Feed Workflow 1 slide audio into the exact same real-time sequential Whisper + AI Polish queue as Workflow 2
-      const whisperMode = st.whisperMode || "auto";
-      if (whisperMode !== "off" && whisperMode !== "post" && resolvedDur >= 2) {
-        const lecture = await JotDownDB.getLecture(lectureId).catch(() => null);
+      const whisperMode = st.captureWhisperMode ?? st.whisperMode ?? DEFAULT_STATE.whisperMode;
+      if (st.isCapturing && st.activeLectureId === lectureId && !st.isPaused &&
+          whisperMode !== "off" && whisperMode !== "post" && resolvedDur >= 2) {
         await ensureOffscreenDocument().catch(() => {});
         sendOffscreenMessage({
           action: "OFFSCREEN_ENQUEUE_SAVED_SLIDE",
           lectureId,
           slideId,
+          captureEpoch: st.captureEpoch ?? 0,
           durationSec: resolvedDur,
           whisperMode,
           aiModel: st.aiModel || "Qwen2.5-0.5B-Instruct",
-          lectureTitle: lecture?.title || "",
+          lectureTitle: lecture.title,
         }).catch(() => {});
       }
 
@@ -103,6 +108,22 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
     return { matched: true, async: true };
   }
 
+  if (message.action === "SET_CAPTURE_WHISPER_MODE" && sender.url === chrome.runtime.getURL("popup.html")) {
+    enqueueDbWrite(async () => {
+      const captureWhisperMode = getCaptureWhisperOverride(message.captureWhisperMode);
+      const state = await chrome.storage.local.get(["isCapturing", "activeLectureId"]);
+      if (!captureWhisperMode || !message.lectureId || !state.isCapturing || state.activeLectureId !== message.lectureId) {
+        return { status: "inactive" };
+      }
+      await chrome.storage.local.set({ captureWhisperMode });
+      if (captureWhisperMode === "off") await stopOffscreenDocument();
+      return { status: "ok" };
+    })
+      .then(sendResponse)
+      .catch(() => sendResponse({ status: "error" }));
+    return { matched: true, async: true };
+  }
+
   if (message.action === "SET_AI_MODEL") {
     const model =
       message.aiModel === "SmolLM2-360M-Instruct"
@@ -120,6 +141,10 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
     }
 
     enqueueDbWrite(async () => {
+      const state = await chrome.storage.local.get(["isCapturing", "isPaused", "activeLectureId", "captureEpoch"]);
+      const fromCapture = sender.url === chrome.runtime.getURL("offscreen.html");
+      if ((fromCapture && !acceptsCaptureWrite(state, message)) ||
+          (state.activeLectureId === lectureId && state.isPaused)) return { status: "inactive-capture-result" };
       const cleanedWhisper = text.replace(/\s+/g, " ").trim();
       if (isWhisperHallucination(cleanedWhisper)) {
         return { status: "ignored-hallucination" };
@@ -150,8 +175,7 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
       const wordCount = countLectureWords(lecture);
       await JotDownDB.putLecture(lecture);
       await chrome.storage.local.set({
-        wordCount,
-        slideCount: lecture.slideCount,
+        ...(state.isCapturing && state.activeLectureId === lectureId ? { wordCount, slideCount: lecture.slideCount } : {}),
         lastSyncAt: Date.now(),
       });
       JotDownDB.broadcastSync("whisper-slide-verified");
@@ -171,74 +195,55 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
   }
 
   if (message.action === "START_AUDIO_FALLBACK") {
-    chrome.storage.local.get(
-      [
+    enqueueDbWrite(async () => {
+      const st = await chrome.storage.local.get([
         "isCapturing",
         "capturingTabId",
         "activeLectureId",
         "activeSlideId",
+        "isPaused",
+        "captureEpoch",
+        "captureWhisperMode",
         "whisperMode",
         "aiModel",
         "audioFallbackActive",
-      ],
-      async (st) => {
-        const targetTabId = message.tabId || st.capturingTabId || sender.tab?.id;
-        if (!st.isCapturing || targetTabId !== st.capturingTabId || !st.activeLectureId) {
-          sendResponse({ status: "error", error: "No active capture session or tab found" });
-          return;
-        }
-        if (st.audioFallbackActive) {
-          sendResponse({ status: "active" });
-          return;
-        }
-
-        const resolvedMode = message.whisperMode || st.whisperMode || "auto";
-        const lecture = await JotDownDB.getLecture(st.activeLectureId).catch(() => null);
-
-        try {
-          chrome.tabCapture.getMediaStreamId({ targetTabId }, async (streamId) => {
-            if (chrome.runtime.lastError || !streamId) {
-              const err = chrome.runtime.lastError?.message || "Failed to acquire media stream ID";
-              console.warn("[Background] tabCapture.getMediaStreamId error:", err);
-              sendResponse({ status: "error", error: err });
-              return;
-            }
-
-            await ensureOffscreenDocument();
-            const res = await sendOffscreenMessage(
-              {
-                action: "OFFSCREEN_START_CAPTURE",
-                streamId,
-                lectureId: st.activeLectureId,
-                lectureTitle: lecture?.title || "",
-                activeSlideId: st.activeSlideId,
-                whisperMode: resolvedMode,
-                aiModel: st.aiModel || "Qwen2.5-0.5B-Instruct",
-              },
-              5,
-            );
-
-            if (!res?.ok) {
-              sendResponse({ status: "error" });
-              return;
-            }
-            await chrome.storage.local.set({
-              audioFallbackActive: true,
-              lastSyncAt: Date.now(),
-            });
-            if (typeof targetTabId === "number" && chrome.action?.setBadgeText) {
-              chrome.action.setBadgeBackgroundColor({ tabId: targetTabId, color: "#dc2626" }).catch(() => {});
-              chrome.action.setBadgeText({ tabId: targetTabId, text: "REC" }).catch(() => {});
-            }
-            JotDownDB.broadcastSync("audio-fallback-started");
-            sendResponse({ status: "active" });
-          });
-        } catch (err) {
-          console.error("[Background] startAudioFallback failed:", err);
-          sendResponse({ status: "error", error: String(err) });
-        }
+      ]);
+      const targetTabId = message.tabId ?? st.capturingTabId ?? sender.tab?.id;
+      if (!st.isCapturing || !st.activeLectureId || targetTabId !== st.capturingTabId ||
+          (message.lectureId && message.lectureId !== st.activeLectureId)) {
+        return { status: "error", error: "No active capture session or tab found" };
       }
-    );
+      const resolvedMode = st.captureWhisperMode ?? message.whisperMode ?? st.whisperMode ?? DEFAULT_STATE.whisperMode;
+      if (resolvedMode === "off") return { status: "disabled" };
+      if (st.audioFallbackActive) return { status: "active" };
+
+      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
+      if (!streamId) return { status: "error", error: "Failed to acquire media stream ID" };
+      const lecture = await JotDownDB.getLecture(st.activeLectureId).catch(() => null);
+      await ensureOffscreenDocument();
+      const result = await sendOffscreenMessage({
+        action: "OFFSCREEN_START_CAPTURE",
+        streamId,
+        lectureId: st.activeLectureId,
+        lectureTitle: lecture?.title || "",
+        activeSlideId: st.activeSlideId,
+        isPaused: Boolean(st.isPaused),
+        captureEpoch: st.captureEpoch ?? 0,
+        whisperMode: resolvedMode,
+        aiModel: st.aiModel || "Qwen2.5-0.5B-Instruct",
+      }, 5);
+      if (!result?.ok) return { status: "error" };
+
+      await chrome.storage.local.set({ audioFallbackActive: true, lastSyncAt: Date.now() });
+      if (typeof targetTabId === "number" && chrome.action?.setBadgeText) {
+        chrome.action.setBadgeBackgroundColor({ tabId: targetTabId, color: "#dc2626" }).catch(() => {});
+        chrome.action.setBadgeText({ tabId: targetTabId, text: "REC" }).catch(() => {});
+      }
+      JotDownDB.broadcastSync("audio-fallback-started");
+      return { status: "active" };
+    })
+      .then(sendResponse)
+      .catch((error) => sendResponse({ status: "error", error: String(error) }));
     return { matched: true, async: true };
   }
 
@@ -247,18 +252,6 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
       .then(() => sendResponse({ status: "stopped" }))
       .catch(() => sendResponse({ status: "error" }));
     return { matched: true, async: true };
-  }
-
-  if (message.action === "PAUSE_CAPTURE") {
-    chrome.runtime.sendMessage({ action: "OFFSCREEN_PAUSE" }).catch(() => {});
-    sendResponse({ status: "paused" });
-    return { matched: true, async: false };
-  }
-
-  if (message.action === "RESUME_CAPTURE") {
-    chrome.runtime.sendMessage({ action: "OFFSCREEN_RESUME" }).catch(() => {});
-    sendResponse({ status: "resumed" });
-    return { matched: true, async: false };
   }
 
   if (message.action === "OPEN_DASHBOARD") {
