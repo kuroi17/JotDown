@@ -1112,7 +1112,7 @@ async function runSimulatedE2E() {
     assert.equal(refErrors.length, 0, `JS errors detected: ${refErrors.join(" | ")}`);
 
     await dashPage.locator(".slide-viewer .card-head h2").filter({ hasText: /^Slide 1$/ }).waitFor();
-    const myNotes = dashPage.getByRole("button", { name: "My Notes", exact: true });
+    const myNotes = dashPage.getByRole("tab", { name: "My Notes", exact: true });
     await myNotes.click();
     const captureRows = dashPage.getByRole("region", { name: "Saved During Lecture", exact: true }).getByRole("listitem");
     const captureRow = (text) => captureRows.filter({ has: dashPage.getByText(text, { exact: true }) });

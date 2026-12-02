@@ -245,6 +245,12 @@ function cleanAsrTranscript(raw: string): string {
     [/\bresponsible\s+web\s+design\b/gi, "responsive web design"],
     [/\boperational\s+digital\s+assistance\b/gi, "Personal Digital Assistants"],
     [/\bvariable\s+devices\b/gi, "wearable devices"],
+    // Statistics / SPSS Taglish ASR corrections
+    [/\b(?:ragrestion|arrograssion|nag-gression)\b/gi, "regression"],
+    [/\bliner\s+regression\b/gi, "linear regression"],
+    [/\banalized\b/gi, "analyze"],
+    [/\bauto\s+matically\b/gi, "automatically"],
+    [/\binferencial\b/gi, "inferential"],
     [/\b(?:um|uh|ah|erm)\b[,.]?\s*/gi, " "],
     [/\b(?:okay\s+so|so\s+okay|so\s+with\s+that)\b[,.]?\s*/gi, " "],
   ];
@@ -391,10 +397,15 @@ function buildMessages(
     {
       role: "system",
       content:
-        "Convert the spoken lecture transcript (English or Taglish) into factual English study notes.\n" +
+        "Rewrite this spoken lecture transcript (English or Taglish) into clean, factual English study notes.\n" +
         "Rules:\n" +
-        "- Use ONLY facts stated in this slide's transcript. Never invent definitions, acronym expansions, or topics.\n" +
-        "- Start with a ### short topic title, then 1 concise takeaway sentence, then 1 to 3 factual bullet points using - **Key Point:** fact.",
+        "- Translate Tagalog/Taglish phrases into clear English while keeping ONLY facts stated in the transcript.\n" +
+        "- Never invent topics, years, or acronym expansions.\n" +
+        "- Write plain math like y = 40 + 5x (no LaTeX backslashes).\n" +
+        "- Output ONLY:\n" +
+        "### Concise Heading\n" +
+        "One clear summary sentence.\n" +
+        "- **Concept:** Factual detail (1 to 3 bullets).",
     },
     {
       role: "user",
@@ -519,6 +530,28 @@ function buildExtractiveFallback(
   return [`### ${customTitle}`, lead, ...bullets].join("\n");
 }
 
+function cleanLatexFormatting(text: string): string {
+  return (text || "")
+    .replace(/\\text\{([^}]*)\}/g, "$1")
+    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1) / ($2)")
+    .replace(/\\times/g, "×")
+    .replace(/\\cdot/g, "·")
+    .replace(/\\div/g, "÷")
+    .replace(/\\pm/g, "±")
+    .replace(/\\leq/g, "≤")
+    .replace(/\\geq/g, "≥")
+    .replace(/\\neq/g, "≠")
+    .replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1")
+    .replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, "$1");
+}
+
+function isTaglishTranscript(text: string): boolean {
+  const matches = (text || "").match(
+    /\b(?:natin|niyo|tayo|yung|iyung|kasi|para|kapag|ngayon|naman|dito|doon|kung|paano|meron|wala|ganoon|pwede|dapat|hindi|siya|sila|nila|mga|po|ang|ng|ay|sa)\b/gi,
+  );
+  return Boolean(matches && matches.length >= 2);
+}
+
 // Verify every generated sentence/bullet against the actual transcript and strip any hallucinated or duplicate lines
 function verifyAndCleanModelOutput(
   rawMarkdown: string,
@@ -527,6 +560,7 @@ function verifyAndCleanModelOutput(
 ): string {
   // Ground STRICTLY against this slide's own spoken transcript + title (NEVER previousSummary!)
   const sourceCorpus = `${req.lectureTitle || ""} ${req.slideTitle || ""} ${cleanedTranscript}`.toLowerCase();
+  const taglish = isTaglishTranscript(cleanedTranscript);
   const sourceWords = new Set(
     sourceCorpus
       .split(/[^a-z0-9]+/)
@@ -539,7 +573,7 @@ function verifyAndCleanModelOutput(
       .map((w) => w.slice(0, 4)),
   );
 
-  const lines = trimIncompleteTail(rawMarkdown)
+  const lines = trimIncompleteTail(cleanLatexFormatting(rawMarkdown))
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
@@ -552,11 +586,13 @@ function verifyAndCleanModelOutput(
   for (const line of lines) {
     const lowerLine = line.toLowerCase();
 
-    // 1. Skip orphan label headers or leaked prompt template placeholders
+    // 1. Skip orphan label headers, echoed user context, or leaked prompt template placeholders
     if (
-      /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points|the\s*key\s*points|action\s*items|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes)\s*:?\s*$/i.test(
+      /^(?:#{1,4}\s*)?(?:summary(?:\s*&\s*key\s*points)?|key\s*points?|the\s*key\s*points?|takeaway(?:\s+sentence)?|factual\s+bullet\s+points?|bullet\s+points?|topic\s+title|topic\s+summary|introduction|overview|action\s*(?:items|steps)|focus\s*areas|purpose|next\s*steps|additional\s*information|note|notes|conclusion|study\s*notes|concise\s+heading)\s*:?\s*$/i.test(
         line,
       ) ||
+      /^(?:#{1,4}\s*)?slide\s+\d+\s*[|:—–-]/i.test(line) ||
+      /^one\s+clear\s+summary\s+sentence\.?$/i.test(line) ||
       /<\s*(?:short\s+topic\s+title|topic\s+title|title|1\s+concise[^<>]*|key\s+point|concise\s+fact)\s*>/i.test(
         line,
       )
@@ -581,11 +617,15 @@ function verifyAndCleanModelOutput(
     }
 
     // 3. Handle heading line
-    if (/^#{1,4}\s+/.test(line) || /^title\s*:\s*/i.test(line) || /^topic\s*:\s*/i.test(line)) {
+    if (
+      /^#{1,4}\s+/.test(line) ||
+      /^(?:topic\s+title|title|topic)\s*:\s*/i.test(line) ||
+      (!/^[-*•]/.test(line) && /^key\s+point\s*:\s*/i.test(line))
+    ) {
       if (!headingLine) {
         const cleanHeading = line
           .replace(/^#{1,4}\s+/, "")
-          .replace(/^(?:title|topic)\s*:\s*/i, "")
+          .replace(/^(?:topic\s+title|title|topic|key\s+point)\s*:\s*/i, "")
           .replace(/\*\*/g, "")
           .trim();
         if (cleanHeading && cleanHeading.length <= 75) {
@@ -595,8 +635,10 @@ function verifyAndCleanModelOutput(
       continue;
     }
 
-    // Strip redundant "Summary:" prefix on body paragraph
-    const cleanedBodyLine = line.replace(/^summary\s*:\s*/i, "").trim();
+    // Strip redundant template label prefixes on body paragraphs
+    const cleanedBodyLine = line
+      .replace(/^(?:summary|takeaway(?:\s+sentence)?|topic\s+summary|introduction)\s*:\s*/i, "")
+      .trim();
     if (!cleanedBodyLine) continue;
 
     // 4. Deduplicate near-identical bullets or sentences (e.g. 3x "Supporting You:")
@@ -624,7 +666,8 @@ function verifyAndCleanModelOutput(
       }
     }
 
-    // 5. Lexical Grounding Check: check content word stem overlap with source transcript
+    // 5. Lexical Grounding Check: Taglish->English translation naturally changes Tagalog words to English,
+    // so require at least 1 grounded anchor on Taglish transcripts while keeping stricter overlap on English.
     const tokens = dedupSignature.split(/\s+/).filter((w) => w.length >= 4 && !ALLOWED_META_WORDS.has(w));
     if (tokens.length >= 3) {
       let matched = 0;
@@ -634,7 +677,7 @@ function verifyAndCleanModelOutput(
         }
       }
       const overlapRatio = matched / tokens.length;
-      if (overlapRatio < 0.30) {
+      if (taglish ? matched === 0 : overlapRatio < 0.25) {
         // Line is ungrounded fabrication -> discard
         continue;
       }

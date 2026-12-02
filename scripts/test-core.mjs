@@ -238,8 +238,38 @@ test("Local AI polisher drops previousSummary bleed & blocks invented HCI acrony
       workerSrc.includes("acronymExpansion") &&
       workerSrc.includes("isWebGpuRuntimeError") &&
       workerSrc.includes("destroy") &&
+      workerSrc.includes("cleanLatexFormatting") &&
+      workerSrc.includes("isTaglishTranscript") &&
       !workerSrc.includes("### <Short Topic Title>"),
-    "polishWorker missing invented acronym expansion guard, WebGPU destroy recovery, or clean prompt without <Short Topic Title>",
+    "polishWorker missing invented acronym expansion guard, WebGPU destroy recovery, Taglish grounding, or LaTeX cleanup",
+  );
+  const latexMatch = workerSrc.match(
+    /function cleanLatexFormatting\(text: string\): string \{[\s\S]*?\n\}/,
+  );
+  const taglishMatch = workerSrc.match(
+    /function isTaglishTranscript\(text: string\): boolean \{[\s\S]*?\n\}/,
+  );
+  assert(latexMatch && taglishMatch, "Could not extract cleanLatexFormatting / isTaglishTranscript");
+  const cleanLatex = new Function(
+    latexMatch[0].replace(/\(text: string\): string/, "(text)") + "; return cleanLatexFormatting;",
+  )();
+  const isTaglish = new Function(
+    taglishMatch[0].replace(/\(text: string\): boolean/, "(text)") + "; return isTaglishTranscript;",
+  )();
+  assert.equal(
+    cleanLatex("\\[ \\text{Y} = 40 + 5x \\] and \\( Y \\) score"),
+    "Y = 40 + 5x and Y score",
+    "cleanLatexFormatting must strip raw LaTeX delimiters cleanly",
+  );
+  assert.equal(
+    isTaglish("So ngayon naman is Paano natin siya ipe-perform sa SPSS ano"),
+    true,
+    "isTaglishTranscript must recognize Taglish lecture speech",
+  );
+  assert.equal(
+    isTaglish("Simple linear regression predicts exam scores from study hours."),
+    false,
+    "isTaglishTranscript must not flag pure English",
   );
   const polisherSrc = fs.readFileSync(
     path.join(ROOT, "src/ai/localPolisher.ts"),

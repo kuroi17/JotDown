@@ -23,6 +23,11 @@ function cleanExportPolishedHtml(html: string): string {
       /<(?:h[1-6]|p)[^>]*>\s*(?:&lt;|<)\s*(?:short\s+topic\s+title|topic\s+title)\s*(?:&gt;|>)\s*<\/(?:h[1-6]|p)>/gi,
       "",
     )
+    .replace(/\\text\{([^}]*)\}/g, "$1")
+    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1) / ($2)")
+    .replace(/\\times/g, "×")
+    .replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1")
+    .replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, "$1")
     .trim();
 }
 
