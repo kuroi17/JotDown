@@ -1,7 +1,7 @@
 import { Headphones } from "lucide-react";
 import ListenMode from "../components/ListenMode";
 import BackButton from "../components/BackButton";
-import AnnotationEditor from "../components/AnnotationEditor";
+import { showAnnotationActions } from "../components/AnnotationActions";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   appearanceStyle,
@@ -14,11 +14,9 @@ import {
   SlideArtwork,
   type Toast,
 } from "../components/DashboardPrimitives";
-import DeleteConfirmation, { ConfirmationDialog } from "../components/DeleteConfirmation";
+import { ConfirmationDialog } from "../components/DeleteConfirmation";
 import {
   Bell,
-  Bookmark,
-  BookmarkCheck,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -33,7 +31,7 @@ import {
   Sparkles,
   WandSparkles,
 } from "../components/Icons";
-import { isReviewBookmark, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
+import { defaultAppearance, type Appearance, type Bookmark as BookmarkType, type Lecture, type Slide } from "../data";
 import { annotationReviewTarget, lectureAnnotations, type AnnotationKind, type HighlightSelection, type SavedAnnotation } from "../lectureAnnotations";
 import { getLectureAudioSlideIds, type LocalAiModelId } from "../db/jotdownDb";
 import {
@@ -42,7 +40,7 @@ import {
   type ExportMode,
 } from "./lectureExport";
 import { AppearanceDrawer, EditableNote, StudyNotesEditor } from "./ReviewWidgets";
-import { SavedLectureAnnotations } from "./ReviewAnnotations";
+import { SavedLectureAnnotations, type AnnotationMenuHandler } from "./ReviewAnnotations";
 import { ReviewTranscript, type RawTranscriptTarget } from "./ReviewTranscript";
 import { TranscriptHighlighter } from "./TranscriptHighlighter";
 import { useLecturePolishing } from "./useLecturePolishing";
@@ -52,13 +50,35 @@ export type SlideEdits = Partial<Pick<Slide, "polished">>;
 export type ReviewTarget =
   | ({ tab: "raw" } & RawTranscriptTarget)
   | { tab: "polished"; annotationKey?: string }
-  | { tab: "personal"; quickNoteId?: string };
+  | { tab: "personal"; quickNoteId?: string; focusEditor?: boolean };
 
 const notesTabs = [
   { id: "study", label: "Study Notes" },
   { id: "note", label: "Quick Notes" },
   { id: "bookmark", label: "Bookmarks" },
 ] as const;
+
+const appearanceConfirmations = {
+  apply: {
+    title: "Apply appearance changes?",
+    description: "Save these appearance settings for this lecture.",
+    confirmLabel: "Apply Changes",
+    errorMessage: "Could not save the appearance settings. Try applying them again.",
+  },
+  discard: {
+    title: "Discard appearance changes?",
+    description: "This lecture will keep its previously saved appearance settings.",
+    cancelLabel: "Keep Editing",
+    confirmLabel: "Discard Changes",
+  },
+  reset: {
+    title: "Reset appearance to default?",
+    description: "This lecture’s preview will return to JotDown’s defaults. Apply Changes to save them.",
+    confirmLabel: "Reset to Default",
+  },
+} as const;
+
+const appearanceFields = Object.keys(defaultAppearance) as (keyof Appearance)[];
 
 export function ReviewPage({
   lecture,
@@ -76,11 +96,11 @@ export function ReviewPage({
   onSlideChange,
   onUpdateSlide,
   onSaveStudyNote,
-  onUpdateQuickNote,
+  annotationDialogOpen,
+  onEditAnnotation,
+  onDeleteAnnotation,
+  onDeleteStudyNote,
   onSaveHighlight,
-  onBookmark,
-  onSaveBookmarkNote,
-  onRemoveBookmark,
   onApplyAppearance,
   toast,
 }: {
@@ -98,13 +118,13 @@ export function ReviewPage({
   onAutoFinishConsumed: () => void;
   onSlideChange: (id: string, target?: ReviewTarget) => void;
   onUpdateSlide: (id: string, fields: SlideEdits) => void;
-  onSaveStudyNote: (slideId: string, html: string, showAfterSave?: boolean) => Promise<boolean>;
-  onUpdateQuickNote: (slide: Slide, noteId: string, text: string | null) => Promise<boolean>;
+  onSaveStudyNote: (slideId: string, html: string) => Promise<boolean>;
+  annotationDialogOpen: boolean;
+  onEditAnnotation: (annotation: SavedAnnotation) => void;
+  onDeleteAnnotation: (annotation: SavedAnnotation) => void;
+  onDeleteStudyNote: (slideId: string) => void;
   onSaveHighlight: (slide: Slide, kind: AnnotationKind, selection: HighlightSelection, text: string, id: string) => Promise<boolean>;
-  onBookmark: (slide: Slide) => void;
-  onSaveBookmarkNote: (id: string, text: string) => Promise<boolean>;
-  onRemoveBookmark: (bookmark: BookmarkType) => void;
-  onApplyAppearance: (appearance: Appearance) => void;
+  onApplyAppearance: (appearance: Appearance) => Promise<void>;
   toast: (toast: Toast) => void;
 }) {
   const startIndex = Math.max(
@@ -116,9 +136,9 @@ export function ReviewPage({
   const [notesTab, setNotesTab] = useState<(typeof notesTabs)[number]["id"]>("study");
   const notesTabId = useId();
   const [saved, setSaved] = useState(true);
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [appearanceDraft, setAppearanceDraft] = useState(appearance);
-  const [discardAppearance, setDiscardAppearance] = useState(false);
+  const [appearanceDraft, setAppearanceDraft] = useState<Appearance | null>(null);
+  const [appearanceAction, setAppearanceAction] = useState<keyof typeof appearanceConfirmations | null>(null);
+  const appearanceOpen = appearanceDraft !== null;
   const [exportOpen, setExportOpen] = useState(false);
   const [exportMode, setExportMode] = useState<ExportMode>("both");
   const [audioSlideIds, setAudioSlideIds] = useState<Set<string>>(() => new Set());
@@ -127,11 +147,9 @@ export function ReviewPage({
     onPolished: () => setSaved(true), toast,
   });
   const exportRef = useRef<HTMLDivElement>(null);
+  const appearanceButtonRef = useRef<HTMLButtonElement>(null);
   const thumbStripRef = useRef<HTMLDivElement>(null);
   const notesContentRef = useRef<HTMLDivElement>(null);
-  const [personalNoteToDelete, setPersonalNoteToDelete] = useState<{ lectureId: string; slideId: string } | null>(null);
-  const [quickNoteToDelete, setQuickNoteToDelete] = useState<{ lectureId: string; slide: Slide; noteId: string } | null>(null);
-  const [editingAnnotation, setEditingAnnotation] = useState<{ lectureId: string; annotation: SavedAnnotation } | null>(null);
   const slide = lecture.slides[index] || lecture.slides[0];
   const annotations = useMemo(() => lectureAnnotations(lecture, bookmarks), [lecture, bookmarks]);
   const availableSlides = useMemo(() => new Set(lecture.slides.map(({ id }) => id)), [lecture.slides]);
@@ -225,7 +243,7 @@ export function ReviewPage({
   useEffect(() => {
     const onKeyNav = (e: KeyboardEvent) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      if (appearanceOpen || personalNoteToDelete || quickNoteToDelete || editingAnnotation) return;
+      if (appearanceOpen || annotationDialogOpen) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -247,11 +265,14 @@ export function ReviewPage({
     };
     window.addEventListener("keydown", onKeyNav);
     return () => window.removeEventListener("keydown", onKeyNav);
-  }, [index, lecture.slides, onSlideChange, appearanceOpen, personalNoteToDelete, quickNoteToDelete, editingAnnotation]);
+  }, [index, lecture.slides, onSlideChange, appearanceOpen, annotationDialogOpen]);
 
   useEffect(() => {
-    if (!appearanceOpen) setAppearanceDraft(appearance);
-  }, [appearance, appearanceOpen]);
+    if (!visible) {
+      setAppearanceDraft(null);
+      setAppearanceAction(null);
+    }
+  }, [visible]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -288,16 +309,13 @@ export function ReviewPage({
     printLecturePdf(lecture, { mode, bookmarks });
   };
 
-  const liveAppearance = appearanceOpen ? appearanceDraft : appearance;
+  const appearanceChanged = appearanceDraft !== null &&
+    appearanceFields.some((field) => appearanceDraft[field] !== appearance[field]);
   const closeAppearance = () => {
-    setAppearanceOpen(false);
-    setAppearanceDraft(appearance);
-    window.setTimeout(() => document.querySelector<HTMLButtonElement>(".appearance-trigger")?.focus(), 0);
+    setAppearanceDraft(null);
+    window.requestAnimationFrame(() => appearanceButtonRef.current?.focus({ preventScroll: true }));
   };
-  const noteStyle = appearanceStyle(liveAppearance);
-  const bookmarked = Boolean(
-    slide && bookmarks.some((item) => item.lectureId === lecture.id && item.slideId === slide.id && isReviewBookmark(item)),
-  );
+  const noteStyle = appearanceStyle(appearance);
 
   const editPolished = (polished: string) => {
     if (!slide) return;
@@ -309,6 +327,10 @@ export function ReviewPage({
   const selectedQuickNote = activeTarget?.tab === "personal" && activeTarget.quickNoteId
     ? annotations.find((entry) => entry.kind === "note" && entry.slideId === slide?.id && entry.noteId === activeTarget.quickNoteId)
     : undefined;
+  const openAnnotationMenu: AnnotationMenuHandler = ({ key }, anchor, point) => {
+    const annotation = annotations.find((item) => item.key === key);
+    if (annotation) showAnnotationActions(anchor, point, () => onEditAnnotation(annotation), () => onDeleteAnnotation(annotation));
+  };
   const renderSavedAnnotations = (kind: AnnotationKind) => (
     <SavedLectureAnnotations
       annotations={annotations}
@@ -316,46 +338,14 @@ export function ReviewPage({
       availableSlides={availableSlides}
       targetKey={selectedQuickNote?.key}
       onGo={(annotation) => onSlideChange(annotation.slideId, annotationReviewTarget(annotation.key, annotation.highlight))}
-      onEdit={(annotation) => setEditingAnnotation({ lectureId: lecture.id, annotation })}
-      onDelete={(annotation) => {
-        if (annotation.kind === "bookmark") onRemoveBookmark(annotation.bookmark);
-        else setQuickNoteToDelete({ lectureId: lecture.id, slide: annotation.slide, noteId: annotation.noteId });
-      }}
+      onEdit={onEditAnnotation}
+      onDelete={onDeleteAnnotation}
     />
-  );
-  const editing = editingAnnotation?.lectureId === lecture.id ? editingAnnotation.annotation : null;
-  const annotationDialogs = (
-    <>
-      {editing && (
-        <AnnotationEditor
-          key={editing.key}
-          kind={editing.kind}
-          text={editing.text}
-          passage={editing.highlight?.text}
-          onClose={() => setEditingAnnotation(null)}
-          onSave={(text) => editing.kind === "bookmark"
-            ? onSaveBookmarkNote(editing.bookmark.id, text)
-            : onUpdateQuickNote(editing.slide, editing.noteId, text)}
-        />
-      )}
-      {quickNoteToDelete && (
-        <DeleteConfirmation
-          title="Delete this quick note?"
-          description="This note will be removed from the slide."
-          onClose={() => setQuickNoteToDelete(null)}
-          onConfirm={async () => {
-            if (quickNoteToDelete.lectureId === lecture.id) {
-              await onUpdateQuickNote(quickNoteToDelete.slide, quickNoteToDelete.noteId, null);
-            }
-          }}
-        />
-      )}
-    </>
   );
   const surfaceClass = cx(
     "note-surface",
-    liveAppearance.compact && "compact-notes",
-    !liveAppearance.examTips && "deemphasize-exam",
+    appearance.compact && "compact-notes",
+    !appearance.examTips && "deemphasize-exam",
   );
 
   if (!slide) {
@@ -368,7 +358,6 @@ export function ReviewPage({
           text="JotDown is listening to your active lecture tab. Captured slides and live captions will appear here automatically."
         />
         {annotations.length > 0 && renderSavedAnnotations("bookmark")}
-        {annotationDialogs}
       </div>
     );
   }
@@ -503,13 +492,6 @@ export function ReviewPage({
             >
               Previous
             </Button>
-            <button
-              className={cx("bookmark-slide", bookmarked && "bookmarked")}
-              onClick={() => onBookmark(slide)}
-            >
-              {bookmarked ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}
-              {bookmarked ? "Bookmarked" : "Bookmark slide"}
-            </button>
             <Button
               variant="secondary"
               disabled={index === lecture.slides.length - 1}
@@ -539,13 +521,13 @@ export function ReviewPage({
               <h2>Lecture Notes</h2>
             </div>
             <Button
+              ref={appearanceButtonRef}
               variant="secondary"
               icon={SlidersHorizontal}
               className="appearance-trigger"
-              onClick={() => {
-                setAppearanceDraft(appearance);
-                setAppearanceOpen(true);
-              }}
+              aria-haspopup="dialog"
+              aria-expanded={appearanceOpen}
+              onClick={() => setAppearanceDraft(appearance)}
             >
               Appearance
             </Button>
@@ -621,13 +603,14 @@ export function ReviewPage({
                     className={surfaceClass}
                     style={noteStyle}
                     searchMatch={activeTarget?.tab === "personal" && !activeTarget.quickNoteId}
+                    autoFocus={activeTarget?.tab === "personal" && activeTarget.focusEditor}
                     onChange={(html) => { void onSaveStudyNote(slide.id, html); }}
                     onSave={async () => {
                       if (!await onSaveStudyNote(slide.id, slide.personal ?? "")) return;
                       setSaved(true);
                       toast({ tone: "success", message: "Study note saved locally." });
                     }}
-                    onClear={() => setPersonalNoteToDelete({ lectureId: lecture.id, slideId: slide.id })}
+                    onClear={() => onDeleteStudyNote(slide.id)}
                   />
                 ) : renderSavedAnnotations(id))}
               </div>
@@ -645,6 +628,7 @@ export function ReviewPage({
                   annotations={annotations.filter((annotation) => annotation.slideId === slide.id && annotation.highlight)}
                   target={activeTarget?.tab === "raw" || activeTarget?.tab === "polished" ? activeTarget : undefined}
                   enabled={visible}
+                  onAnnotationMenu={openAnnotationMenu}
                   onSave={(kind, selection, text, id) => onSaveHighlight(slide, kind, selection, text, id)}
                 >
                   {tab === "raw" ? (
@@ -652,7 +636,8 @@ export function ReviewPage({
                       transcript={slide.transcript}
                       annotations={annotations.filter((annotation) => annotation.slideId === slide.id && !annotation.highlight)}
                       target={rawTarget}
-                      showTimestamps={liveAppearance.timestamps}
+                      showTimestamps={appearance.timestamps}
+                      onAnnotationMenu={openAnnotationMenu}
                       emptyContent={liveStatus === "active" ? "Listening for live captions on this slide…" : "No raw captions were captured for this slide."}
                     />
                   ) : (
@@ -727,7 +712,6 @@ export function ReviewPage({
           </div>
         </section>
       </div>
-      {annotationDialogs}
       {polishing.cancelTarget && (
         <ConfirmationDialog
           title="Cancel AI polishing?"
@@ -742,42 +726,36 @@ export function ReviewPage({
           onClose={polishing.dismissCancel}
         />
       )}
-      {personalNoteToDelete && (
-        <DeleteConfirmation
-          title="Clear this study note?"
-          description="This will remove your study note from this slide."
-          errorMessage="Could not clear the study note. Try again."
-          onConfirm={async () => {
-            if (personalNoteToDelete.lectureId !== lecture.id) return;
-            const targetSlide = lecture.slides.find(({ id }) => id === personalNoteToDelete.slideId);
-            if (!targetSlide) return;
-            if (!await onSaveStudyNote(targetSlide.id, "", true)) throw new Error("Could not clear the study note.");
-            toast({ tone: "success", message: "Study note cleared." });
-          }}
-          onClose={() => setPersonalNoteToDelete(null)}
-        />
-      )}
-      {appearanceOpen && (
+      {visible && appearanceDraft && (
         <AppearanceDrawer
-          applied={appearance}
           draft={appearanceDraft}
+          unsaved={appearanceChanged}
+          lecture={lecture}
+          slide={slide}
+          tab={tab}
           onChange={setAppearanceDraft}
-          onApply={() => onApplyAppearance(appearanceDraft)}
+          onApply={() => setAppearanceAction("apply")}
+          onReset={() => setAppearanceAction("reset")}
           onClose={() => {
-            const unsaved = JSON.stringify(appearanceDraft) !== JSON.stringify(appearance);
-            if (unsaved) setDiscardAppearance(true);
+            if (appearanceChanged) setAppearanceAction("discard");
             else closeAppearance();
           }}
         />
       )}
-      {discardAppearance && (
+      {visible && appearanceDraft && appearanceAction && (
         <ConfirmationDialog
-          title="Discard unsaved appearance changes?"
-          description="Your last saved appearance settings will be kept."
-          cancelLabel="Keep editing"
-          confirmLabel="Discard changes"
-          onConfirm={closeAppearance}
-          onClose={() => setDiscardAppearance(false)}
+          {...appearanceConfirmations[appearanceAction]}
+          mascotMood={appearanceAction === "discard" ? "delete" : "thinking"}
+          onConfirm={async () => {
+            if (appearanceAction === "apply") await onApplyAppearance(appearanceDraft);
+            if (appearanceAction === "reset") setAppearanceDraft(defaultAppearance);
+          }}
+          onClose={(confirmed) => {
+            setAppearanceAction(null);
+            if (!confirmed || appearanceAction === "reset") return;
+            closeAppearance();
+            if (appearanceAction === "apply") toast({ tone: "success", message: "Appearance updated." });
+          }}
         />
       )}
     </div>

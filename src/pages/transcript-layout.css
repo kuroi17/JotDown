@@ -28,6 +28,10 @@
   white-space: pre-line;
 }
 
+.transcript-copy [data-transcript-text]::highlight(jotdown-live-passage) {
+  background-color: #a88bf952;
+}
+
 .transcript-list[data-hide-timestamps] .transcript-line {
   grid-template-columns: minmax(0, 1fr);
 }

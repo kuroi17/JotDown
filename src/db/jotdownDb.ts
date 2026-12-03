@@ -31,6 +31,7 @@ export type JotDownSnapshot = {
   bookmarks: Bookmark[];
   folders: LibraryFolder[];
   appearance: Appearance;
+  lectureAppearances: Record<string, Appearance>;
   aiModel: LocalAiModelId;
   whisperMode: WhisperMode;
 };
@@ -305,6 +306,26 @@ export async function getMeta<T>(key: string): Promise<T | undefined> {
 
 export async function setMeta<T>(key: string, value: T): Promise<void> {
   await putOne("meta", { key, value });
+}
+
+export async function saveLectureAppearance(lectureId: string, appearance: Appearance): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(["lectures", "meta"], "readwrite");
+  const lecture = await reqToPromise<Lecture | undefined>(tx.objectStore("lectures").get(lectureId));
+  if (!lecture || lecture.deleted) {
+    await txDone(tx);
+    throw new Error("The lecture is no longer available.");
+  }
+  const meta = tx.objectStore("meta");
+  const record = await reqToPromise<{ value: Record<string, Appearance> } | undefined>(
+    meta.get("lectureAppearances"),
+  );
+  meta.put({
+    key: "lectureAppearances",
+    value: { ...record?.value, [lectureId]: appearance },
+  });
+  await txDone(tx);
+  broadcastSync("lecture-appearance-updated");
 }
 
 // --- Per-Slide Recorded Audio (for Post-Lecture Whisper Verification) ---
@@ -693,11 +714,12 @@ export async function readFullSnapshot(options?: {
   skipWriteBackLectureId?: string | null;
 }): Promise<JotDownSnapshot> {
   const skipId = options?.skipWriteBackLectureId || null;
-  const [rawLectures, bookmarks, folders, rawAppearance, rawAiModel, rawWhisperMode] = await Promise.all([
+  const [rawLectures, bookmarks, folders, rawAppearance, lectureAppearances, rawAiModel, rawWhisperMode] = await Promise.all([
     getAllLectures(),
     getAllBookmarks(),
     getAllFolders(),
     getMeta<Partial<Appearance>>("appearance"),
+    getMeta<Record<string, Appearance>>("lectureAppearances"),
     getMeta<LocalAiModelId>("aiModel"),
     getMeta<WhisperMode>("whisperMode"),
   ]);
@@ -718,6 +740,7 @@ export async function readFullSnapshot(options?: {
     bookmarks,
     folders: folders.filter((folder) => !isBundledFolder(folder)),
     appearance: normalizeAppearance(rawAppearance),
+    lectureAppearances: lectureAppearances ?? {},
     aiModel: rawAiModel === "SmolLM2-360M-Instruct" ? rawAiModel : "Qwen2.5-0.5B-Instruct",
     whisperMode: normalizeWhisperMode(rawWhisperMode),
   };
@@ -728,6 +751,7 @@ export async function importBackupJson(data: {
   bookmarks: Bookmark[];
   folders?: LibraryFolder[];
   appearance?: Partial<Appearance>;
+  lectureAppearances?: Record<string, Partial<Appearance>>;
   aiModel?: LocalAiModelId;
   whisperMode?: WhisperMode;
 }): Promise<JotDownSnapshot> {
@@ -744,6 +768,11 @@ export async function importBackupJson(data: {
     .filter(({ id }) => !bundledLectureIds.has(id) && !discarded.has(id))
     .map((lecture) => unfileMissingFolder(lecture, folderIds));
   const bookmarks = data.bookmarks.filter(({ lectureId }) => !bundledLectureIds.has(lectureId) && !discarded.has(lectureId));
+  const lectureAppearances = Object.fromEntries(
+    lectures.flatMap(({ id }) => Object.prototype.hasOwnProperty.call(data.lectureAppearances ?? {}, id)
+      ? [[id, normalizeAppearance(data.lectureAppearances?.[id])] as const]
+      : []),
+  );
 
   const lectureStore = tx.objectStore("lectures");
   lectureStore.clear();
@@ -759,6 +788,7 @@ export async function importBackupJson(data: {
 
   const metaStore = tx.objectStore("meta");
   metaStore.put({ key: "appearance", value: nextAppearance });
+  metaStore.put({ key: "lectureAppearances", value: lectureAppearances });
   metaStore.put({ key: "aiModel", value: nextAiModel });
   metaStore.put({ key: "whisperMode", value: nextWhisperMode });
   metaStore.put({ key: "seeded", value: true });
@@ -771,6 +801,7 @@ export async function importBackupJson(data: {
     bookmarks,
     folders: nextFolders,
     appearance: nextAppearance,
+    lectureAppearances,
     aiModel: nextAiModel,
     whisperMode: nextWhisperMode,
   };

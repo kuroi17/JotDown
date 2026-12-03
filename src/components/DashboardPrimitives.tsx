@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ComponentType, type ReactNode, type RefObject } from "react";
 import JotMascot from "./JotMascot";
 import {
+  ArrowLeft,
   Bookmark,
   Check,
   ChevronDown,
@@ -42,6 +43,7 @@ export type StoredState = {
   lectures: Lecture[];
   bookmarks: BookmarkType[];
   appearance: Appearance;
+  lectureAppearances?: Record<string, Appearance>;
   onboardingComplete: boolean;
   folders: LibraryFolder[];
   aiModel?: LocalAiModelId;
@@ -54,7 +56,7 @@ export const navGroups: { label: string; items: { id: Page; label: string; icon:
       label: "Workspace",
       items: [
         { id: "library", label: "My Library", icon: FolderOpen },
-        { id: "bookmarks", label: "Bookmarks", icon: Bookmark },
+        { id: "bookmarks", label: "Notes & Bookmarks", icon: Bookmark },
         { id: "shared", label: "Shared Space", icon: Folder },
       ],
     },
@@ -136,12 +138,14 @@ export function appearanceStyle(appearance: Appearance): CSSProperties {
     Arial: 'Arial, "Helvetica Neue", sans-serif',
     Georgia: "Georgia, serif",
   };
+  const dark = appearance.background === "Dark Mode";
+  const readingText = appearance.text === "Navy" ? "#F7F7FC" : `color-mix(in srgb, ${text} 30%, #ffffff)`;
   return {
     "--note-size": `${appearance.size}px`,
     "--note-line": appearance.line,
     "--paragraph-gap": `${appearance.paragraph}px`,
-    "--note-text": appearance.background === "Dark Mode" ? "#F7F7FC" : text,
-    "--note-accent": appearance.background === "Dark Mode" ? "#A99AFB" : accent,
+    "--note-text": dark ? readingText : text,
+    "--note-accent": dark ? `color-mix(in srgb, ${accent} 52%, #ffffff)` : accent,
     "--note-bg": background,
     "--note-weight": appearance.boldTerms ? 750 : 600,
     fontFamily: fontFamilyMap[appearance.font] || fontFamilyMap["DM Sans"],
@@ -291,26 +295,80 @@ export function RenameModal({
   );
 }
 
+type SelectOption = { label: string; value: string; icon?: ComponentType<IconProps> };
+type SelectGroup = { label: string; options: SelectOption[] };
+
+function useViewportMenu(
+  open: boolean,
+  triggerRef: RefObject<HTMLButtonElement | null>,
+  menuRef: RefObject<HTMLDivElement | null>,
+  setOpen: (open: boolean) => void,
+) {
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!open || !trigger || !menu) return;
+
+    const gap = 4;
+    const edge = 8;
+    const doc = menu.ownerDocument;
+    const view = doc.defaultView;
+    const positionMenu = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const { clientWidth, clientHeight } = doc.documentElement;
+      menu.style.maxHeight = "";
+      if (menu.classList.contains("custom-select-list")) {
+        menu.style.minWidth = `${Math.min(anchor.width, clientWidth - 2 * edge)}px`;
+      }
+      const { width, height } = menu.getBoundingClientRect();
+      const roomBelow = clientHeight - anchor.bottom - gap - edge;
+      const roomAbove = anchor.top - gap - edge;
+      const placeAbove = height > roomBelow && roomAbove > roomBelow;
+      const visibleHeight = Math.min(height, Math.max(0, placeAbove ? roomAbove : roomBelow));
+      menu.style.maxHeight = `${visibleHeight}px`;
+      menu.style.top = `${placeAbove ? anchor.top - gap - visibleHeight : anchor.bottom + gap}px`;
+      menu.style.left = `${Math.max(edge, Math.min(anchor.right - width, clientWidth - edge - width))}px`;
+    };
+
+    menu.showPopover();
+    positionMenu();
+    view?.addEventListener("resize", positionMenu);
+    const scroller = trigger.closest(".results-scroll, .appearance-scroll");
+    const closeOnScroll = () => setOpen(false);
+    scroller?.addEventListener("scroll", closeOnScroll, { passive: true });
+    return () => {
+      view?.removeEventListener("resize", positionMenu);
+      scroller?.removeEventListener("scroll", closeOnScroll);
+      if (menu.matches(":popover-open")) menu.hidePopover();
+    };
+  }, [open, triggerRef, menuRef, setOpen]);
+}
+
 export function CustomSelect({
   value,
   onChange,
   options,
   className,
+  label,
   triggerLabel,
   disabled,
+  viewportMenu = false,
 }: {
   value: string;
   onChange: (val: string) => void;
-  options: { label: string; value: string }[];
+  options: (SelectOption | SelectGroup)[];
   className?: string;
+  label?: string;
   triggerLabel?: string;
   disabled?: boolean;
+  viewportMenu?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  useViewportMenu(open && !disabled && viewportMenu, triggerRef, listRef, setOpen);
 
   useEffect(() => {
     if (!open) return;
@@ -339,7 +397,38 @@ export function CustomSelect({
     };
   }, [open]);
 
-  const selectedOption = options.find((o) => o.value === value) || options[0];
+  const items = options.flatMap((option) => "options" in option ? option.options : [option]);
+  const selectedOption = items.find((option) => option.value === value) ?? items[0];
+  const displayLabel = triggerLabel ?? selectedOption?.label ?? "Select...";
+
+  const renderOption = ({ value: optionValue, label: optionLabel, icon: Icon }: SelectOption) => (
+    <button
+      key={optionValue}
+      type="button"
+      role="option"
+      aria-selected={optionValue === value}
+      tabIndex={-1}
+      onClick={() => {
+        setOpen(false);
+        triggerRef.current?.focus();
+        onChange(optionValue);
+      }}
+      className={cx(
+        "custom-select-option w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer",
+        optionValue === value
+          ? "bg-[#f0edff] font-semibold text-[#5f45db]"
+          : "text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db]",
+      )}
+    >
+      {Icon ? (
+        <span className="flex min-w-0 items-center gap-2">
+          <Icon size={14} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 wrap-anywhere">{optionLabel}</span>
+        </span>
+      ) : <span>{optionLabel}</span>}
+      {optionValue === value && <Check size={12} className="text-[#5f45db] shrink-0" aria-hidden="true" />}
+    </button>
+  );
 
   return (
     <div
@@ -364,8 +453,9 @@ export function CustomSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        title={label ? displayLabel : undefined}
       >
-        <span className="truncate">{triggerLabel ?? (selectedOption?.label || "Select...")}</span>
+        <span className="truncate">{label && <span className="text-slate-500">{label}: </span>}{displayLabel}</span>
         <ChevronDown size={13} className={cx("shrink-0 transition-transform", open ? "rotate-180 text-[#5f45db]" : "text-slate-400")} />
       </button>
 
@@ -373,9 +463,10 @@ export function CustomSelect({
         <div
           id={id}
           ref={listRef}
+          popover={viewportMenu ? "manual" : undefined}
           role="listbox"
           aria-labelledby={`${id}-trigger`}
-          className="custom-select-list absolute right-0 top-full mt-1 min-w-full w-max max-w-[320px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
+          className={cx("custom-select-list absolute right-0 top-full mt-1 min-w-full w-max max-w-[320px] max-h-60 overflow-auto rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50", viewportMenu && "viewport-menu")}
           onKeyDown={(event) => {
             const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
             const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
@@ -392,29 +483,12 @@ export function CustomSelect({
             items[next]?.focus();
           }}
         >
-          {options.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              role="option"
-              aria-selected={opt.value === value}
-              tabIndex={-1}
-              onClick={() => {
-                setOpen(false);
-                triggerRef.current?.focus();
-                onChange(opt.value);
-              }}
-              className={cx(
-                "custom-select-option w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer",
-                opt.value === value
-                  ? "bg-[#f0edff] font-semibold text-[#5f45db]"
-                  : "text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db]",
-              )}
-            >
-              <span>{opt.label}</span>
-              {opt.value === value && <Check size={12} className="text-[#5f45db] shrink-0" />}
-            </button>
-          ))}
+          {options.map((option) => "options" in option ? (
+            <div key={option.label} role="group" aria-label={option.label} className="mt-1 border-t border-[#e8e4f8] pt-1">
+              <div aria-hidden="true" className="px-3 py-1 text-xs font-semibold text-slate-500">{option.label}</div>
+              {option.options.map(renderOption)}
+            </div>
+          ) : renderOption(option))}
         </div>
       )}
     </div>
@@ -426,6 +500,7 @@ export function RowActionsDropdown({
   onEdit,
   editLabel = "Rename",
   onMove,
+  onRemoveFromFolder,
   onExportPdf,
   onExportMarkdown,
   onDelete,
@@ -436,6 +511,7 @@ export function RowActionsDropdown({
   onEdit: () => void;
   editLabel?: string;
   onMove?: () => void;
+  onRemoveFromFolder?: () => void;
   onExportPdf?: () => void;
   onExportMarkdown?: () => void;
   onDelete: () => void;
@@ -445,6 +521,8 @@ export function RowActionsDropdown({
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useViewportMenu(open, triggerRef, menuRef, setOpen);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -494,7 +572,9 @@ export function RowActionsDropdown({
 
       {open && (
         <div
-          className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
+          ref={menuRef}
+          popover="manual"
+          className="viewport-menu w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
           onClick={(e) => e.stopPropagation()}
         >
           {onReview && (
@@ -532,6 +612,19 @@ export function RowActionsDropdown({
             >
               <Folder size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" />
               <span className="font-medium">Move to Folder</span>
+            </button>
+          )}
+          {onRemoveFromFolder && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onRemoveFromFolder();
+              }}
+              className="w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-slate-700 hover:bg-[#faf9ff] hover:text-[#5f45db] transition-colors cursor-pointer group"
+            >
+              <ArrowLeft size={14} className="text-slate-400 group-hover:text-[#5f45db] transition-colors" aria-hidden="true" />
+              <span className="font-medium">Remove from Folder</span>
             </button>
           )}
           {onExportPdf && (
@@ -593,6 +686,9 @@ export function FolderActionsDropdown({
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useViewportMenu(open, triggerRef, menuRef, setOpen);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -607,8 +703,19 @@ export function FolderActionsDropdown({
   }, [open]);
 
   return (
-    <div className={cx("relative inline-block text-left", className)} ref={containerRef}>
+    <div
+      className={cx("relative inline-block text-left", className)}
+      ref={containerRef}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -628,7 +735,9 @@ export function FolderActionsDropdown({
 
       {open && (
         <div
-          className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
+          ref={menuRef}
+          popover="manual"
+          className="viewport-menu w-44 rounded-xl border border-[#e8e4f8] bg-white py-1.5 text-xs shadow-xl shadow-[#191546]/8 ring-1 ring-black/5 z-50"
           onClick={(e) => e.stopPropagation()}
         >
           <button

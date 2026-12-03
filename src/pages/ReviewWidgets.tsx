@@ -1,7 +1,8 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { ChevronDown, RotateCcw, Trash2, X } from "../components/Icons";
-import { Button, ControlGroup, CustomSelect, PersonalNotesToolbar, presets } from "../components/DashboardPrimitives";
-import { defaultAppearance, type Appearance, type Slide } from "../data";
+import { appearanceStyle, Button, ControlGroup, CustomSelect, PersonalNotesToolbar, presets } from "../components/DashboardPrimitives";
+import { showAnnotationActions } from "../components/AnnotationActions";
+import type { Appearance, Lecture, Slide } from "../data";
 
 export function EditableNote({
   syncKey,
@@ -55,19 +56,38 @@ export function EditableNote({
   );
 }
 
-export function StudyNotesEditor({ slide, className, style, searchMatch, onChange, onSave, onClear }: {
+export function StudyNotesEditor({ slide, className, style, searchMatch, autoFocus, onChange, onSave, onClear }: {
   slide: Slide;
   className: string;
   style: CSSProperties;
   searchMatch?: boolean;
+  autoFocus?: boolean;
   onChange: (html: string) => void;
   onSave: () => void;
   onClear: () => void;
 }) {
+  const surface = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (autoFocus) surface.current?.querySelector<HTMLElement>(".editable-note")?.focus({ preventScroll: true });
+  }, [autoFocus, slide.id]);
+
   return (
     <div className="review-study-notes">
       <PersonalNotesToolbar />
-      <div className={className} style={style} data-search-match={searchMatch || undefined}>
+      <div
+        ref={surface}
+        className={className}
+        style={style}
+        data-search-match={searchMatch || undefined}
+        onContextMenu={(event) => {
+          const editor = event.currentTarget.querySelector<HTMLElement>(".editable-note");
+          const selection = window.getSelection();
+          if (!editor || !slide.personal?.trim()) return;
+          if (selection?.isCollapsed === false && editor.contains(selection.anchorNode)) return;
+          event.preventDefault();
+          showAnnotationActions(event.currentTarget, event, () => editor.focus(), onClear);
+        }}
+      >
         <EditableNote
           syncKey={`${slide.id}:personal`}
           html={slide.personal}
@@ -84,22 +104,61 @@ export function StudyNotesEditor({ slide, className, style, searchMatch, onChang
   );
 }
 
+function lecturePreviewText(lecture: Lecture, currentSlide: Slide, tab: "raw" | "polished" | "personal" | "listen") {
+  const template = document.createElement("template");
+  const noteText = (html: string) => {
+    template.innerHTML = html.replace(/(<\/(?:p|div|li|h[1-6])>|<br\b[^>]*>)/gi, "$& ");
+    return template.content.textContent?.trim() ?? "";
+  };
+  const slideText = (slide: Slide) => {
+    const preferredNote = tab === "polished" ? slide.polished : tab === "personal" ? slide.personal : "";
+    const preferredText = noteText(preferredNote ?? "");
+    if (preferredText) return preferredText;
+    const caption = slide.transcript.find(({ correctedText, text }) => correctedText?.trim() || text.trim());
+    return caption?.correctedText?.trim() || caption?.text.trim()
+      || noteText(slide.polished ?? "") || noteText(slide.personal ?? "")
+      || slide.points.find((point) => point.trim())?.trim();
+  };
+  let text = slideText(currentSlide);
+  if (!text) {
+    for (const slide of lecture.slides) {
+      if (slide.id === currentSlide.id) continue;
+      text = slideText(slide);
+      if (text) break;
+    }
+  }
+  const sample = (text || lecture.title.trim() || "Your lecture notes will appear here.").replace(/\s+/g, " ");
+  return sample.length > 220 ? `${sample.slice(0, 220).replace(/\s+\S*$/, "")}…` : sample;
+}
+
 export function AppearanceDrawer({
-  applied,
   draft,
+  unsaved,
+  lecture,
+  slide,
+  tab,
   onChange,
   onApply,
+  onReset,
   onClose,
 }: {
-  applied: Appearance;
   draft: Appearance;
+  unsaved: boolean;
+  lecture: Lecture;
+  slide: Slide;
+  tab: "raw" | "polished" | "personal" | "listen";
   onChange: (appearance: Appearance) => void;
   onApply: () => void;
+  onReset: () => void;
   onClose: () => void;
 }) {
   const set = <K extends keyof Appearance>(key: K, value: Appearance[K]) =>
     onChange({ ...draft, [key]: value });
-  const unsaved = JSON.stringify(draft) !== JSON.stringify(applied);
+  const sample = useMemo(() => lecturePreviewText(lecture, slide, tab), [lecture, slide, tab]);
+  const highlighted = sample.match(/^\S+(?: \S+)?/)?.[0] ?? sample;
+  const presetName = Object.entries(presets).find(
+    ([, value]) => JSON.stringify(value) === JSON.stringify(draft),
+  )?.[0];
   const textColors: { label: string; value: Appearance["text"]; color: string }[] = [
     { label: "Navy", value: "Navy", color: "#14153F" },
     { label: "Gray", value: "Dark Gray", color: "#454754" },
@@ -120,29 +179,38 @@ export function AppearanceDrawer({
         aria-modal="true"
         aria-label="Note appearance"
         onMouseDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.currentTarget.querySelector('[aria-expanded="true"].custom-select-trigger')) return;
+          event.preventDefault();
+          onClose();
+        }}
       >
         <div className="appearance-drawer-head">
           <div>
             <h2>Appearance</h2>
             <p>Reading preferences and typography settings</p>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close appearance">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close appearance" autoFocus>
             <X size={18} />
           </button>
         </div>
+        <section className="appearance-live-preview">
+          <h3>Live Preview</h3>
+          <div className="note-surface appearance-preview-sample" style={appearanceStyle(draft)}>
+            <p><mark>{highlighted}</mark>{sample.slice(highlighted.length)}</p>
+          </div>
+        </section>
         <div className="appearance-scroll">
           <div className="drawer-field">
             <span>Preset</span>
             <CustomSelect
-              value={
-                Object.entries(presets).find(
-                  ([, value]) => JSON.stringify(value) === JSON.stringify(draft),
-                )?.[0] || ""
-              }
+              value={presetName ?? ""}
+              triggerLabel={presetName ?? "Custom"}
               onChange={(val) => {
                 const preset = presets[val];
                 if (preset) onChange(preset);
               }}
+              viewportMenu
               options={Object.keys(presets).map((name) => ({ value: name, label: name }))}
             />
           </div>
@@ -163,6 +231,7 @@ export function AppearanceDrawer({
             <div className="drawer-field">
               <span>Font family</span>
               <CustomSelect
+                viewportMenu
                 value={draft.font}
                 onChange={(val) => set("font", val as Appearance["font"])}
                 options={["DM Sans", "Arial", "Georgia"].map((font) => ({ value: font, label: font }))}
@@ -171,6 +240,7 @@ export function AppearanceDrawer({
             <div className="drawer-field">
               <span>Line spacing</span>
               <CustomSelect
+                viewportMenu
                 value={String(draft.line)}
                 onChange={(val) => set("line", Number(val) as Appearance["line"])}
                 options={[
@@ -268,7 +338,7 @@ export function AppearanceDrawer({
           <span className={unsaved ? "unsaved" : "saved"}>
             <i /> {unsaved ? "Unsaved changes" : "Saved locally"}
           </span>
-          <Button variant="ghost" icon={RotateCcw} onClick={() => onChange(defaultAppearance)}>
+          <Button variant="ghost" icon={RotateCcw} onClick={onReset}>
             Reset to Default
           </Button>
           <Button onClick={onApply} disabled={!unsaved}>

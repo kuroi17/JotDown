@@ -805,6 +805,7 @@
   }
 
   async function renderLivePreviewNotes(notes, slide, error) {
+    const lectureId = activeLectureId;
     const segments = slide?.segments || [];
     const annotations = slide?.annotations || [];
     let emptyContent = error || (slide ? "No notes for this slide yet." : "No slide captured yet.");
@@ -827,7 +828,33 @@
         notes.textContent = "";
         livePreviewTranscript = { container: notes, ...mountLiveTranscript(notes) };
       }
-      livePreviewTranscript.render(segments, annotations, emptyContent);
+      const openEntry = (kind, options) => {
+        if (lectureId !== activeLectureId || !notes.isConnected || notes.closest("[hidden]")) return;
+        const trigger = shadowRoot.getElementById(kind === "note" ? "btn-quick-note" : "btn-bookmark");
+        openRecordingEntryPopup(kind, trigger, options);
+      };
+      livePreviewTranscript.render({
+        slide: slide && { id: slide.id, time: slide.time, transcript: segments },
+        annotations,
+        emptyContent,
+        onAction: (annotation, action) => {
+          if (!slide || !annotation.id) return;
+          openEntry(annotation.kind, {
+            entry: {
+              id: annotation.id,
+              slideId: slide.id,
+              slideNumber: slide.number,
+              time: annotation.timestamp,
+              text: annotation.text,
+            },
+            action,
+          });
+        },
+        onCreate: (kind, selection) => {
+          if (!slide) return;
+          openEntry(kind, { selection: { ...selection, slideId: slide.id, slideNumber: slide.number } });
+        },
+      });
     } catch {
       if (!notes.isConnected || notes.dataset.previewSignature !== signature) return;
       delete notes.dataset.previewSignature;
@@ -931,6 +958,7 @@
           <button type="button" data-entry-new hidden></button>
           <p id="jotdown-recording-entry-meta" class="recording-entry-meta"></p>
           <form data-entry-page="editor">
+            <blockquote class="recording-entry-passage" aria-label="Selected passage" hidden></blockquote>
             <textarea rows="3"></textarea>
             <p class="recording-entry-error" role="alert" hidden></p>
             <div class="modal-actions">
@@ -1085,10 +1113,11 @@
     renderPill();
   }
 
-  function openRecordingEntryPopup(kind, trigger) {
+  function openRecordingEntryPopup(kind, trigger, { entry: initialEntry, action: initialAction, selection: initialSelection } = {}) {
     const isNote = kind === "note";
-    if (!isCapturing || entryWriteRequest || (isNote ? !activeSlideId : isPaused || !slideCount)) return;
-    if (recordingEntryPopup?.trigger === trigger) return;
+    const existingPassage = initialEntry || initialSelection;
+    if (!trigger || !isCapturing || entryWriteRequest || (!existingPassage && (isNote ? !activeSlideId : isPaused || !slideCount))) return;
+    if (!existingPassage && recordingEntryPopup?.trigger === trigger) return;
     closeRecordingEntryPopup(false);
 
     const popup = shadowRoot.getElementById("jotdown-recording-entry-popup");
@@ -1097,6 +1126,7 @@
     const viewButton = popup.querySelector("[data-entry-view]");
     const newButton = popup.querySelector("[data-entry-new]");
     const editor = popup.querySelector('[data-entry-page="editor"]');
+    const passage = editor.querySelector(".recording-entry-passage");
     const textarea = editor.querySelector("textarea");
     const [cancel, submit] = editor.querySelectorAll("button");
     const editorError = editor.querySelector("[role=alert]");
@@ -1135,6 +1165,23 @@
       popup.scrollTop = 0;
     }
 
+    function openEntryMenu(event, entry) {
+      if (entryWriteRequest) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget;
+      const point = { clientX: event.clientX, clientY: event.clientY };
+      void import(chrome.runtime.getURL("assets/live-transcript.js")).then(({ showAnnotationActions }) => {
+        if (recordingEntryPopup !== session || !anchor.isConnected || anchor.closest("[hidden]")) return;
+        showAnnotationActions(anchor, point, () => showEditor(entry), () => {
+          showDetails(entry);
+          void deleteEntry(entry);
+        });
+      }).catch(() => {
+        if (recordingEntryPopup === session) showToast("Could not open annotation actions.");
+      });
+    }
+
     function renderList() {
       viewButton.textContent = `View Saved (${entries?.length ?? 0})`;
       if (page !== "list") return;
@@ -1154,6 +1201,7 @@
         snippet.textContent = entry.text.trim().replace(/\s+/g, " ") || label;
         button.append(time, snippet);
         button.onclick = () => showDetails(entry);
+        row.oncontextmenu = (event) => openEntryMenu(event, entry);
         row.append(button);
         return row;
       }));
@@ -1191,22 +1239,27 @@
       editButton.focus();
     }
 
-    function showEditor(entry) {
-      const elapsedMs = entry ? undefined : elapsedCaptureMs();
-      if (elapsedMs !== undefined) {
+    function showEditor(entry, selection) {
+      const newMoment = !entry && !selection;
+      const elapsedMs = newMoment ? elapsedCaptureMs() : selection?.elapsedMs;
+      if (newMoment) {
         // Record the caption visible at the chosen moment even if a throttled scan is still pending.
         captionScraper.scanMeetCaptions(elapsedMs);
         captionScraper.flushAllPendingCaptions();
       }
       const moment = {
         lectureId,
-        slideId: entry?.slideId || activeSlideId,
-        slideNumber: entry?.slideNumber || slideCount,
-        time: entry?.time ?? formatElapsed(elapsedMs),
+        slideId: entry?.slideId ?? selection?.slideId ?? activeSlideId,
+        slideNumber: entry?.slideNumber ?? selection?.slideNumber ?? slideCount,
+        time: entry?.time ?? selection?.timestamp ?? formatElapsed(elapsedMs),
         elapsedMs,
+        ...(selection ? { highlight: selection.highlight, transcriptId: selection.transcriptId } : {}),
       };
       const id = entry?.id || `${isNote ? "n" : "b"}-${crypto.randomUUID()}`;
+      selected = entry || null;
       showPage("editor", entry ? `Edit ${label}` : heading, moment);
+      passage.hidden = !selection;
+      passage.textContent = selection?.highlight.text ?? "";
       editorError.hidden = true;
       textarea.value = entry?.text || "";
       submit.disabled = isNote && !textarea.value.trim();
@@ -1252,9 +1305,13 @@
     };
     newButton.onclick = () => showEditor();
     editButton.onclick = () => showEditor(selected);
-    deleteButton.onclick = async () => {
-      if (!selected || entryWriteRequest || deleteButton.disabled) return;
-      const entry = selected;
+    deleteButton.onclick = () => { if (selected) void deleteEntry(selected); };
+    details.closest("[data-entry-page]").oncontextmenu = (event) => {
+      if (selected) openEntryMenu(event, selected);
+    };
+
+    async function deleteEntry(entry) {
+      if (entryWriteRequest || deleteButton.disabled) return;
       const target = { lectureId, slideId: entry.slideId };
       const payload = isNote
         ? { action: "UPDATE_SLIDE_QUICK_NOTE", ...target, noteId: entry.id, remove: true }
@@ -1287,6 +1344,7 @@
             showList();
             showToast(`${label} deleted`, "success");
             void refreshEntries();
+            void refreshLivePreview();
           },
         }, true);
       } catch {
@@ -1294,7 +1352,7 @@
       } finally {
         deleteButton.disabled = false;
       }
-    };
+    }
     textarea.oninput = () => { submit.disabled = isNote && !textarea.value.trim(); };
     popup.onkeydown = (event) => {
       event.stopPropagation();
@@ -1311,7 +1369,12 @@
     popup.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
     positionToolbarOverlays(shadowRoot.getElementById("jotdown-pill"));
-    showEditor();
+    if (initialEntry && initialAction !== "edit") {
+      showDetails(initialEntry);
+      if (initialAction === "delete") void deleteEntry(initialEntry);
+    } else {
+      showEditor(initialEntry, initialSelection);
+    }
     renderList();
     void refreshEntries();
   }

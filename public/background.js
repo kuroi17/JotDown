@@ -402,7 +402,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const transcript = (slide.transcript || []).filter((segment) => segment.correctedText || segment.text);
       const bookmarks = await JotDownDB.getLectureBookmarks(lectureId);
       const annotations = [
-        ...getSlideQuickNotes(slide).filter((note) => !note.highlight).map((note) => ({
+        ...getSlideQuickNotes(slide).map((note) => ({
+          id: note.id,
           key: `note:${slide.id}:${note.id}`,
           kind: "note",
           timestamp: note.time,
@@ -410,10 +411,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           elapsedMs: note.elapsedMs,
           createdAt: note.createdAt,
           text: note.text || "",
+          highlight: note.highlight,
         })),
         ...bookmarks
-          .filter((bookmark) => bookmark.slideId === slide.id && !bookmark.highlight)
+          .filter((bookmark) => bookmark.slideId === slide.id)
           .map((bookmark) => ({
+            id: bookmark.id,
             key: `bookmark:${bookmark.id}`,
             kind: "bookmark",
             timestamp: bookmark.timestamp,
@@ -421,6 +424,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             text: bookmark.note || "",
             elapsedMs: bookmark.elapsedMs,
             createdAt: bookmark.createdAt,
+            highlight: bookmark.highlight,
           })),
       ];
       return {
@@ -951,6 +955,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       note,
       bookmarkId,
       createIfMissing,
+      highlight,
+      transcriptId,
     } = message;
     if (!lectureId) {
       sendResponse({ status: "ignored" });
@@ -959,7 +965,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     enqueueDbWrite(async () => {
       const lecture = await JotDownDB.getLecture(lectureId);
-      if (!lecture || lecture.slides.length === 0)
+      if (!lecture || lecture.deleted || lecture.slides.length === 0)
         return { status: "not-found" };
 
       const targetSlide = slideId
@@ -970,7 +976,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!targetSlide) return { status: "not-found" };
 
       const timestamp = typeof time === "string" ? time : "";
-      const lastSeg = findAnnotationTranscript(targetSlide, timestamp);
+      const lastSeg = highlight ? undefined : findAnnotationTranscript(targetSlide, timestamp);
       const noteText = typeof note === "string" ? note : "";
       const bookmark = {
         id: bookmarkId || `b-${crypto.randomUUID()}`,
@@ -979,9 +985,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         title: timestamp ? `${targetSlide.title} (${timestamp})` : targetSlide.title,
         timestamp,
         elapsedMs: Number.isFinite(elapsedMs) && elapsedMs >= 0 ? elapsedMs : undefined,
-        excerpt: lastSeg?.text || "Bookmarked during live lecture capture.",
+        excerpt: highlight?.text || lastSeg?.text || "Bookmarked during live lecture capture.",
         note: bookmarkId ? noteText : noteText.trim(),
-        transcriptId: lastSeg?.id,
+        transcriptId: highlight ? transcriptId : lastSeg?.id,
+        ...(highlight ? { highlight } : {}),
         slideNumber: targetSlide.number,
         source: "capture",
         createdAt: Date.now(),

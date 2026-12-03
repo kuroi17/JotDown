@@ -624,6 +624,21 @@
           font-variant-numeric: tabular-nums;
         }
 
+        .recording-entry-passage {
+          max-height: 112px;
+          overflow-y: auto;
+          margin-bottom: 8px;
+          padding: 7px 9px;
+          border-inline-start: 2px solid #cdbcf5;
+          border-radius: 6px;
+          background: #f5f0ff;
+          color: #594b74;
+          font-size: 12px;
+          line-height: 1.45;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+
         .recording-entry-popup textarea {
           display: block;
           width: 100%;

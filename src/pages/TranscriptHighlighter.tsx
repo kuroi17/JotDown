@@ -4,8 +4,8 @@ import AnnotationEditor from "../components/AnnotationEditor";
 import { Bookmark, Edit3, X } from "../components/Icons";
 import type { HighlightedPassage, Slide } from "../data";
 import type { AnnotationKind, HighlightSelection, SavedAnnotation } from "../lectureAnnotations";
-import { AnnotationPreviews } from "./ReviewAnnotations";
-import { captureHighlight, highlightRanges, renderedPassages } from "./transcriptHighlights";
+import { AnnotationPreviews, type AnnotationMenuHandler } from "./ReviewAnnotations";
+import { captureHighlight, containsPoint, highlightRanges, renderedPassages } from "./transcriptHighlights";
 
 type Point = { x: number; y: number };
 type Popup = { point: Point } & (
@@ -15,12 +15,6 @@ type Popup = { point: Point } & (
 
 const savedHighlightName = "jotdown-saved-passage";
 const draftHighlightName = "jotdown-selected-passage";
-
-function containsPoint(range: Range, x: number, y: number) {
-  return Array.from(range.getClientRects()).some((rect) =>
-    rect.width > 0 && x >= rect.left && x < rect.right && y >= rect.top && y <= rect.bottom,
-  );
-}
 
 function AnnotationPopup({ popup, onClose, children }: {
   popup: Popup;
@@ -73,13 +67,14 @@ function AnnotationPopup({ popup, onClose, children }: {
   );
 }
 
-export function TranscriptHighlighter({ slide, surface, annotations, target, enabled, onSave, children }: {
+export function TranscriptHighlighter({ slide, surface, annotations, target, enabled, onSave, onAnnotationMenu, children }: {
   slide: Slide;
   surface: HighlightedPassage["surface"];
   annotations: SavedAnnotation[];
   target?: { annotationKey?: string };
   enabled: boolean;
   onSave: (kind: AnnotationKind, selection: HighlightSelection, text: string, id: string) => Promise<boolean>;
+  onAnnotationMenu?: AnnotationMenuHandler;
   children: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -160,13 +155,32 @@ export function TranscriptHighlighter({ slide, surface, annotations, target, ena
     };
   }, [target, targetKey, hasTarget, targetTranscriptId, surface, enabled]);
 
+  function savedKeysAt(event: MouseEvent<HTMLDivElement>) {
+    return Array.from(savedRanges.current)
+      .filter(([, ranges]) => ranges.some((range) => containsPoint(range, event.clientX, event.clientY)))
+      .map(([key]) => key);
+  }
+
   function openSelectionMenu(event: MouseEvent<HTMLDivElement>) {
+    if (!enabled) return;
     const selection = window.getSelection();
-    if (!enabled || !selection || selection.isCollapsed || !selection.rangeCount) return;
-    const range = selection.getRangeAt(0);
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : undefined;
     const keyboard = event.clientX === 0 && event.clientY === 0;
-    if (!keyboard && !containsPoint(range, event.clientX, event.clientY)) return;
-    const picked = captureHighlight(event.currentTarget, slide, surface, selection);
+    if (!selection || !range || (!keyboard && !containsPoint(range, event.clientX, event.clientY))) {
+      if (keyboard || !onAnnotationMenu) return;
+      const keys = savedKeysAt(event);
+      const annotation = keys.length === 1 && annotations.find(({ key }) => key === keys[0]);
+      if (annotation) {
+        event.preventDefault();
+        closePopup();
+        onAnnotationMenu(annotation, event.currentTarget, event);
+      } else if (keys.length) {
+        event.preventDefault();
+        setPopup({ kind: "saved", keys, point: { x: event.clientX, y: event.clientY + 8 } });
+      }
+      return;
+    }
+    const picked = captureHighlight(event.currentTarget, slide, surface, range, selection.toString());
     if (!picked) return;
     event.preventDefault();
     const rect = range.getBoundingClientRect();
@@ -179,9 +193,7 @@ export function TranscriptHighlighter({ slide, surface, annotations, target, ena
 
   function revealHighlight(event: MouseEvent<HTMLDivElement>) {
     if (!enabled || window.getSelection()?.isCollapsed === false) return;
-    const keys = Array.from(savedRanges.current)
-      .filter(([, ranges]) => ranges.some((range) => containsPoint(range, event.clientX, event.clientY)))
-      .map(([key]) => key);
+    const keys = savedKeysAt(event);
     if (keys.length) setPopup({ kind: "saved", keys, point: { x: event.clientX, y: event.clientY + 8 } });
   }
 
@@ -215,7 +227,7 @@ export function TranscriptHighlighter({ slide, surface, annotations, target, ena
           <button type="button" className="transcript-highlight-close" aria-label="Close annotation" onClick={closePopup}>
             <X size={16} aria-hidden="true" />
           </button>
-          <AnnotationPreviews annotations={revealed} />
+          <AnnotationPreviews annotations={revealed} onMenu={onAnnotationMenu} />
         </AnnotationPopup>
       )}
       {enabled && draft && createPortal(

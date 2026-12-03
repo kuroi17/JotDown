@@ -1,4 +1,4 @@
-import { getSlideQuickNotes, type Bookmark, type HighlightedPassage, type Lecture, type Slide, type Transcript } from "./data";
+import { getSlideQuickNotes, type Bookmark, type HighlightedPassage, type Lecture, type Slide } from "./data";
 
 type AnnotationMoment = {
   key: string;
@@ -25,29 +25,11 @@ export type SavedAnnotation = AnnotationMoment & (
 );
 export type AnnotationKind = SavedAnnotation["kind"];
 
-export const annotationLabel = { note: "Quick Note", bookmark: "Bookmark" };
+export const annotationLabel = { note: "Quick Note", bookmark: "Bookmark" } as const;
 
 export function timestampSeconds(value?: string): number | null {
   if (!value || !/^\d+(?::[0-5]?\d){1,2}$/.test(value)) return null;
   return value.split(":").reduce((seconds, part) => seconds * 60 + Number(part), 0);
-}
-
-export function findAnnotationTranscript(slide: Slide, timestamp: string, transcriptId?: string) {
-  const linked = transcriptId && slide.transcript.find((line) => line.id === transcriptId);
-  if (linked) return linked;
-
-  const time = timestampSeconds(timestamp);
-  if (time === null) return;
-  let latest: Transcript | undefined;
-  let latestTime = -1;
-  for (const line of slide.transcript) {
-    const lineTime = timestampSeconds(line.time);
-    if (lineTime !== null && lineTime >= latestTime && lineTime <= time) {
-      latest = line;
-      latestTime = lineTime;
-    }
-  }
-  return latest;
 }
 
 export function bookmarkAnnotationKey(id: string) {
