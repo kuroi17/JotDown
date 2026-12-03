@@ -108,11 +108,6 @@ export type Bookmark = {
   category?: string; // Retained in legacy records and backups.
 };
 
-export function isReviewBookmark(bookmark: Bookmark) {
-  return !bookmark.highlight && (bookmark.source === "review" ||
-    (bookmark.source === undefined && /^b-\d{13}$/.test(bookmark.id)));
-}
-
 export type Appearance = {
   size: 12 | 14 | 18 | 22;
   font: "DM Sans" | "Arial" | "Georgia";

@@ -1,0 +1,34 @@
+.jotdown-annotation-menu[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 120px;
+  padding: 5px;
+  border: 1px solid #e4daf6;
+  border-radius: 10px;
+  background: white;
+  box-shadow: 0 9px 26px #29145526;
+  font: 600 13px/1.4 system-ui, sans-serif;
+}
+
+.jotdown-annotation-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #42297c;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.jotdown-annotation-menu .annotation-menu-delete {
+  color: #a32449;
+}
+
+.jotdown-annotation-menu button:hover,
+.jotdown-annotation-menu button:focus-visible {
+  background: #f2ebff;
+}

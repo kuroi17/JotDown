@@ -1,6 +1,12 @@
-import { RowActionsDropdown } from "../components/DashboardPrimitives";
+import { AnnotationTrashButton, showAnnotationActions } from "../components/AnnotationActions";
 import { annotationLabel, type AnnotationKind, type SavedAnnotation } from "../lectureAnnotations";
 import type { TranscriptAnnotation } from "./transcriptTiming";
+
+export type AnnotationMenuHandler = (
+  annotation: TranscriptAnnotation,
+  anchor: HTMLElement,
+  point: Pick<MouseEvent, "clientX" | "clientY">,
+) => void;
 
 function AnnotationMetadata({ annotation, detail = "type" }: {
   annotation: TranscriptAnnotation & { slideNumber?: number };
@@ -38,7 +44,16 @@ export function SavedLectureAnnotations({
       {entries.length ? (
         <ul className="saved-annotation-list" role="list" aria-label={kind === "note" ? "Quick Notes" : "Bookmarks"}>
           {entries.map((annotation) => (
-            <li className="saved-annotation" key={annotation.key} data-search-match={targetKey === annotation.key || undefined}>
+            <li
+              className="saved-annotation"
+              key={annotation.key}
+              data-search-match={targetKey === annotation.key || undefined}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                showAnnotationActions(event.currentTarget, event, () => onEdit(annotation), () => onDelete(annotation));
+              }}
+            >
               <div className="annotation-copy">
                 {annotation.text.trim() && <p>{annotation.text}</p>}
                 <AnnotationMetadata annotation={annotation} detail="slide" />
@@ -52,10 +67,8 @@ export function SavedLectureAnnotations({
                 >
                   Go to Moment
                 </button>
-                <RowActionsDropdown
-                  label={`${annotationLabel[annotation.kind]} actions`}
-                  editLabel="Edit"
-                  onEdit={() => onEdit(annotation)}
+                <AnnotationTrashButton
+                  label={`Delete ${annotationLabel[annotation.kind]}`}
                   onDelete={() => onDelete(annotation)}
                 />
               </div>
@@ -69,14 +82,32 @@ export function SavedLectureAnnotations({
   );
 }
 
-export function AnnotationPreviews({ annotations, targetKey }: {
+export function AnnotationPreviews({ annotations, targetKey, onMenu, onOpen }: {
   annotations: TranscriptAnnotation[];
   targetKey?: string;
+  onMenu?: AnnotationMenuHandler;
+  onOpen?: (annotation: TranscriptAnnotation) => void;
 }) {
   return (
     <ul className="annotation-previews" role="list">
       {annotations.map((annotation) => (
-        <li key={annotation.key} data-annotation-target={targetKey === annotation.key || undefined}>
+        <li
+          key={annotation.key}
+          data-annotation-target={targetKey === annotation.key || undefined}
+          tabIndex={onMenu || onOpen ? 0 : undefined}
+          onClick={onOpen && (() => onOpen(annotation))}
+          onKeyDown={onOpen && ((event) => {
+            if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+              onOpen(annotation);
+            }
+          })}
+          onContextMenu={onMenu && ((event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onMenu(annotation, event.currentTarget, event);
+          })}
+        >
           <AnnotationMetadata annotation={annotation} />
           {annotation.text.trim() && <p>{annotation.text}</p>}
         </li>

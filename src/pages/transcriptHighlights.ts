@@ -3,6 +3,7 @@ import type { HighlightSelection } from "../lectureAnnotations";
 
 type Surface = HighlightedPassage["surface"];
 type PassagePart = HighlightedPassage["parts"][number];
+type TranscriptSlide = Pick<Slide, "transcript" | "time">;
 
 export type RenderedPassage = {
   element: HTMLElement;
@@ -12,7 +13,7 @@ export type RenderedPassage = {
   original?: boolean;
 };
 
-export function renderedPassages(root: HTMLElement, slide: Slide, surface: Surface): RenderedPassage[] {
+export function renderedPassages(root: HTMLElement, slide: TranscriptSlide, surface: Surface): RenderedPassage[] {
   if (surface === "polished") {
     const element = root.querySelector<HTMLElement>('.editable-note[contenteditable="true"]');
     return element ? [{ element, text: element.textContent ?? "", offset: 0 }] : [];
@@ -115,16 +116,20 @@ function uniqueCaptionMatch(transcript: Transcript[], quote: string) {
   return source;
 }
 
+export function containsPoint(range: Range, x: number, y: number) {
+  return Array.from(range.getClientRects()).some((rect) =>
+    rect.width > 0 && x >= rect.left && x < rect.right && y >= rect.top && y <= rect.bottom,
+  );
+}
+
 export function captureHighlight(
-  root: HTMLElement, slide: Slide, surface: Surface, selection: Selection,
+  root: HTMLElement, slide: TranscriptSlide, surface: Surface, range: Range, selectedText?: string,
 ): HighlightSelection | undefined {
-  if (selection.isCollapsed || !selection.rangeCount) return;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+  if (range.collapsed || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
   const parts = selectedParts(range, renderedPassages(root, slide, surface));
   if (!parts.length) return;
   const first = parts[0];
-  const text = (surface === "raw" ? parts.map((part) => part.text).join("\n") : selection.toString()).trim();
+  const text = (surface === "raw" ? parts.map((part) => part.text).join("\n") : selectedText ?? range.toString()).trim();
   if (!text) return;
   const match = surface === "polished" ? uniqueCaptionMatch(slide.transcript, text) : undefined;
   const segment = match?.segment ?? slide.transcript.find(({ id }) => id === first.transcriptId);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
   Button,
   cx,
@@ -11,13 +11,13 @@ import {
 } from "../components/DashboardPrimitives";
 import DeleteConfirmation from "../components/DeleteConfirmation";
 import BackButton from "../components/BackButton";
+import { SearchResultCard } from "../components/SearchResultCard";
 import {
   Bookmark,
   CalendarDays,
   Clock3,
   FileText,
   FolderOpen,
-  Palette,
   Plus,
   Trash2,
   X,
@@ -26,14 +26,14 @@ import type { Bookmark as BookmarkType, Lecture, LibraryFolder } from "../data";
 import { deleteLectureAudio } from "../db/jotdownDb";
 import { downloadLectureMarkdown, printLecturePdf } from "./lectureExport";
 import {
+  AddLecturesModal,
   FolderCard,
   folderColors,
   FolderEditorModal,
-  FolderGlyph,
+  LectureSelectionCheckbox,
   LibraryToolbar,
   MoveLectureModal,
 } from "./LibraryModals";
-import { defaultNotesSearchFilters, NotesSearch, useNotesSearch } from "./LibraryNotesSearch";
 import type { ReviewTarget } from "./ReviewPage";
 
 const recordingMonthFormatter = new Intl.DateTimeFormat("en-US", {
@@ -44,10 +44,11 @@ const recordingMonthFormatter = new Intl.DateTimeFormat("en-US", {
 
 type LectureAction = { kind: "move" | "delete"; ids: string[]; bulk?: boolean };
 
-const defaultSearch = { query: "", sort: "updated", notesFilters: defaultNotesSearchFilters };
+const defaultSearch = { query: "", sort: "updated" };
 
 export function LibraryPage({
   visible,
+  resultsScrollRef,
   lectures,
   bookmarks,
   folders,
@@ -61,6 +62,7 @@ export function LibraryPage({
   toast,
 }: {
   visible: boolean;
+  resultsScrollRef: RefObject<HTMLDivElement | null>;
   lectures: Lecture[];
   bookmarks: BookmarkType[];
   folders: LibraryFolder[];
@@ -80,10 +82,13 @@ export function LibraryPage({
   const [editingFolder, setEditingFolder] = useState<LibraryFolder | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
   const selectionToggleRef = useRef<HTMLButtonElement>(null);
+  const addLecturesRef = useRef<HTMLButtonElement>(null);
+  const [addingToFolder, setAddingToFolder] = useState<string | null>(null);
   const [lectureAction, setLectureAction] = useState<LectureAction | null>(null);
   const [renameLectureTarget, setRenameLectureTarget] = useState<Lecture | null>(null);
   const [deleteFolderTarget, setDeleteFolderTarget] = useState<LibraryFolder | null>(null);
-  const { query, sort, notesFilters } = searchByFolder.get(openFolderId) ?? defaultSearch;
+  const latestFolders = useRef(folders);
+  const { query, sort } = searchByFolder.get(openFolderId) ?? defaultSearch;
 
   const updateSearch = (changes: Partial<typeof defaultSearch>) => {
     setSearchByFolder((current) => {
@@ -92,14 +97,25 @@ export function LibraryPage({
       return next;
     });
   };
-  const changeRecordingSort = (sort: string) => updateSearch({ sort });
+  const changeRecordingSort = (sort: string) => {
+    resultsScrollRef.current?.scrollTo(0, 0);
+    updateSearch({ sort });
+  };
+
+  useEffect(() => {
+    latestFolders.current = folders;
+  }, [folders]);
 
   useEffect(() => {
     setSelectedIds(null);
+    setAddingToFolder(null);
   }, [openFolderId]);
 
   useEffect(() => {
-    if (!visible) setSelectedIds(null);
+    if (!visible) {
+      setSelectedIds(null);
+      setAddingToFolder(null);
+    }
   }, [visible]);
 
   const active = useMemo(() => lectures.filter((lecture) => !lecture.deleted), [lectures]);
@@ -115,8 +131,6 @@ export function LibraryPage({
     (lecture) => !lecture.folderId || !folders.some((folder) => folder.id === lecture.folderId),
   );
   const searchScope = openFolderId ? folderRecordings : active;
-  const notesSearch = useNotesSearch(searchScope, bookmarks, query, notesFilters);
-  const showNotes = searching && (notesSearch.results.length > 0 || notesSearch.hasFilters);
   const visibleRecordings = (searching || openFolderId ? searchScope : unassignedRecordings)
     .filter((lecture) => lecture.title.toLowerCase().includes(titleQuery))
     .sort((a, b) =>
@@ -145,15 +159,13 @@ export function LibraryPage({
         : lecture.folderId === folderId,
     );
 
-  const visibleFolders = orderedFolders
-    .filter((folder) => `${folder.name} ${folder.description}`.toLowerCase().includes(titleQuery))
+  const visibleFolders = [...orderedFolders]
     .sort((a, b) => {
       if (folderSort === "name") return a.name.localeCompare(b.name);
       if (folderSort === "count") return folderLectures(b.id).length - folderLectures(a.id).length;
       return b.updatedAt.localeCompare(a.updatedAt);
     });
   const browsingFolders = !openFolderId && libraryView === "folders" && !searching;
-  const showFolders = !openFolderId && libraryView === "folders" && (!searching || visibleFolders.length > 0);
   const showRecordings = searching ? visibleRecordings.length > 0 : !browsingFolders;
   const canSort = browsingFolders ? visibleFolders.length > 1 : showRecordings && visibleRecordings.length > 1;
   const canSelect = showRecordings && visibleRecordings.filter(({ id }) => id !== activeCaptureId).length > 1;
@@ -167,6 +179,7 @@ export function LibraryPage({
 
   const exitSelection = () => setSelectedIds(null);
   const changeQuery = (value: string) => {
+    resultsScrollRef.current?.scrollTo(0, 0);
     updateSearch({ query: value });
     setSelectedIds((ids) => ids === null ? null : []);
   };
@@ -176,14 +189,11 @@ export function LibraryPage({
   };
   const lectureCheckbox = (lecture: Lecture) => (
     <label className="library-recording-select">
-      <input
-        type="checkbox"
-        aria-label={`Select ${lecture.title}`}
-        title={lecture.id === activeCaptureId ? "Finish recording to select this lecture" : undefined}
+      <LectureSelectionCheckbox
+        title={lecture.title}
         disabled={lecture.id === activeCaptureId}
         checked={isSelected(lecture.id)}
-        onChange={(event) => {
-          const { checked } = event.target;
+        onChange={(checked) => {
           setSelectedIds((ids) => ids && (checked ? [...ids, lecture.id] : ids.filter((id) => id !== lecture.id)));
         }}
       />
@@ -329,18 +339,43 @@ export function LibraryPage({
     : [];
   const actionIds = new Set(actionLectures.map(({ id }) => id));
 
-  const confirmMoveLectures = (folderId: string | null) => {
+  const updateLectureFolder = (folderId: string | null, ids: ReadonlySet<string>, from?: string | null) => {
     onChange((current) => current.map((lecture) =>
-      actionIds.has(lecture.id) && !lecture.deleted ? { ...lecture, folderId } : lecture,
+      ids.has(lecture.id) && !lecture.deleted && (from === undefined || lecture.folderId === from)
+        ? { ...lecture, folderId }
+        : lecture,
     ));
+  };
+
+  const moveLectures = (folderId: string | null, ids: ReadonlySet<string>) => {
+    if (!ids.size) return;
+    updateLectureFolder(folderId, ids);
     const destination = folders.find((folder) => folder.id === folderId)?.name || "Recordings";
     toast({
       tone: "success",
-      message: actionLectures.length === 1
+      message: ids.size === 1
         ? `${openFolderId ? "Lecture" : "Recording"} moved to ${destination}.`
-        : `${actionLectures.length} recordings moved to ${destination}.`,
+        : `${ids.size} recordings moved to ${destination}.`,
     });
-    closeLectureAction();
+  };
+
+  const removeFromFolder = ({ id, folderId }: Lecture) => {
+    if (!folderId) return;
+    const ids = new Set([id]);
+    updateLectureFolder(null, ids, folderId);
+    setSelectedIds((current) => current?.filter((selectedId) => selectedId !== id) ?? null);
+    toast({
+      tone: "success",
+      message: "Lecture removed from folder",
+      action: "Undo",
+      onAction: () => {
+        if (!latestFolders.current.some((folder) => folder.id === folderId)) {
+          toast({ message: "The original folder is no longer available." });
+          return;
+        }
+        updateLectureFolder(folderId, ids, null);
+      },
+    });
   };
 
   const confirmDeleteLectures = () => {
@@ -368,6 +403,50 @@ export function LibraryPage({
     printLecturePdf(lecture, { mode: "both", bookmarks });
   };
 
+  const recordingActions = (lecture: Lecture, className?: string) => (
+    <RowActionsDropdown
+      className={className}
+      onReview={() => onOpenLecture(lecture.id)}
+      onEdit={() => setRenameLectureTarget(lecture)}
+      onMove={() => setLectureAction({ kind: "move", ids: [lecture.id] })}
+      onRemoveFromFolder={folders.some(({ id }) => id === lecture.folderId)
+        ? () => removeFromFolder(lecture)
+        : undefined}
+      onExportPdf={() => exportLecturePdf(lecture)}
+      onExportMarkdown={() => exportLectureMarkdown(lecture)}
+      onDelete={() => setLectureAction({ kind: "delete", ids: [lecture.id] })}
+    />
+  );
+  const lectureSearchResults = searching && (
+    <ul className="search-result-list" aria-label="Matching lectures" role="list">
+      {visibleRecordings.map((lecture) => {
+        const slide = lecture.slides[0];
+        const caption = slide?.transcript?.find(({ correctedText, text }) => (correctedText || text).trim());
+        const snippet = slide?.points?.filter((point) => point.trim()).join(" · ") || lecture.announcement?.trim()
+          || caption?.correctedText || caption?.text
+          || `${lecture.slideCount} ${lecture.slideCount === 1 ? "slide" : "slides"} · ${lecture.duration}`;
+        const folderName = folders.find((folder) => folder.id === lecture.folderId)?.name;
+        return (
+          <SearchResultCard
+            key={lecture.id}
+            kind="Lecture"
+            lecture={lecture}
+            title={lecture.title}
+            slide={slide}
+            timestamp={slide?.time}
+            detail={<><span>{formatDate(lecture.date)}</span>{folderName && <span>{folderName}</span>}</>}
+            snippet={snippet}
+            terms={[titleQuery]}
+            selected={isSelected(lecture.id)}
+            selection={selecting && lectureCheckbox(lecture)}
+            menu={recordingActions(lecture)}
+            onOpen={() => onOpenLecture(lecture.id, slide?.id)}
+          />
+        );
+      })}
+    </ul>
+  );
+
   const lectureActionModal = actionLectures.length > 0 && (
     lectureAction?.kind === "delete" ? (
       <DeleteConfirmation
@@ -383,7 +462,10 @@ export function LibraryPage({
         lectures={actionLectures}
         folders={orderedFolders}
         onClose={closeLectureAction}
-        onMove={confirmMoveLectures}
+        onMove={(folderId) => {
+          moveLectures(folderId, actionIds);
+          closeLectureAction();
+        }}
       />
     )
   );
@@ -398,115 +480,97 @@ export function LibraryPage({
     />
   );
 
-  const notesResults = showNotes && (
-    <NotesSearch
-      search={notesSearch}
-      filters={notesFilters}
-      onFilters={(notesFilters) => updateSearch({ notesFilters })}
-      onOpen={onOpenLecture}
-    />
-  );
-  const searchEmpty = searching && !showRecordings && !showNotes && !showFolders && (
+  const searchEmpty = searching && !showRecordings && (
     <EmptyState
       showJot
-      title="No results found"
-      text="Try a different keyword."
+      title="No matching lectures"
+      text="Try a different lecture title."
       action={<Button variant="secondary" onClick={() => changeQuery("")}>Clear search</Button>}
     />
   );
 
   if (openFolderId) {
-    const detailName = currentFolder?.name || "Folder";
-    const detailDescription = currentFolder?.description || "Your saved lecture collection.";
-    const detailColor = currentFolder?.color || "#8D92A3";
     return (
-      <div className="library-page">
-        <BackButton destination="Library" onBack={() => onFolderChange(null)} />
-        <section className="folder-detail-heading">
-          <div className="folder-detail-identity">
-            <span
-              className="folder-detail-icon"
-              style={{ "--folder-color": detailColor } as CSSProperties}
-            >
-              <FolderGlyph name={currentFolder?.icon || "archive"} size={24} />
-            </span>
-            <div>
-              <h1>{detailName}</h1>
-              <p>{detailDescription}</p>
-              <span className="folder-detail-count">
-                {folderRecordings.length} recorded lecture
-                {folderRecordings.length === 1 ? "" : "s"}
-              </span>
-            </div>
-          </div>
-          {currentFolder && (
-            <Button variant="secondary" icon={Palette} onClick={() => startEdit(currentFolder)}>
-              Edit Folder
-            </Button>
+      <div className="library-page results-page">
+        <h1 className="sr-only">{currentFolder?.name || "Folder"}</h1>
+        <div className="results-controls">
+          <BackButton destination="Library" onBack={() => onFolderChange(null)} />
+          <LibraryToolbar
+            query={query}
+            onQuery={changeQuery}
+            sort={canSort ? sort : undefined}
+            onSort={changeRecordingSort}
+            placeholder="Search lecture titles in this folder…"
+            lectureMode
+            actions={selectionToggle}
+          />
+          {selectionBar}
+        </div>
+        <div className="results-scroll" ref={visible ? resultsScrollRef : undefined}>
+          {visibleRecordings.length > 0 && (
+            <section className="library-result-group" aria-label="Lectures">
+              {searching && <h2>Lectures</h2>}
+              {searching ? lectureSearchResults : <div className="document-collection">
+                {visibleRecordings.map((lecture) => (
+                  <article className={cx("document-card", isSelected(lecture.id) && "library-recording-selected")} key={lecture.id}>
+                    {selecting && lectureCheckbox(lecture)}
+                    <button className="document-open" onClick={() => onOpenLecture(lecture.id)}>
+                      <span className="document-thumb">
+                        {lecture.slides[0] ? (
+                          <SlideArtwork slide={lecture.slides[0]} compact />
+                        ) : (
+                          <FileText size={24} />
+                        )}
+                        <i>{lecture.slideCount} slides</i>
+                      </span>
+                      <span className="document-copy">
+                        <strong>{lecture.title}</strong>
+                        <span>{formatDate(lecture.date)}</span>
+                        <small>
+                          <Clock3 size={12} /> {lecture.duration}
+                        </small>
+                        {bookmarks.some((item) => item.lectureId === lecture.id) && (
+                          <em>
+                            <Bookmark size={11} />
+                            {bookmarks.filter((item) => item.lectureId === lecture.id).length} bookmarks
+                          </em>
+                        )}
+                      </span>
+                    </button>
+                    {recordingActions(lecture, "document-menu")}
+                  </article>
+                ))}
+              </div>}
+            </section>
           )}
-        </section>
-        <LibraryToolbar
-          query={query}
-          onQuery={changeQuery}
-          sort={canSort ? sort : undefined}
-          onSort={changeRecordingSort}
-          placeholder="Search lectures and notes in this folder…"
-          lectureMode
-          actions={selectionToggle}
-        />
-        {visibleRecordings.length > 0 && (
-          <section className="library-result-group" aria-label="Lectures">
-            {searching && <h2>Lectures</h2>}
-            {selectionBar}
-            <div className="document-collection">
-              {visibleRecordings.map((lecture) => (
-                <article className={cx("document-card", isSelected(lecture.id) && "library-recording-selected")} key={lecture.id}>
-                  {selecting && lectureCheckbox(lecture)}
-                  <button className="document-open" onClick={() => onOpenLecture(lecture.id)}>
-                    <span className="document-thumb">
-                      {lecture.slides[0] ? (
-                        <SlideArtwork slide={lecture.slides[0]} compact />
-                      ) : (
-                        <FileText size={24} />
-                      )}
-                      <i>{lecture.slideCount} slides</i>
-                    </span>
-                    <span className="document-copy">
-                      <strong>{lecture.title}</strong>
-                      <span>{formatDate(lecture.date)}</span>
-                      <small>
-                        <Clock3 size={12} /> {lecture.duration}
-                      </small>
-                      {bookmarks.some((item) => item.lectureId === lecture.id) && (
-                        <em>
-                          <Bookmark size={11} />
-                          {bookmarks.filter((item) => item.lectureId === lecture.id).length} bookmarks
-                        </em>
-                      )}
-                    </span>
-                  </button>
-                  <RowActionsDropdown
-                    className="document-menu"
-                    onReview={() => onOpenLecture(lecture.id)}
-                    onEdit={() => setRenameLectureTarget(lecture)}
-                    onMove={() => setLectureAction({ kind: "move", ids: [lecture.id] })}
-                    onExportPdf={() => exportLecturePdf(lecture)}
-                    onExportMarkdown={() => exportLectureMarkdown(lecture)}
-                    onDelete={() => setLectureAction({ kind: "delete", ids: [lecture.id] })}
-                  />
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-        {notesResults}
-        {searchEmpty}
-        {!searching && !visibleRecordings.length && (
-          <EmptyState
-            showJot
-            title="This folder is empty"
-            text="Move a saved lecture here or capture a new one."
-            action={<Button onClick={onCapture}>Capture Lecture</Button>}
+          {folderRecordings.length > 0 && searchEmpty}
+          {folderRecordings.length === 0 && currentFolder && (
+            <EmptyState
+              showJot
+              title="This folder is empty"
+              text="Add lectures from your library to start organizing this folder."
+              action={<Button ref={addLecturesRef} onClick={() => setAddingToFolder(currentFolder.id)}>Add Lectures</Button>}
+            />
+          )}
+        </div>
+        {visible && currentFolder && addingToFolder === currentFolder.id && (
+          <AddLecturesModal
+            folder={currentFolder}
+            lectures={active.filter((lecture) => lecture.id !== activeCaptureId && lecture.folderId !== currentFolder.id)}
+            folders={folders}
+            onClose={() => {
+              setAddingToFolder(null);
+              addLecturesRef.current?.focus();
+            }}
+            onMove={(ids) => {
+              moveLectures(currentFolder.id, ids);
+              if (query) changeQuery("");
+              setAddingToFolder(null);
+            }}
+            onCapture={() => {
+              setAddingToFolder(null);
+              onCapture();
+            }}
           />
         )}
         {editor && editingFolder && (
@@ -537,83 +601,84 @@ export function LibraryPage({
       {recordings.map((lecture) => (
         <article className={cx("unorganized-recording", isSelected(lecture.id) && "library-recording-selected")} key={lecture.id}>
           {selecting && lectureCheckbox(lecture)}
-          <button className="unorganized-main" onClick={() => onOpenLecture(lecture.id)}>
+          <button type="button" className="unorganized-main" onClick={() => onOpenLecture(lecture.id)}>
             <span className="recording-icon">
-              <FileText size={19} />
+              <FileText size={19} aria-hidden="true" />
             </span>
             <span className="recording-copy">
               <strong>{lecture.title}</strong>
-              {searching && <small>{folders.find((folder) => folder.id === lecture.folderId)?.name ?? "Recordings"}</small>}
+              <small className="recording-slide-count">
+                {lecture.slideCount} {lecture.slideCount === 1 ? "slide" : "slides"}
+              </small>
             </span>
-            <span className="recording-date">
-              <CalendarDays size={13} /> {formatDate(lecture.date)}
-            </span>
-            <span className="recording-duration">
-              <Clock3 size={13} /> {lecture.duration}
+            <span className="recording-meta">
+              <span className="recording-date">
+                <CalendarDays size={13} aria-hidden="true" /> {formatDate(lecture.date)}
+              </span>
+              <span className="recording-duration">
+                <Clock3 size={13} aria-hidden="true" /> {lecture.duration}
+              </span>
             </span>
           </button>
-          <RowActionsDropdown
-            className="unorganized-menu"
-            onReview={() => onOpenLecture(lecture.id)}
-            onEdit={() => setRenameLectureTarget(lecture)}
-            onMove={() => setLectureAction({ kind: "move", ids: [lecture.id] })}
-            onExportPdf={() => exportLecturePdf(lecture)}
-            onExportMarkdown={() => exportLectureMarkdown(lecture)}
-            onDelete={() => setLectureAction({ kind: "delete", ids: [lecture.id] })}
-          />
+          {recordingActions(lecture, "unorganized-menu")}
         </article>
       ))}
     </div>
   );
 
   return (
-    <div className="library-page">
+    <div className="library-page results-page">
       <h1 className="sr-only">My Library</h1>
-      <div className="library-view-switch" role="tablist" aria-label="Library view">
-        <button
-          className={libraryView === "recordings" ? "active" : ""}
-          onClick={() => {
-            setLibraryView("recordings");
-            changeQuery("");
-            exitSelection();
-          }}
-          role="tab"
-          aria-selected={libraryView === "recordings"}
-        >
-          <FileText size={16} />
-          Recordings
-          <span>{unassignedRecordings.length}</span>
-        </button>
-        <button
-          className={libraryView === "folders" ? "active" : ""}
-          onClick={() => {
-            setLibraryView("folders");
-            changeQuery("");
-            exitSelection();
-          }}
-          role="tab"
-          aria-selected={libraryView === "folders"}
-        >
-          <FolderOpen size={16} />
-          Folders
-          <span>{folders.length}</span>
-        </button>
+      <div className="results-controls">
+        <div className="library-view-switch" role="tablist" aria-label="Library view">
+          <button
+            className={libraryView === "recordings" ? "active" : ""}
+            onClick={() => {
+              setLibraryView("recordings");
+              changeQuery("");
+              exitSelection();
+            }}
+            role="tab"
+            aria-selected={libraryView === "recordings"}
+          >
+            <FileText size={16} />
+            Recordings
+            <span>{unassignedRecordings.length}</span>
+          </button>
+          <button
+            className={libraryView === "folders" ? "active" : ""}
+            onClick={() => {
+              setLibraryView("folders");
+              changeQuery("");
+              exitSelection();
+            }}
+            role="tab"
+            aria-selected={libraryView === "folders"}
+          >
+            <FolderOpen size={16} />
+            Folders
+            <span>{folders.length}</span>
+          </button>
+        </div>
+        <LibraryToolbar
+          query={query}
+          onQuery={changeQuery}
+          sort={canSort ? (browsingFolders ? folderSort : sort) : undefined}
+          onSort={browsingFolders ? (value) => {
+            resultsScrollRef.current?.scrollTo(0, 0);
+            setFolderSort(value);
+          } : changeRecordingSort}
+          placeholder="Search lecture titles…"
+          lectureMode={!browsingFolders}
+          actions={selectionToggle}
+        />
+        {selectionBar}
       </div>
-      <LibraryToolbar
-        query={query}
-        onQuery={changeQuery}
-        sort={canSort ? (browsingFolders ? folderSort : sort) : undefined}
-        onSort={browsingFolders ? setFolderSort : changeRecordingSort}
-        placeholder={libraryView === "folders" ? "Search lectures, notes, and folders…" : "Search lectures and notes…"}
-        lectureMode={!browsingFolders}
-        actions={selectionToggle}
-      />
-      <section role="tabpanel" className="library-results">
+      <div role="tabpanel" className="library-results results-scroll" ref={visible ? resultsScrollRef : undefined}>
         {showRecordings && (
           <section className={searching ? "library-result-group" : "recordings-view"} aria-label={searching ? "Lectures" : "Recordings"}>
             {searching && <h2>Lectures</h2>}
-            {selectionBar}
-            {searching ? renderRecordingList(visibleRecordings) : recordingMonths.length ? (
+            {searching ? lectureSearchResults : recordingMonths.length ? (
               recordingMonths.map(([month, recordings]) => (
                 <section className="recording-month" key={month}>
                   <h2>{recordingMonthFormatter.format(new Date(`${month}-01T00:00:00Z`))}</h2>
@@ -633,11 +698,9 @@ export function LibraryPage({
             )}
           </section>
         )}
-        {notesResults}
         {searchEmpty}
-        {showFolders && (
-          <section className="library-folder-results" aria-label={searching ? "Matching folders" : "Folders"}>
-            {searching && <h2 className="collection-heading">Matching folders</h2>}
+        {browsingFolders && (
+          <section className="library-folder-results" aria-label="Folders">
             <div className="folder-grid">
               {visibleFolders.map((folder) => (
                 <FolderCard
@@ -650,17 +713,15 @@ export function LibraryPage({
                   onDelete={() => setDeleteFolderTarget(folder)}
                 />
               ))}
-              {!searching && (
-                <button className="new-folder-tile" onClick={startCreate}>
-                  <span><Plus size={22} /></span>
-                  <strong>New Folder</strong>
-                  <small>Create a custom lecture collection</small>
-                </button>
-              )}
+              <button className="new-folder-tile" onClick={startCreate}>
+                <span><Plus size={22} /></span>
+                <strong>New Folder</strong>
+                <small>Create a custom lecture collection</small>
+              </button>
             </div>
           </section>
         )}
-      </section>
+      </div>
       {editor && editingFolder && (
         <FolderEditorModal
           mode={editor}

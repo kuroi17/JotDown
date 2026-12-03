@@ -10,20 +10,20 @@ import {
   type Page,
 } from "./components/DashboardPrimitives";
 import DeleteConfirmation, { ConfirmationDialog } from "./components/DeleteConfirmation";
+import AnnotationEditor from "./components/AnnotationEditor";
 import { BookOpen, Menu, X } from "./components/Icons";
 import { useToast } from "./components/useToast";
 import SharedSpace from "./components/SharedSpace";
 import {
   defaultAppearance,
   getSlideQuickNotes,
-  isReviewBookmark,
   type Appearance,
   type Bookmark as BookmarkType,
   type Lecture,
   type LibraryFolder,
   type Slide,
 } from "./data";
-import { findAnnotationTranscript, type AnnotationKind, type HighlightSelection } from "./lectureAnnotations";
+import type { AnnotationKind, HighlightSelection, SavedAnnotation } from "./lectureAnnotations";
 import {
   broadcastSync,
   deleteBookmark,
@@ -31,6 +31,7 @@ import {
   loadOrSeedDatabase,
   putBookmark,
   readFullSnapshot,
+  saveLectureAppearance,
   saveSlideQuickNote,
   saveSlideStudyNote,
   setMeta,
@@ -42,17 +43,21 @@ import {
 } from "./db/jotdownDb";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ReviewPage, type ReviewTarget, type SlideEdits } from "./pages/ReviewPage";
-import { BookmarksPage } from "./pages/BookmarksPage";
+import { NotesBookmarksPage, savedNotesAndBookmarks } from "./pages/NotesBookmarksPage";
 import { SettingsPage } from "./pages/SettingsPages";
 
 type WorkspacePage = Exclude<Page, "review">;
 type StudyNoteDraft = { lectureId: string; slideId: string; html: string };
+type NoteDeletion = { lectureId: string; slideId: string } & (
+  | { kind: "quick"; noteId: string }
+  | { kind: "study" }
+);
 
 const studyNoteKey = (lectureId: string, slideId: string) => JSON.stringify([lectureId, slideId]);
 
 const backDestinations: Record<WorkspacePage, string> = {
   library: "Library",
-  bookmarks: "Bookmarks",
+  bookmarks: "Notes & Bookmarks",
   shared: "Shared Space",
   settings: "Settings",
 };
@@ -70,7 +75,10 @@ function App() {
   const [studyNoteDrafts, setStudyNoteDrafts] = useState(() => new Map<string, StudyNoteDraft>());
   const [bookmarks, setBookmarks] = useState<BookmarkType[]>([]);
   const [bookmarkToDelete, setBookmarkToDelete] = useState<BookmarkType | null>(null);
+  const [noteToDelete, setNoteToDelete] = useState<NoteDeletion | null>(null);
+  const [editingAnnotation, setEditingAnnotation] = useState<{ lectureId: string; annotation: SavedAnnotation } | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
+  const [lectureAppearances, setLectureAppearances] = useState<Record<string, Appearance>>({});
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const [aiModel, setAiModel] = useState<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
   const [page, setPage] = useState<Page>(arrivedFromCapture ? "review" : "library");
@@ -93,16 +101,20 @@ function App() {
   const workspaceKey = page === "library" && openFolderId ? `folder:${openFolderId}` : page;
   const workspaceView = useRef<{ page: WorkspacePage; key: string } | null>(null);
   const workspaceScroll = useRef(new Map<string, number>());
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
   const reviewLectureId = useRef<string | null>(null);
 
   const rememberWorkspaceScroll = useCallback(() => {
     const view = workspaceView.current;
-    if (view) workspaceScroll.current.set(view.key, window.scrollY);
+    if (view) workspaceScroll.current.set(view.key, resultsScrollRef.current?.scrollTop ?? window.scrollY);
   }, []);
 
   useLayoutEffect(() => {
     workspaceView.current = page === "review" ? null : { page, key: workspaceKey };
-    window.scrollTo({ top: workspaceScroll.current.get(workspaceKey) ?? 0, behavior: "instant" });
+    const scrollTop = workspaceScroll.current.get(workspaceKey) ?? 0;
+    const results = resultsScrollRef.current;
+    window.scrollTo({ top: results ? 0 : scrollTop, behavior: "instant" });
+    if (results) results.scrollTop = scrollTop;
   }, [page, workspaceKey]);
 
   useLayoutEffect(() => {
@@ -116,8 +128,7 @@ function App() {
   const lastSyncedFolders = useRef(folders);
   const lastSyncedAppearance = useRef<Appearance>(defaultAppearance);
   const lastSyncedAiModel = useRef<LocalAiModelId>("Qwen2.5-0.5B-Instruct");
-  const refreshTriggerRef = useRef<(() => void) | null>(null);
-  const pendingSlideBookmarks = useRef(new Set<string>());
+  const refreshTriggerRef = useRef<((immediate?: boolean) => void) | null>(null);
   const studyNoteWrites = useRef(new Map<string, { html: string; done: Promise<boolean> }>());
 
   useEffect(() => {
@@ -139,6 +150,7 @@ function App() {
       bookmarks: BookmarkType[];
       folders: LibraryFolder[];
       appearance: Appearance;
+      lectureAppearances: Record<string, Appearance>;
       aiModel: LocalAiModelId;
     }) => {
       if (cancelled) return;
@@ -165,6 +177,7 @@ function App() {
       setBookmarks(snapshot.bookmarks);
       setFolders(snapshot.folders);
       setAppearance(snapshot.appearance);
+      setLectureAppearances(snapshot.lectureAppearances);
       setAiModel(snapshot.aiModel);
     };
 
@@ -181,9 +194,14 @@ function App() {
         .catch(() => {});
     };
 
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (immediate = false) => {
       refreshSeq++;
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      if (immediate) {
+        refreshTimer = null;
+        runSnapshotRefresh();
+        return;
+      }
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
         runSnapshotRefresh();
@@ -399,9 +417,12 @@ function App() {
     }
   }, [aiModel]);
 
-  const activeLectures = lectures.filter((lecture) => !lecture.deleted);
-  const activeLectureIds = new Set(activeLectures.map(({ id }) => id));
-  const activeBookmarks = bookmarks.filter((bookmark) => activeLectureIds.has(bookmark.lectureId));
+  const activeLectures = useMemo(() => lectures.filter((lecture) => !lecture.deleted), [lectures]);
+  const activeBookmarks = useMemo(() => {
+    const activeLectureIds = new Set(activeLectures.map(({ id }) => id));
+    return bookmarks.filter((bookmark) => activeLectureIds.has(bookmark.lectureId));
+  }, [activeLectures, bookmarks]);
+  const savedItems = useMemo(() => savedNotesAndBookmarks(activeLectures, activeBookmarks), [activeLectures, activeBookmarks]);
   const lecture = activeLectures.find((item) => item.id === lectureId) || activeLectures[0];
   const reviewLecture = useMemo(() => {
     if (!lecture || studyNoteDrafts.size === 0) return lecture;
@@ -416,6 +437,7 @@ function App() {
   const navigate = (target: Page) => {
     rememberWorkspaceScroll();
     if (target === "library" && page === "library") setLibraryFolderId(null);
+    if (target === "bookmarks") refreshTriggerRef.current?.(true);
     setPage(target);
     setSidebarOpen(false);
     setReviewSearchTarget(undefined);
@@ -482,8 +504,7 @@ function App() {
     }
   };
 
-  const saveStudyNote = (slideId: string, html: string, showAfterSave = false): Promise<boolean> => {
-    const lectureId = lecture.id;
+  const saveStudyNote = (lectureId: string, slideId: string, html: string, showAfterSave = false): Promise<boolean> => {
     const key = studyNoteKey(lectureId, slideId);
     const previous = studyNoteWrites.current.get(key);
     if (previous?.html === html) return previous.done;
@@ -498,7 +519,7 @@ function App() {
           studyNoteWrites.current.delete(key);
           if (saved) {
             if (showAfterSave) showDraft();
-            refreshTriggerRef.current?.();
+            refreshTriggerRef.current?.(workspaceView.current?.page === "bookmarks");
           } else if (!showAfterSave) {
             setToast({ message: "Could not save the study note. Try Save note again." });
           }
@@ -509,7 +530,7 @@ function App() {
     return done;
   };
 
-  const updateQuickNote = async (slide: Slide, noteId: string, text: string | null) => {
+  const updateQuickNote = async (lectureId: string, slideId: string, noteId: string, text: string | null) => {
     if (text !== null && !text.trim()) {
       setToast({ message: "Write a quick note before saving." });
       return false;
@@ -521,14 +542,14 @@ function App() {
       try {
         const result = await chrome.runtime.sendMessage({
           action: "UPDATE_SLIDE_QUICK_NOTE",
-          lectureId: lecture.id,
-          slideId: slide.id,
+          lectureId,
+          slideId,
           noteId,
           text,
           remove,
         });
         if (result?.status !== (remove ? "deleted" : "saved")) throw new Error(failure);
-        refreshTriggerRef.current?.();
+        refreshTriggerRef.current?.(true);
       } catch {
         setToast({ message: failure });
         return false;
@@ -536,12 +557,17 @@ function App() {
       setToast({ tone: "success", message: success });
       return true;
     }
+    const targetSlide = lectures.find(({ id, deleted }) => id === lectureId && !deleted)?.slides.find(({ id }) => id === slideId);
+    if (!targetSlide || !getSlideQuickNotes(targetSlide).some(({ id }) => id === noteId)) {
+      setToast({ message: failure });
+      return false;
+    }
     setLectures((current) =>
       current.map((item) =>
-        item.id === lecture.id
+        item.id === lectureId && !item.deleted
           ? {
               ...item,
-              slides: item.slides.map((entry) => entry.id === slide.id
+              slides: item.slides.map((entry) => entry.id === slideId
                 ? {
                     ...entry,
                     quickNote: undefined,
@@ -579,7 +605,7 @@ function App() {
     const moment = { id, highlight, transcriptId, elapsedMs, createdAt: Date.now() };
     if (kind === "note") {
       if (!text.trim() || !await saveSlideQuickNote(lecture.id, slide.id, { ...moment, text, time: timestamp })) return false;
-      refreshTriggerRef.current?.();
+      refreshTriggerRef.current?.(true);
     } else {
       await saveBookmark({
         ...moment,
@@ -625,43 +651,19 @@ function App() {
     return saved;
   };
 
-  const addBookmark = async (currentLecture: Lecture, slide: Slide) => {
-    const existing = bookmarks.find(
-      (item) => item.lectureId === currentLecture.id && item.slideId === slide.id && isReviewBookmark(item),
-    );
-    if (existing) {
-      setBookmarkToDelete(existing);
-      return;
-    }
-    const key = `${currentLecture.id}:${slide.id}`;
-    if (pendingSlideBookmarks.current.has(key)) return;
-    pendingSlideBookmarks.current.add(key);
-    try {
-      const createdAt = Date.now();
-      await saveBookmark({
-        id: `b-${crypto.randomUUID()}`,
-        lectureId: currentLecture.id,
-        slideId: slide.id,
-        title: slide.title,
-        timestamp: slide.time,
-        transcriptId: findAnnotationTranscript(slide, slide.time)?.id,
-        slideNumber: slide.number,
-        source: "review",
-        excerpt: slide.transcript[0]?.text || "Saved lecture moment",
-        createdAt,
-      });
-      setToast({ tone: "success", message: "Moment added to bookmarks." });
-    } catch {
-      setToast({ message: "Could not save the bookmark." });
-    } finally {
-      pendingSlideBookmarks.current.delete(key);
-    }
+  const requestAnnotationEdit = (lectureId: string, annotation: SavedAnnotation) =>
+    setEditingAnnotation({ lectureId, annotation });
+  const requestAnnotationDelete = (lectureId: string, annotation: SavedAnnotation) => {
+    if (annotation.kind === "bookmark") setBookmarkToDelete(annotation.bookmark);
+    else setNoteToDelete({ kind: "quick", lectureId, slideId: annotation.slideId, noteId: annotation.noteId });
   };
+  const requestStudyNoteDelete = (lectureId: string, slideId: string) =>
+    setNoteToDelete({ kind: "study", lectureId, slideId });
 
   const counts = {
     review: 0,
     library: activeLectures.length,
-    bookmarks: activeBookmarks.length,
+    bookmarks: savedItems.length,
     shared: sharedIncomingCount,
     settings: 0,
   };
@@ -704,6 +706,7 @@ function App() {
       </aside>
 
       <main className={cx("main-shell", page === "shared" && "shared-shell",
+        (page === "library" || page === "bookmarks") && "results-shell",
         page === "review" && Boolean(lecture?.slides.length) && "review-shell")}>
         <header className="topbar">
           <button
@@ -727,7 +730,9 @@ function App() {
                 initialSlideId={slideId}
                 searchTarget={reviewSearchTarget}
                 bookmarks={activeBookmarks}
-                appearance={appearance}
+                appearance={Object.prototype.hasOwnProperty.call(lectureAppearances, reviewLecture.id)
+                  ? lectureAppearances[reviewLecture.id]
+                  : defaultAppearance}
                 liveStatus={
                   isLiveCapturing && lecture.id === liveLectureId
                     ? isLivePaused
@@ -740,15 +745,16 @@ function App() {
                 onAutoFinishConsumed={() => setAutoFinishLectureId((current) => current === lecture.id ? null : current)}
                 onSlideChange={changeReviewSlide}
                 onUpdateSlide={updateSlide}
-                onSaveStudyNote={saveStudyNote}
-                onUpdateQuickNote={updateQuickNote}
+                onSaveStudyNote={(id, html) => saveStudyNote(lecture.id, id, html)}
+                annotationDialogOpen={Boolean(editingAnnotation || noteToDelete || bookmarkToDelete)}
+                onEditAnnotation={(annotation) => requestAnnotationEdit(lecture.id, annotation)}
+                onDeleteAnnotation={(annotation) => requestAnnotationDelete(lecture.id, annotation)}
+                onDeleteStudyNote={(id) => requestStudyNoteDelete(lecture.id, id)}
                 onSaveHighlight={saveHighlightedAnnotation}
-                onBookmark={(slide) => addBookmark(lecture, slide)}
-                onSaveBookmarkNote={saveBookmarkNote}
-                onRemoveBookmark={setBookmarkToDelete}
-                onApplyAppearance={(next) => {
-                  setAppearance(next);
-                  setToast({ tone: "success", message: "Note appearance saved locally." });
+                onApplyAppearance={async (next) => {
+                  await saveLectureAppearance(reviewLecture.id, next);
+                  setLectureAppearances((current) => ({ ...current, [reviewLecture.id]: next }));
+                  refreshTriggerRef.current?.(true);
                 }}
                 toast={setToast}
               />
@@ -765,9 +771,10 @@ function App() {
               />
             )}
           </div>
-          <div hidden={page !== "library"}>
+          <div className="results-route" hidden={page !== "library"}>
             <LibraryPage
               visible={page === "library"}
+              resultsScrollRef={resultsScrollRef}
               lectures={lectures}
               bookmarks={activeBookmarks}
               folders={folders}
@@ -786,13 +793,17 @@ function App() {
               toast={setToast}
             />
           </div>
-          <div hidden={page !== "bookmarks"}>
-            <BookmarksPage
+          <div className="results-route" hidden={page !== "bookmarks"}>
+            <NotesBookmarksPage
+              visible={page === "bookmarks"}
+              resultsScrollRef={resultsScrollRef}
               lectures={activeLectures}
-              bookmarks={activeBookmarks}
+              folders={folders}
+              items={savedItems}
               onOpen={openLecture}
-              onSaveNote={saveBookmarkNote}
-              onRemove={setBookmarkToDelete}
+              onEditAnnotation={requestAnnotationEdit}
+              onDeleteAnnotation={requestAnnotationDelete}
+              onDeleteStudyNote={requestStudyNoteDelete}
             />
           </div>
           <div hidden={page !== "shared"} className={page === "shared" ? "flex min-h-0 flex-1" : undefined}>
@@ -832,6 +843,7 @@ function App() {
                   bookmarks: data.bookmarks,
                   folders: data.folders,
                   appearance: data.appearance,
+                  lectureAppearances: data.lectureAppearances,
                   aiModel: data.aiModel,
                   whisperMode: data.whisperMode,
                 })
@@ -845,6 +857,7 @@ function App() {
                     setBookmarks(snapshot.bookmarks);
                     setFolders(snapshot.folders);
                     setAppearance(snapshot.appearance);
+                    setLectureAppearances(snapshot.lectureAppearances);
                     setAiModel(snapshot.aiModel);
                     setToast({ tone: "success", message: "Backup restored to IndexedDB successfully." });
                   })
@@ -880,6 +893,36 @@ function App() {
           description="This will remove the saved bookmark from your list."
           onConfirm={() => removeBookmark(bookmarkToDelete)}
           onClose={() => setBookmarkToDelete(null)}
+        />
+      )}
+      {noteToDelete && (
+        <DeleteConfirmation
+          title={noteToDelete.kind === "quick" ? "Delete this quick note?" : "Clear this study note?"}
+          description={noteToDelete.kind === "quick" ? "This note will be removed from the slide." : "This will remove your study note from this slide."}
+          onConfirm={async () => {
+            const { kind, lectureId, slideId } = noteToDelete;
+            const deleted = kind === "quick"
+              ? await updateQuickNote(lectureId, slideId, noteToDelete.noteId, null)
+              : await saveStudyNote(lectureId, slideId, "", true);
+            if (!deleted) throw new Error("Could not delete the note.");
+            if (kind === "study") setToast({ tone: "success", message: "Study note cleared." });
+          }}
+          onClose={() => setNoteToDelete(null)}
+        />
+      )}
+      {editingAnnotation && (
+        <AnnotationEditor
+          key={editingAnnotation.annotation.key}
+          kind={editingAnnotation.annotation.kind}
+          text={editingAnnotation.annotation.text}
+          passage={editingAnnotation.annotation.highlight?.text}
+          onClose={() => setEditingAnnotation(null)}
+          onSave={(text) => {
+            const { annotation, lectureId } = editingAnnotation;
+            return annotation.kind === "bookmark"
+              ? saveBookmarkNote(annotation.bookmark.id, text)
+              : updateQuickNote(lectureId, annotation.slideId, annotation.noteId, text);
+          }}
         />
       )}
     </div>

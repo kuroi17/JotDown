@@ -1,5 +1,5 @@
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
-import { Button, CustomSelect, cx, FolderActionsDropdown, formatDate, Modal } from "../components/DashboardPrimitives";
+import { Button, CustomSelect, cx, EmptyState, FolderActionsDropdown, formatDate, Modal } from "../components/DashboardPrimitives";
 import {
   Archive,
   BarChart,
@@ -78,6 +78,50 @@ export function FolderGlyph({ name, size = 20 }: { name: string; size?: number }
   return <Icon size={size} aria-hidden="true" />;
 }
 
+function LectureSearchField({ query, onQuery, placeholder, autoFocus }: {
+  query: string;
+  onQuery: (value: string) => void;
+  placeholder: string;
+  autoFocus?: boolean;
+}) {
+  return (
+    <div className="search-box">
+      <Search size={17} aria-hidden="true" />
+      <input
+        value={query}
+        onChange={(event) => onQuery(event.target.value)}
+        placeholder={placeholder}
+        aria-label={placeholder.replace(/…$/, "")}
+        autoFocus={autoFocus}
+      />
+      {query && (
+        <button type="button" onClick={() => onQuery("")} aria-label="Clear search">
+          <X size={15} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function LectureSelectionCheckbox({ title, checked, disabled, onChange }: {
+  title: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <input
+      className="library-recording-checkbox"
+      type="checkbox"
+      aria-label={`Select ${title}`}
+      title={disabled ? "Finish recording to select this lecture" : undefined}
+      checked={checked}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.checked)}
+    />
+  );
+}
+
 export function LibraryToolbar({
   query,
   onQuery,
@@ -97,26 +141,14 @@ export function LibraryToolbar({
 }) {
   return (
     <div className="library-tools library-toolbar">
-      <label className="search-box">
-        <Search size={17} />
-        <input
-          value={query}
-          onChange={(event) => onQuery(event.target.value)}
-          placeholder={placeholder}
-          aria-label={placeholder.replace(/…$/, "")}
-        />
-        {query && (
-          <button type="button" onClick={() => onQuery("")} aria-label="Clear search">
-            <X size={15} />
-          </button>
-        )}
-      </label>
+      <LectureSearchField query={query} onQuery={onQuery} placeholder={placeholder} />
       {(sort !== undefined || actions) && (
         <div className="library-toolbar-actions">
           {sort !== undefined && onSort && (
             <CustomSelect
               value={sort}
               onChange={onSort}
+              viewportMenu
               options={[
                 { value: "updated", label: lectureMode ? "Newest Lecture" : "Recently Updated" },
                 { value: "name", label: "Name" },
@@ -150,6 +182,7 @@ export function FolderCard({
   system?: boolean;
   preview?: boolean;
 }) {
+  const description = folder.description?.trim();
   const latest =
     lectures
       .map((lecture) => lecture.date)
@@ -166,9 +199,7 @@ export function FolderCard({
         disabled={preview}
         aria-label={`Open ${folder.name || "folder"} folder`}
       >
-        <span className="folder-tab" aria-hidden="true">
-          {!preview && <FolderGlyph name={folder.icon} size={17} />}
-        </span>
+        <span className="folder-tab" aria-hidden="true" />
         <span className="folder-papers" aria-hidden="true">
           <i />
           <i />
@@ -184,7 +215,7 @@ export function FolderCard({
           </span>
           <span className="folder-copy">
             <strong>{folder.name || "New Folder"}</strong>
-            <span>{folder.description || "Add a short description"}</span>
+            {description && <span>{description}</span>}
             <small>
               {lectures.length} recorded lecture{lectures.length === 1 ? "" : "s"}
               {latest && <> · Updated {formatDate(latest)}</>}
@@ -428,6 +459,79 @@ export function MoveLectureModal({
           >
             {multiple ? "Move Lectures" : "Move Lecture"}
           </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function AddLecturesModal({ folder, lectures, folders, onClose, onMove, onCapture }: {
+  folder: LibraryFolder;
+  lectures: Lecture[];
+  folders: LibraryFolder[];
+  onClose: () => void;
+  onMove: (ids: ReadonlySet<string>) => void;
+  onCapture: () => void;
+}) {
+  const titleId = useId();
+  const [query, setQuery] = useState("");
+  const [selectedIds, setSelectedIds] = useState(() => new Set<string>());
+  const search = query.trim().toLowerCase();
+  const visibleLectures = lectures.filter(({ title }) => title.toLowerCase().includes(search))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
+  const selection = new Set(lectures.filter(({ id }) => selectedIds.has(id)).map(({ id }) => id));
+  const folderNames = new Map(folders.map(({ id, name }) => [id, name]));
+
+  return (
+    <Modal onClose={onClose} width="520px" labelledBy={titleId}>
+      <div className="dialog-content add-lectures-dialog" onKeyDown={(event) => {
+        if (event.key === "Escape") onClose();
+      }}>
+        <h2 className="dialog-title" id={titleId}>Add Lectures</h2>
+        <p className="dialog-description">Choose lectures from My Library to move to “{folder.name}”.</p>
+        {lectures.length ? (
+          <div className="add-lectures-picker">
+            <LectureSearchField query={query} onQuery={setQuery} placeholder="Search lecture titles…" autoFocus />
+            {visibleLectures.length ? (
+              <ul className="add-lectures-list" aria-label="Available lectures" role="list">
+                {visibleLectures.map((lecture) => {
+                  const sourceFolder = lecture.folderId ? folderNames.get(lecture.folderId) : undefined;
+                  return (
+                    <li key={lecture.id}>
+                      <label className="add-lectures-row">
+                        <LectureSelectionCheckbox
+                          title={lecture.title}
+                          checked={selection.has(lecture.id)}
+                          onChange={(checked) => setSelectedIds((current) => {
+                            const next = new Set(current);
+                            if (checked) next.add(lecture.id);
+                            else next.delete(lecture.id);
+                            return next;
+                          })}
+                        />
+                        <span>
+                          <strong>{lecture.title}</strong>
+                          <small>{formatDate(lecture.date)}{sourceFolder && ` · ${sourceFolder}`}</small>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : <p className="add-lectures-no-results" role="status">No lectures match your search.</p>}
+          </div>
+        ) : (
+          <EmptyState
+            showJot
+            title="No saved lectures yet"
+            text="Capture your first lecture to start building your library."
+            action={<Button onClick={onCapture}>Capture Lecture</Button>}
+          />
+        )}
+        <div className="modal-actions">
+          {lectures.length > 0 && <span className="add-lectures-count" role="status">{selection.size} selected</span>}
+          <Button variant="secondary" onClick={onClose} autoFocus={!lectures.length}>Cancel</Button>
+          <Button disabled={!selection.size} onClick={() => onMove(selection)}>Move to Folder</Button>
         </div>
       </div>
     </Modal>

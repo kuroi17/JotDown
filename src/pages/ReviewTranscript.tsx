@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import { getSpeakerColor, getSpeakerInitials } from "../components/Icons";
 import type { Transcript } from "../data";
-import { AnnotationPreviews } from "./ReviewAnnotations";
+import { AnnotationPreviews, type AnnotationMenuHandler } from "./ReviewAnnotations";
 import { transcriptBreaks, type TranscriptAnnotation } from "./transcriptTiming";
 import "./transcript-layout.css";
 
@@ -38,7 +38,7 @@ function SpeakerBadge({ segment, preview }: { segment: Transcript; preview: bool
 }
 
 export function ReviewTranscript({
-  transcript, annotations, target, showTimestamps, emptyContent, preview = false,
+  transcript, annotations, target, showTimestamps, emptyContent, preview = false, onAnnotationMenu, onOpenAnnotation,
 }: {
   transcript: Transcript[];
   annotations: TranscriptAnnotation[];
@@ -46,6 +46,8 @@ export function ReviewTranscript({
   showTimestamps: boolean;
   emptyContent?: string;
   preview?: boolean;
+  onAnnotationMenu?: AnnotationMenuHandler;
+  onOpenAnnotation?: (annotation: TranscriptAnnotation) => void;
 }) {
   const { breaks, unplaced } = transcriptBreaks(transcript, annotations);
 
@@ -74,7 +76,7 @@ export function ReviewTranscript({
               <div className={preview ? "transcript-line lp-seg-row" : "transcript-line transcript-body-line"}>
                 {first && showTimestamps && segment.time && <time className={preview ? "lp-seg-time" : undefined}>{segment.time}</time>}
                 <div className={preview ? "transcript-copy lp-seg-text" : "transcript-copy"}>
-                  <p data-transcript-text data-transcript-id={!preview ? segment.id : undefined} data-transcript-offset={!preview ? start : undefined}>
+                  <p data-transcript-text data-transcript-id={segment.id} data-transcript-offset={start}>
                     {text.slice(start, end)}
                   </p>
                   {last && hasOriginal && (
@@ -94,7 +96,7 @@ export function ReviewTranscript({
           portions.push(
             <div className="transcript-line transcript-annotation-row" key={entries[0].key}>
               <div className="transcript-copy">
-                <AnnotationPreviews annotations={entries} targetKey={target?.annotationKey} />
+                <AnnotationPreviews annotations={entries} targetKey={target?.annotationKey} onMenu={onAnnotationMenu} onOpen={onOpenAnnotation} />
               </div>
             </div>,
           );
@@ -106,7 +108,7 @@ export function ReviewTranscript({
       {unplaced.length > 0 && (
         <section className="unlinked-annotations" aria-label="Saved annotations for this slide">
           <h3>Saved annotations for this slide</h3>
-          <AnnotationPreviews annotations={unplaced} targetKey={target?.annotationKey} />
+          <AnnotationPreviews annotations={unplaced} targetKey={target?.annotationKey} onMenu={onAnnotationMenu} onOpen={onOpenAnnotation} />
         </section>
       )}
     </div>
