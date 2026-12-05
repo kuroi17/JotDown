@@ -1,6 +1,13 @@
 // JotDown Background Module — Whisper verification, slide audio, and playback/dashboard message handlers
 
 function handleWhisperAndAudioMessages(message, sender, sendResponse) {
+  if (message.action === "OFFSCREEN_GET_CAPTURE_STATE" && sender.url === chrome.runtime.getURL("offscreen.html")) {
+    chrome.storage.local.get(["isCapturing", "isPaused", "activeLectureId", "captureEpoch"])
+      .then(sendResponse)
+      .catch(() => sendResponse(null));
+    return { matched: true, async: true };
+  }
+
   if (message.action === "OFFSCREEN_STATUS_UPDATE") {
     chrome.storage.local
       .set({
@@ -217,10 +224,8 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
       if (resolvedMode === "off") return { status: "disabled" };
       if (st.audioFallbackActive) return { status: "active" };
 
-      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
-      if (!streamId) return { status: "error", error: "Failed to acquire media stream ID" };
       const lecture = await JotDownDB.getLecture(st.activeLectureId).catch(() => null);
-      await ensureOffscreenDocument();
+      const streamId = await prepareTabAudioStream(targetTabId);
       const result = await sendOffscreenMessage({
         action: "OFFSCREEN_START_CAPTURE",
         streamId,
@@ -231,8 +236,14 @@ function handleWhisperAndAudioMessages(message, sender, sendResponse) {
         captureEpoch: st.captureEpoch ?? 0,
         whisperMode: resolvedMode,
         aiModel: st.aiModel || "Qwen2.5-0.5B-Instruct",
-      }, 5);
-      if (!result?.ok) return { status: "error" };
+      }, 1);
+      if (!result?.ok) {
+        const error = result?.error || (result?.reason === "no-primed-stream"
+          ? "Chrome’s tab audio track ended before recording could start."
+          : "The recorder stopped responding while opening the tab audio stream.");
+        console.warn("[JotDown] Tab audio connection failed:", error);
+        return { status: "error", error };
+      }
 
       await chrome.storage.local.set({ audioFallbackActive: true, lastSyncAt: Date.now() });
       if (typeof targetTabId === "number" && chrome.action?.setBadgeText) {

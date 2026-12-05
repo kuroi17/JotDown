@@ -40,13 +40,24 @@ async function ensureOffscreenDocument() {
   });
 }
 
+async function prepareTabAudioStream(tabId) {
+  await ensureOffscreenDocument();
+  const recorder = await sendOffscreenMessage({ action: "OFFSCREEN_AUDIO_READY" }, 10);
+  if (!recorder?.ok) {
+    throw new Error("JotDown found the recorder page, but its audio code did not respond.");
+  }
+  // Chrome stream IDs are short-lived and single-use. Request one after the recorder is ready.
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  if (!streamId) throw new Error("Chrome did not provide a tab audio stream.");
+  return streamId;
+}
+
 async function stopOffscreenDocument() {
   if (await hasOffscreenDocument()) {
-    // Wait up to 1.5s for MediaRecorder to flush the final slide's Opus audio clip to IndexedDB
-    await Promise.race([
-      chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }).catch(() => null),
-      new Promise((r) => setTimeout(r, 1500)),
-    ]);
+    // The offscreen recorder acknowledges after current and earlier slide writes finish.
+    await chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }).catch((error) =>
+      console.warn("Could not confirm JotDown audio was saved:", error),
+    );
     try {
       await chrome.offscreen.closeDocument();
     } catch {}
@@ -58,15 +69,12 @@ async function stopOffscreenDocument() {
 }
 
 async function primeCaptureAudio(tabId, whisperMode) {
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
-  if (!streamId) return;
-
-  await ensureOffscreenDocument();
+  const streamId = await prepareTabAudioStream(tabId);
   const result = await sendOffscreenMessage({
     action: "OFFSCREEN_PRIME_STREAM",
     streamId,
     whisperMode,
-  }, 5);
+  }, 1);
   if (result?.ok) {
     await chrome.storage.local.set({
       audioFallbackActive: true,
