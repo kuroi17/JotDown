@@ -476,13 +476,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       return { status: "ok", ...update };
     }).then(async (result) => {
-      if (result.status === "ok" && await hasOffscreenDocument().catch(() => false)) {
-        await sendOffscreenMessage({
+      if (result.status === "ok") {
+        await chrome.runtime.sendMessage({
           action: "OFFSCREEN_SET_CAPTURE_PAUSED",
           lectureId: message.lectureId,
           isPaused: result.isPaused,
           captureEpoch: result.captureEpoch,
-        });
+        }).catch(() => {});
       }
       sendResponse(result);
     }).catch(() => sendResponse({ status: "error" }));
