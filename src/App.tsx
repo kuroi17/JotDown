@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { prewarmLocalAiIfCached } from "./ai/localPolisher";
+import { jotdownApp } from "./composition/container";
 import {
   Button,
   cx,
@@ -21,26 +21,10 @@ import {
   type Bookmark as BookmarkType,
   type Lecture,
   type LibraryFolder,
+  type LocalAiModelId,
   type Slide,
 } from "./data";
 import type { AnnotationKind, HighlightSelection, SavedAnnotation } from "./lectureAnnotations";
-import {
-  broadcastSync,
-  deleteBookmark,
-  importBackupJson,
-  loadOrSeedDatabase,
-  putBookmark,
-  readFullSnapshot,
-  saveLectureAppearance,
-  saveSlideQuickNote,
-  saveSlideStudyNote,
-  setMeta,
-  subscribeSync,
-  syncFolders,
-  syncLectures,
-  updateBookmarkNote,
-  type LocalAiModelId,
-} from "./db/jotdownDb";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ReviewPage, type ReviewTarget, type SlideEdits } from "./pages/ReviewPage";
 import { NotesBookmarksPage, savedNotesAndBookmarks } from "./pages/NotesBookmarksPage";
@@ -183,9 +167,10 @@ function App() {
 
     const runSnapshotRefresh = () => {
       const seq = ++refreshSeq;
-      readFullSnapshot({
-        skipWriteBackLectureId: isLiveCapturingRef.current ? liveLectureIdRef.current : null,
-      })
+      jotdownApp.library
+        .readSnapshot({
+          skipWriteBackLectureId: isLiveCapturingRef.current ? liveLectureIdRef.current : null,
+        })
         .then((snapshot) => {
           // Drop stale out-of-order reads so an older read can never overwrite a newer one
           if (cancelled || seq !== refreshSeq) return;
@@ -209,7 +194,8 @@ function App() {
     };
     refreshTriggerRef.current = scheduleRefresh;
 
-    loadOrSeedDatabase(LEGACY_STORAGE_KEY)
+    jotdownApp.library
+      .loadWorkspace(LEGACY_STORAGE_KEY)
       .then((snapshot) => {
         if (cancelled) return;
         applySnapshot(snapshot);
@@ -225,7 +211,7 @@ function App() {
         if (arrivedFromCapture) setLectureSavedNotice((current) => current ?? {});
       });
 
-    const unsubscribe = subscribeSync(() => {
+    const unsubscribe = jotdownApp.library.subscribeSync(() => {
       scheduleRefresh();
     });
 
@@ -255,7 +241,7 @@ function App() {
     try {
       void navigator.storage?.persist?.();
     } catch {}
-    prewarmLocalAiIfCached(aiModel);
+    jotdownApp.polish.prewarmModel(aiModel);
   }, [aiModel]);
 
   // Open newly captured lecture without reloading the tab (keeps Local AI Web Worker hot in GPU memory)
@@ -263,7 +249,8 @@ function App() {
     if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
     const onMsg = (msg: any) => {
       if (msg?.action === "OPEN_CAPTURED_LECTURE") {
-        readFullSnapshot()
+        jotdownApp.library
+          .readSnapshot()
           .then((snapshot) => {
             lastSyncedLectures.current = snapshot.lectures;
             setLectures(snapshot.lectures);
@@ -383,32 +370,36 @@ function App() {
         ? lectures.filter((l) => l.id !== liveLectureIdRef.current)
         : lectures;
     if (toPersist.length === 0) return;
-    syncLectures(toPersist)
-      .then(() => broadcastSync("lectures"))
+    jotdownApp.library
+      .syncLectures(toPersist)
+      .then(() => jotdownApp.library.broadcastSync("lectures"))
       .catch(() => {});
   }, [lectures]);
 
   useEffect(() => {
     if (!hydratedRef.current || folders === lastSyncedFolders.current) return;
     lastSyncedFolders.current = folders;
-    syncFolders(folders)
-      .then(() => broadcastSync("folders"))
+    jotdownApp.library
+      .syncFolders(folders)
+      .then(() => jotdownApp.library.broadcastSync("folders"))
       .catch(() => {});
   }, [folders]);
 
   useEffect(() => {
     if (!hydratedRef.current || appearance === lastSyncedAppearance.current) return;
     lastSyncedAppearance.current = appearance;
-    setMeta("appearance", appearance)
-      .then(() => broadcastSync("appearance"))
+    jotdownApp.library
+      .setDefaultAppearance(appearance)
+      .then(() => jotdownApp.library.broadcastSync("appearance"))
       .catch(() => {});
   }, [appearance]);
 
   useEffect(() => {
     if (!hydratedRef.current || aiModel === lastSyncedAiModel.current) return;
     lastSyncedAiModel.current = aiModel;
-    setMeta("aiModel", aiModel)
-      .then(() => broadcastSync("aiModel"))
+    jotdownApp.library
+      .setAiModel(aiModel)
+      .then(() => jotdownApp.library.broadcastSync("aiModel"))
       .catch(() => {});
     if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
       chrome.runtime.sendMessage({ action: "SET_AI_MODEL", aiModel }, () => {
@@ -512,7 +503,7 @@ function App() {
     const showDraft = () => setStudyNoteDrafts((drafts) => new Map(drafts).set(key, { lectureId, slideId, html }));
     if (!showAfterSave) showDraft();
     const done = (previous?.done ?? Promise.resolve())
-      .then(() => saveSlideStudyNote(lectureId, slideId, html))
+      .then(() => jotdownApp.library.saveSlideStudyNote(lectureId, slideId, html))
       .catch(() => false)
       .then((saved) => {
         if (studyNoteWrites.current.get(key)?.done === done) {
@@ -585,7 +576,7 @@ function App() {
   };
 
   const notifyBookmarksChanged = () => {
-    broadcastSync("bookmarks");
+    jotdownApp.library.broadcastSync("bookmarks");
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       const now = Date.now();
       void chrome.storage.local.set({ lastSyncAt: now, lastEntrySyncAt: now }).catch(() => {});
@@ -593,7 +584,7 @@ function App() {
   };
 
   const saveBookmark = async (bookmark: BookmarkType) => {
-    await putBookmark(bookmark);
+    await jotdownApp.library.saveBookmark(bookmark);
     setBookmarks((items) => items.some((item) => item.id === bookmark.id) ? items : [...items, bookmark]);
     notifyBookmarksChanged();
   };
@@ -604,7 +595,7 @@ function App() {
     const { highlight, timestamp, transcriptId, elapsedMs } = selection;
     const moment = { id, highlight, transcriptId, elapsedMs, createdAt: Date.now() };
     if (kind === "note") {
-      if (!text.trim() || !await saveSlideQuickNote(lecture.id, slide.id, { ...moment, text, time: timestamp })) return false;
+      if (!text.trim() || !await jotdownApp.library.saveSlideQuickNote(lecture.id, slide.id, { ...moment, text, time: timestamp })) return false;
       refreshTriggerRef.current?.(true);
     } else {
       await saveBookmark({
@@ -625,7 +616,7 @@ function App() {
 
   const removeBookmark = async (bookmark: BookmarkType) => {
     try {
-      await deleteBookmark(bookmark.id);
+      await jotdownApp.library.removeBookmark(bookmark.id);
       setBookmarks((items) => items.filter((item) => item.id !== bookmark.id));
       notifyBookmarksChanged();
       setToast({
@@ -642,7 +633,7 @@ function App() {
   };
 
   const saveBookmarkNote = async (id: string, note: string) => {
-    const saved = await updateBookmarkNote(id, note);
+    const saved = await jotdownApp.library.updateBookmarkNote(id, note);
     if (saved) {
       setBookmarks((items) => items.map((item) => item.id === id ? { ...item, note } : item));
       notifyBookmarksChanged();
@@ -752,7 +743,7 @@ function App() {
                 onDeleteStudyNote={(id) => requestStudyNoteDelete(lecture.id, id)}
                 onSaveHighlight={saveHighlightedAnnotation}
                 onApplyAppearance={async (next) => {
-                  await saveLectureAppearance(reviewLecture.id, next);
+                  await jotdownApp.library.saveLectureAppearance(reviewLecture.id, next);
                   setLectureAppearances((current) => ({ ...current, [reviewLecture.id]: next }));
                   refreshTriggerRef.current?.(true);
                 }}
@@ -838,15 +829,16 @@ function App() {
                 setToast({ tone: "success", message: `Local AI model set to ${nextModel}.` });
               }}
               onRestore={(data) => {
-                return importBackupJson({
-                  lectures: data.lectures,
-                  bookmarks: data.bookmarks,
-                  folders: data.folders,
-                  appearance: data.appearance,
-                  lectureAppearances: data.lectureAppearances,
-                  aiModel: data.aiModel,
-                  whisperMode: data.whisperMode,
-                })
+                return jotdownApp.library
+                  .restoreBackup({
+                    lectures: data.lectures,
+                    bookmarks: data.bookmarks,
+                    folders: data.folders,
+                    appearance: data.appearance,
+                    lectureAppearances: data.lectureAppearances,
+                    aiModel: data.aiModel,
+                    whisperMode: data.whisperMode,
+                  })
                   .then((snapshot) => {
                     lastSyncedLectures.current = snapshot.lectures;
                     lastSyncedFolders.current = snapshot.folders;

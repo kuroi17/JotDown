@@ -11,7 +11,6 @@ import {
   Logo,
   Modal,
   presets,
-  stripHtml,
   SunContrast,
   Swatches,
   type StoredState,
@@ -48,8 +47,9 @@ import {
   type Bookmark as BookmarkType,
   type Lecture,
   type LibraryFolder,
+  type LocalAiModelId,
 } from "../data";
-import { exportBackupJson, type LocalAiModelId } from "../db/jotdownDb";
+import { jotdownApp } from "../composition/container";
 
 const MOTION_PREFERENCE_KEY = "jotdown-reduce-motion";
 
@@ -62,15 +62,6 @@ function formatStorageSize(bytes: number) {
     unit++;
   }
   return `${size.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[unit]}`;
-}
-
-function downloadFile(name: string, type: string, content: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 function SettingsCardHeading({
@@ -142,27 +133,24 @@ export function SettingsPage({
   const closeDialog = () => setDialog(null);
 
   useEffect(() => {
-    const ext = typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
-    if (!ext) return;
-    chrome.storage.local.get("whisperMode").then((saved: { whisperMode?: string }) => {
-      setWhisperEnabled(saved?.whisperMode !== "off");
-    }).catch(() => {});
-    const onChanged = (changes: Record<string, { newValue?: unknown }>, area: string) => {
-      if (area === "local" && "whisperMode" in changes) {
-        setWhisperEnabled(changes.whisperMode?.newValue !== "off");
-      }
+    let active = true;
+    void jotdownApp.library.getWhisperMode().then((mode) => {
+      if (active) setWhisperEnabled(mode !== "off");
+    });
+    const unsubscribe = jotdownApp.library.subscribeWhisperMode((mode) => {
+      setWhisperEnabled(mode !== "off");
+    });
+    return () => {
+      active = false;
+      unsubscribe();
     };
-    chrome.storage.onChanged?.addListener(onChanged);
-    return () => chrome.storage.onChanged?.removeListener(onChanged);
   }, []);
 
   function toggleWhisperPreference() {
     const nextEnabled = !whisperEnabled;
     const nextMode = nextEnabled ? "auto" : "off";
     setWhisperEnabled(nextEnabled);
-    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage({ action: "SET_WHISPER_MODE", whisperMode: nextMode }).catch(() => {});
-    }
+    void jotdownApp.library.setWhisperMode(nextMode);
     toast({
       tone: "success",
       message: nextEnabled ? "Whisper Audio Backup turned on." : "Whisper Audio Backup turned off.",
@@ -196,7 +184,7 @@ export function SettingsPage({
 
   async function createBackup() {
     try {
-      downloadFile("jotdown-backup.json", "application/json", await exportBackupJson());
+      await jotdownApp.exporting.downloadJsonBackup();
       toast({ tone: "success", message: "Backup downloaded." });
     } catch {
       toast({ message: "Could not export backup." });
@@ -214,80 +202,11 @@ export function SettingsPage({
   }
 
   function exportNotes(format: "markdown" | "print") {
-    const formatSlideTitle = (slide: Lecture["slides"][number]) => {
-      const t = (slide.title || "").trim();
-      return !t || /^slide\s+\d+$/i.test(t) ? `Slide ${slide.number}` : `Slide ${slide.number}: ${t}`;
-    };
-    const notes = savedLectures.map((lecture) => {
-      const slides = lecture.slides.map((slide) => {
-        const transcript = slide.transcript
-          .map((entry) => `- **${entry.time}** (${entry.speaker}): ${entry.correctedText || entry.text}`)
-          .join("\n");
-        const polishedText = stripHtml(slide.polished);
-        const parts = [`## ${formatSlideTitle(slide)} (${slide.time})`];
-        if (polishedText && !/Click\s+Re-polish with Local AI/i.test(polishedText)) {
-          parts.push(polishedText);
-        }
-        if (transcript) parts.push(`### Raw Transcript\n\n${transcript}`);
-        return parts.join("\n\n");
-      });
-      return `# ${lecture.title}\n\n${formatDate(lecture.date)}\n\n${slides.join("\n\n")}`;
-    }).join("\n\n---\n\n");
     if (format === "markdown") {
-      downloadFile("jotdown-notes.md", "text/markdown;charset=utf-8", notes);
+      jotdownApp.exporting.exportLibraryMarkdown(savedLectures);
       toast({ message: "Notes downloaded.", tone: "success" });
     } else {
-      const frame = document.createElement("iframe");
-      frame.className = "settings-print-frame";
-      frame.title = "JotDown Notes";
-      document.body.appendChild(frame);
-      const printWindow = frame.contentWindow;
-      if (printWindow) {
-        const doc = printWindow.document;
-        doc.title = frame.title;
-        const style = doc.createElement("style");
-        style.textContent =
-          "body{font-family:system-ui,-apple-system,sans-serif;color:#1e1b2e;line-height:1.55;max-width:780px;margin:24px auto;padding:0 16px}" +
-          "h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:20px 0 6px;border-bottom:1px solid #e5e0f0;padding-bottom:4px}" +
-          "small{color:#666}.seg{margin:4px 0;font-size:13px}.seg time{font-weight:700;color:#5b21b6;margin-right:6px}" +
-          "hr{border:0;border-top:1px solid #ddd;margin:24px 0}";
-        doc.head.append(style);
-        savedLectures.forEach((lecture, idx) => {
-          if (idx > 0) doc.body.append(doc.createElement("hr"));
-          const h1 = doc.createElement("h1");
-          h1.textContent = lecture.title;
-          const dateEl = doc.createElement("small");
-          dateEl.textContent = formatDate(lecture.date);
-          doc.body.append(h1, dateEl);
-          lecture.slides.forEach((slide) => {
-            const h2 = doc.createElement("h2");
-            h2.textContent = `${formatSlideTitle(slide)} (${slide.time})`;
-            doc.body.append(h2);
-            const polishedText = stripHtml(slide.polished);
-            if (polishedText && !/Click\s+Re-polish with Local AI/i.test(polishedText)) {
-              const p = doc.createElement("p");
-              p.textContent = polishedText;
-              doc.body.append(p);
-            }
-            slide.transcript.forEach((entry) => {
-              const row = doc.createElement("div");
-              row.className = "seg";
-              const time = doc.createElement("time");
-              time.textContent = entry.time;
-              const txt = doc.createElement("span");
-              txt.textContent = `${entry.speaker}: ${entry.correctedText || entry.text}`;
-              row.append(time, txt);
-              doc.body.append(row);
-            });
-          });
-        });
-        const cleanup = () => frame.remove();
-        printWindow.addEventListener("afterprint", cleanup, { once: true });
-        printWindow.print();
-        window.setTimeout(cleanup, 60000);
-      } else {
-        frame.remove();
-      }
+      jotdownApp.exporting.printLibraryPdf(savedLectures, bookmarks);
     }
     closeDialog();
   }
