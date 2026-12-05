@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, Database, ExternalLink, FileText, MessageSquareText, Monitor, Pencil, Play, Square, Trash2, VideoOff, X } from "lucide-react";
 import DeleteConfirmation, { ConfirmationDialog } from "../components/DeleteConfirmation";
 import JotMascot, { type JotMood } from "../components/JotMascot";
@@ -61,6 +61,8 @@ export default function Popup() {
   const subjectEditTrigger = useRef<HTMLButtonElement>(null);
   const subjectInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
+  const [audioError, setAudioError] = useState("");
+  const [audioConnecting, setAudioConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [whisperBusy, setWhisperBusy] = useState(false);
   const [setupWhisperMode, setSetupWhisperMode] = useState<CaptureWhisperMode | null>(null);
@@ -177,6 +179,24 @@ export default function Popup() {
     };
   }, [extension, recordingTabId]);
 
+  const onRecordingTab = typeof recordingTabId === "number" && tab?.id === recordingTabId;
+  const connectTabAudio = useCallback(async () => {
+    const lectureId = state?.activeLectureId;
+    if (!onRecordingTab || !lectureId) return;
+    setAudioError("");
+    setAudioConnecting(true);
+    try {
+      const result = await chrome.runtime.sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId, lectureId });
+      if (result?.status !== "active") {
+        setAudioError(result?.error || "JotDown could not connect to the Meet tab’s audio.");
+      }
+    } catch {
+      setAudioError("JotDown could not connect to the Meet tab’s audio.");
+    } finally {
+      setAudioConnecting(false);
+    }
+  }, [onRecordingTab, recordingTabId, state?.activeLectureId]);
+
   // Opening the toolbar Popup grants Chrome activeTab permission automatically:
   // if capture started from the centered Meet modal without tabCapture audio, attach Whisper audio now.
   useEffect(() => {
@@ -185,7 +205,7 @@ export default function Popup() {
       !extension ||
       !isActive ||
       !lectureId ||
-      typeof recordingTabId !== "number" ||
+      !onRecordingTab ||
       Boolean(state?.audioFallbackActive) ||
       !whisperEnabled ||
       audioAutoRequestedRef.current === lectureId
@@ -193,13 +213,8 @@ export default function Popup() {
       return;
     }
     audioAutoRequestedRef.current = lectureId;
-    chrome.runtime
-      .sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId, lectureId })
-      .then((result: { status?: string } | undefined) => {
-        if (result?.status !== "active") setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
-      })
-      .catch(() => setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect."));
-  }, [extension, isActive, recordingTabId, state?.activeLectureId, state?.audioFallbackActive, whisperEnabled]);
+    void connectTabAudio();
+  }, [extension, isActive, onRecordingTab, state?.activeLectureId, state?.audioFallbackActive, whisperEnabled, connectTabAudio]);
 
   function closeSubjectEditor() {
     setSubjectDraft(null);
@@ -352,12 +367,7 @@ export default function Popup() {
         lectureId,
       });
       if (result?.status !== "ok") throw new Error("Whisper mode update failed");
-      if (nextEnabled && typeof recordingTabId === "number") {
-        const res = await chrome.runtime.sendMessage({ action: "START_AUDIO_FALLBACK", tabId: recordingTabId, lectureId });
-        if (res?.status !== "active") {
-          setError("Tab audio is unavailable. Open JotDown from the Meet tab to reconnect.");
-        }
-      }
+      if (nextEnabled) await connectTabAudio();
     } catch {
       setError("Could not update Whisper audio setting.");
     } finally {
@@ -462,7 +472,7 @@ export default function Popup() {
             ? isActive
               ? whisperActive
                 ? "Active · Silent tab audio"
-                : "Enabled · Connecting…"
+                : audioConnecting ? "Enabled · Connecting…" : "Enabled · Audio disconnected"
               : "On by default"
             : "Off · Meet captions only"}
         </span>
@@ -528,6 +538,17 @@ export default function Popup() {
           </dl>
 
           {error && <p className="popup-error" role="alert">{error}</p>}
+          {extension && whisperEnabled && !whisperActive && (
+            onRecordingTab ? (
+              <>
+                {audioError && <p className="popup-error" role="alert">{audioError}</p>}
+                <button type="button" className="popup-text-button" disabled={audioConnecting || whisperBusy || busy}
+                  onClick={() => void connectTabAudio()}>
+                  {audioConnecting ? "Connecting audio…" : "Retry tab audio"}
+                </button>
+              </>
+            ) : <p className="popup-error">Open JotDown from the recorded Meet tab to connect audio.</p>
+          )}
           <div className="recording-actions">
             <button type="button" className="dashboard-link" onClick={openDashboard} disabled={busy}>
               <ExternalLink size={17} aria-hidden="true" /> Dashboard

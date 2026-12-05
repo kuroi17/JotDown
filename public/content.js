@@ -1456,6 +1456,9 @@
       startTimer();
       renderPill();
       startCallEndWatcher();
+      if (hasExtension && result?.whisperMode !== "off" && !audioFallbackActive) {
+        showToast("Original audio is not recording. Open JotDown from the Chrome toolbar on the Meet tab to connect audio.");
+      }
       // Centered Meet modal avoids calling getDisplayMedia() so Chrome never shows the
       // "Allow meet.google.com to see this tab" dialog or "Sharing this tab..." banner.
       // Starting from (or opening) the JotDown toolbar icon attaches silent chrome.tabCapture Whisper audio automatically.
@@ -1712,6 +1715,8 @@
         if (isCapturing) {
           if (message.issue === "audio") {
             showToast("Tab audio stopped. Reopen the JotDown popup to reconnect.");
+          } else if (message.issue === "audio-save") {
+            showToast("A slide’s original audio could not be saved.");
           } else if (!reportedTranscriptionFailure) {
             reportedTranscriptionFailure = true;
             showToast(captionScraper.hasDetectedCaptions()

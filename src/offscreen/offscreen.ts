@@ -17,6 +17,7 @@ let recorderStartedAt = 0;
 let recorderPausedAt: number | null = null;
 let recorderPausedMs = 0;
 let recordedSlideSeconds = 0;
+const pendingAudioWrites = new Set<Promise<void>>();
 
 // Session state
 let sessionAttached = false;
@@ -171,8 +172,8 @@ async function drainSlideQueue() {
         verified = applyRes?.status === "saved" || applyRes?.status === "ignored-hallucination";
         signal.throwIfAborted();
         if (applyRes?.status === "inactive-capture-result") {
-          const state = await chrome.storage.local.get(["activeLectureId", "isPaused", "captureEpoch"]);
-          setCapturePauseState(state.activeLectureId, Boolean(state.isPaused), state.captureEpoch ?? 0);
+          const state = await sendBg({ action: "OFFSCREEN_GET_CAPTURE_STATE" });
+          if (state) setCapturePauseState(state.activeLectureId, Boolean(state.isPaused), state.captureEpoch ?? 0);
           signal.throwIfAborted();
           continue;
         }
@@ -238,12 +239,9 @@ async function drainSlideQueue() {
 }
 
 function stopSlideRecorder(options: { autoProcess?: boolean } = {}): Promise<void> {
-  return new Promise((resolve) => {
-    if (!mediaRecorder) {
-      resolve();
-      return;
-    }
-    const rec = mediaRecorder;
+  const rec = mediaRecorder;
+  if (!rec) return Promise.resolve();
+  const write = new Promise<void>((resolve) => {
     const targetSlideId = recorderSlideId;
     const targetLectureId = currentLectureId;
     const activeMs = (recorderPausedAt ?? Date.now()) - recorderStartedAt - recorderPausedMs;
@@ -269,7 +267,7 @@ function stopSlideRecorder(options: { autoProcess?: boolean } = {}): Promise<voi
           const fullBlob = new Blob(parts, { type: mime });
           if (currentLectureId === targetLectureId && currentSlideId === targetSlideId) recordedSlideSeconds += dur;
           await saveSlideAudioBlob(targetSlideId, targetLectureId, fullBlob, mime, dur);
-          await sendBg({ action: "SLIDE_AUDIO_SAVED", lectureId: targetLectureId, slideId: targetSlideId });
+          void sendBg({ action: "SLIDE_AUDIO_SAVED", lectureId: targetLectureId, slideId: targetSlideId });
           if (options.autoProcess) {
             enqueueSlideAutoProcess({
               lectureId: targetLectureId,
@@ -282,6 +280,9 @@ function stopSlideRecorder(options: { autoProcess?: boolean } = {}): Promise<voi
         }
       } catch (err) {
         console.warn("[JotDown Hybrid Whisper] Failed to save slide audio blob:", err);
+        if (targetLectureId) {
+          void sendBg({ action: "TRANSCRIPTION_FAILURE", lectureId: targetLectureId, issue: "audio-save" });
+        }
       }
       resolve();
     };
@@ -291,6 +292,9 @@ function stopSlideRecorder(options: { autoProcess?: boolean } = {}): Promise<voi
       resolve();
     }
   });
+  pendingAudioWrites.add(write);
+  void write.then(() => pendingAudioWrites.delete(write));
+  return write;
 }
 
 function startSlideRecorder(slideId: string | null) {
@@ -313,6 +317,7 @@ function startSlideRecorder(slideId: string | null) {
   } catch (err) {
     console.warn("[JotDown Hybrid Whisper] MediaRecorder start failed:", err);
     mediaRecorder = null;
+    void sendBg({ action: "TRANSCRIPTION_FAILURE", lectureId: currentLectureId, issue: "audio" });
   }
 }
 
@@ -412,7 +417,8 @@ async function stopAudioCapture() {
   slideProcessQueue = [];
   activeSlideJob?.abort();
   cancelLocalPolish();
-  await stopSlideRecorder({ autoProcess: false });
+  void stopSlideRecorder({ autoProcess: false });
+  await Promise.all(pendingAudioWrites);
 
   if (playbackAudioEl) {
     try {
@@ -434,12 +440,6 @@ async function stopAudioCapture() {
   console.log("[JotDown Hybrid Whisper] Audio capture stopped and freed.");
 }
 
-chrome.storage.onChanged.addListener((changes: any, area: string) => {
-  if (area !== "local" || !currentLectureId || !changes.captureEpoch) return;
-  if (changes.activeLectureId && changes.activeLectureId.newValue !== currentLectureId) return;
-  setCapturePauseState(currentLectureId, Boolean(changes.isPaused?.newValue ?? isPaused), changes.captureEpoch.newValue);
-});
-
 chrome.runtime.onMessage.addListener(
   (message: any, sender: any, sendResponse: (res?: any) => void) => {
     if (message.action === "SET_CAPTURE_PAUSED" && message.paused === true &&
@@ -449,6 +449,11 @@ chrome.runtime.onMessage.addListener(
       setCapturePauseState(message.lectureId, true, captureEpoch);
       return false;
     }
+    if (message.action === "OFFSCREEN_AUDIO_READY") {
+      sendResponse({ ok: true });
+      return false;
+    }
+
     if (message.action === "OFFSCREEN_PRIME_STREAM") {
       primeAudioStream(message.streamId, message.whisperMode)
         .then((res) => sendResponse(res))
@@ -496,8 +501,8 @@ chrome.runtime.onMessage.addListener(
         const { lectureId, slideId, durationSec, whisperMode, aiModel, lectureTitle } = message;
         if (!lectureId || !slideId) return { status: "ignored" };
         const rec = await getSlideAudio(slideId);
-        const state = await chrome.storage.local.get(["isCapturing", "isPaused", "activeLectureId", "captureEpoch"]);
-        if (!state.isCapturing || state.isPaused || state.activeLectureId !== lectureId ||
+        const state = await sendBg({ action: "OFFSCREEN_GET_CAPTURE_STATE" });
+        if (!state?.isCapturing || state.isPaused || state.activeLectureId !== lectureId ||
             (state.captureEpoch ?? 0) !== message.captureEpoch) return { status: "ignored" };
         if (whisperMode) activeWhisperMode = whisperMode;
         if (aiModel) activeAiModel = aiModel;
@@ -530,19 +535,14 @@ chrome.runtime.onMessage.addListener(
 
     if (message.action === "OFFSCREEN_UPDATE_SLIDE") {
       const nextSlideId = message.slideId || null;
-      if (nextSlideId && nextSlideId !== currentSlideId) {
+      if (sessionAttached && nextSlideId && nextSlideId !== currentSlideId) {
         currentSlideId = nextSlideId;
         recordedSlideSeconds = 0;
         // Flush previous slide's audio clip -> save to IndexedDB + auto-run Taglish Whisper & Local AI Polish
-        stopSlideRecorder({ autoProcess: true })
-          .then(() => {
-            if (sessionAttached && !isPaused && currentSlideId === nextSlideId) {
-              startSlideRecorder(nextSlideId);
-            }
-            sendResponse({ status: "updated" });
-          })
-          .catch(() => sendResponse({ status: "updated" }));
-        return true;
+        void stopSlideRecorder({ autoProcess: true });
+        startSlideRecorder(nextSlideId);
+        sendResponse({ status: "updated" });
+        return false;
       }
       sendResponse({ status: "unchanged" });
       return false;

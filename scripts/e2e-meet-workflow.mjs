@@ -604,6 +604,12 @@ async function runTranscriptSplitScenario(context, meetPage, extId) {
 async function runCapturePauseScenario(context, meetPage, extId) {
   const { worker, dashboard, toolbar, previewTranscript } =
     await startTimedCaptionCapture(context, meetPage, extId, "Pause boundary regression");
+  assert.deepEqual(await worker.evaluate(async () => {
+    await ensureOffscreenDocument();
+    const ready = await sendOffscreenMessage({ action: "OFFSCREEN_AUDIO_READY" }, 10);
+    await stopOffscreenDocument();
+    return ready;
+  }), { ok: true }, "The real offscreen recorder must initialize with the APIs Chrome exposes there.");
   const capture = await worker.evaluate(async () => {
     const { activeLectureId, activeSlideId, captureEpoch } =
       await chrome.storage.local.get(["activeLectureId", "activeSlideId", "captureEpoch"]);
@@ -721,6 +727,21 @@ async function runCapturePauseScenario(context, meetPage, extId) {
   assert.deepEqual(await lines(previewTranscript), expected);
   assert.deepEqual(await previewTranscript.locator(".lp-seg-time").allTextContents(), ["00:01", "02:01", "04:00"]);
 
+  await audio.evaluate(() => {
+    const recorder = window.testRecorder;
+    const stop = recorder.stop.bind(recorder);
+    recorder.stop = () => {
+      const save = recorder.onstop;
+      recorder.onstop = event => setTimeout(() => save.call(recorder, event), 1800);
+      stop();
+    };
+  });
+  const nextSlideId = capture.slideId + "-audio-test";
+  assert.equal(await worker.evaluate(async slideId =>
+    (await chrome.runtime.sendMessage({ action: "OFFSCREEN_UPDATE_SLIDE", slideId })).status,
+    nextSlideId), "updated");
+  assert.equal(await audio.evaluate(() => window.testRecorder.state), "recording");
+  await audio.waitForTimeout(250);
   await worker.evaluate(() => chrome.runtime.sendMessage({ action: "OFFSCREEN_STOP" }));
   const proof = await audio.evaluate(async (slideId) => {
     const record = await new Promise((resolve, reject) => {
